@@ -2164,6 +2164,152 @@ function acquireWebuiLock(server: { httpServer?: { on: (ev: string, fn: () => vo
   });
 }
 
+/*
+ * 编排页常驻会话：一 workflow key 一个常驻 python -m swift.dev.webui.session
+ * 子进程（stdin JSONL 命令 / stdout [workflow] {json} 事件）。模型、数据集、
+ * 采样器、iterator 全部留在会话进程里；再次点击只发 run 命令，不再 spawn、
+ * 不再重建资源。DELETE 只停止本次图调用（会话与常驻资源保留）；POST
+ * release 才终止 source 并关闭资源。浏览器断连不释放。
+ */
+interface WorkflowSession {
+  id: string;
+  /** 画布工作流 key（草稿 id）：同 key 复用同一常驻会话 */
+  key: string;
+  /** 会话目录（workspaceRoot 下）：graph.json 副本 + log.txt */
+  dir: string;
+  /** 会话进程上报的状态机（session.py 的 STATES） */
+  state: string;
+  startedAt: string;
+  /** stdout 原始行（事件 + 命令回执），环形有界 */
+  log: string[];
+  /** 解析出的 [workflow] JSON 事件，环形有界 */
+  events: any[];
+  /** node 事件推进的节点状态（真实调用前后驱动，非日志猜测） */
+  nodesDone: string[];
+  nodesRunning: string[];
+  nodesFailed: string[];
+  activeNodes: string[];
+  activeEdges: string[];
+  usedEdges: string[];
+  requestId?: string;
+  /** 本次终态独立保存，不能被日志事件环淘汰 */
+  runEnd?: any;
+  proc?: ChildProcess;
+  /** 命令序号：request_id 去重的来源 */
+  seq: number;
+  lastRun?: { target?: string; mode: string };
+  /** 进程 spawn 的时刻（ms）：预热空闲回收（WORKFLOW_PREWARM_IDLE_MS）的计时起点 */
+  createdAtMs: number;
+  /** 最近一次提交生效的资源声明（本机选卡 / 集群地址+卡数）：页面回到实验时回填资源页 */
+  resource?: any;
+}
+
+/* 会话注册表刻意只在内存：webui 重启 = 所有编排运行终止、子进程随之退出、
+ * GPU 释放（与任务页停止同语义，用户裁决）。浏览器刷新不在此列——页面
+ * 重挂时经 restoreSession 按 key 接回在途运行。不做落盘重接管。 */
+const workflowSessions = new Map<string, WorkflowSession>(); // id -> session
+const workflowKeys = new Map<string, string>(); // key -> session id
+
+/*
+ * Idle cap of a prewarmed workflow session. The editor page prewarms on entry by spawning a
+ * session before anything runs; a session that never received a run holds nothing but the cards it
+ * declared, so it is released after this long without one. A session that has run keeps its
+ * resources until an explicit release (same-key reuse) and is never reaped.
+ */
+const WORKFLOW_PREWARM_IDLE_MS = 10 * 60 * 1000;
+const WORKFLOW_REAP_INTERVAL_MS = 60 * 1000;
+
+/* The cards a graph declares (`resource.cards`, see the resource keys in swift/dev/webui/graph.py). */
+function declaredCards(resource: any): number[] | undefined {
+  return Array.isArray(resource?.cards)
+    ? (resource.cards as unknown[]).map((g) => Number(g)).filter((g) => Number.isInteger(g) && g >= 0)
+    : undefined;
+}
+
+/* Process alive and neither released nor lost: the session still owns what it declared. */
+function workflowSessionAlive(s: WorkflowSession): boolean {
+  return Boolean(s.proc && s.proc.exitCode === null && !s.proc.killed && !['released', 'lost'].includes(s.state));
+}
+
+  const WORKFLOW_EVENT_LIMIT = 500;
+
+  /* stdout 一行：[workflow] {json} 是事件/回执，其余为噪声只进日志环 */
+  function handleSessionLine(session: WorkflowSession, line: string): void {
+    session.log.push(line);
+    if (session.log.length > 500) session.log.splice(0, session.log.length - 500);
+    try {
+      appendFileSync(join(session.dir, 'log.txt'), `${line}\n`, 'utf-8');
+    } catch {
+      /* 盘上副本尽力而为；内存环形仍是主路径 */
+    }
+    if (!line.startsWith('[workflow] ')) return;
+    let ev: any;
+    try {
+      ev = JSON.parse(line.slice('[workflow] '.length));
+    } catch {
+      return;
+    }
+    session.events.push(ev);
+    if (session.events.length > WORKFLOW_EVENT_LIMIT) {
+      session.events.splice(0, session.events.length - WORKFLOW_EVENT_LIMIT);
+    }
+    const runEvent = ['run_begin', 'run_plan', 'node', 'edge', 'run_end'].includes(ev.event);
+    if (runEvent && ev.request_id !== session.requestId) return;
+    if (ev.event === 'run_begin') {
+      session.nodesDone = [];
+      session.nodesRunning = [];
+      session.nodesFailed = [];
+      session.activeNodes = [];
+      session.activeEdges = [];
+      session.usedEdges = [];
+    } else if (ev.event === 'run_plan') {
+      session.activeNodes = Array.isArray(ev.nodes) ? ev.nodes : [];
+      session.activeEdges = Array.isArray(ev.edges) ? ev.edges : [];
+    } else if (ev.event === 'edge' && ev.state === 'used' && ev.edge_id) {
+      if (!session.usedEdges.includes(ev.edge_id)) session.usedEdges.push(ev.edge_id);
+    } else if (ev.event === 'node' && ev.node_id) {
+      const id = String(ev.node_id);
+      session.nodesRunning = session.nodesRunning.filter((x) => x !== id);
+      session.nodesDone = session.nodesDone.filter((x) => x !== id);
+      session.nodesFailed = session.nodesFailed.filter((x) => x !== id);
+      if (ev.state === 'running') session.nodesRunning.push(id);
+      else if (ev.state === 'completed' || ev.state === 'cached') session.nodesDone.push(id);
+      else if (ev.state === 'failed') session.nodesFailed.push(id);
+    }
+    if (ev.event === 'run_end') {
+      session.runEnd = ev;
+      session.nodesRunning = [];
+    } else if (ev.event === 'reply' && ev.op === 'run'
+               && ev.request_id === session.requestId && !ev.ok && !session.runEnd) {
+      // 被拒绝的 run 没有 run_begin/run_end，也必须有可观察的终态。
+      session.runEnd = { ...ev, event: 'run_end', state: 'failed' };
+      session.nodesRunning = [];
+      session.state = 'failed';
+    }
+    // 节点/边的状态不是会话状态；冷启动 idle 也不能结束已排队的请求。
+    if (['run_begin', 'run_end', 'stop', 'release_begin', 'release_end', 'session_exit',
+         'pause', 'resume', 'paused', 'resumed'].includes(ev.event)
+        || (ev.event === 'session' && session.state !== 'queued' && !session.requestId)) {
+      if (typeof ev.state === 'string') session.state = ev.state;
+    }
+  }
+
+  /* 发一条 stdin 命令；request_id 由序号生成，session 侧去重 */
+  function sendSessionCommand(session: WorkflowSession, cmd: Record<string, unknown>): string | null {
+    const proc = session.proc;
+    if (!proc || !proc.stdin || proc.exitCode !== null || proc.killed) return null;
+    session.seq += 1;
+    const requestId = `${session.id}-${session.seq}`;
+    const payload = { ...cmd, request_id: requestId };
+    if (cmd.op === 'run') session.requestId = requestId;
+    try {
+      proc.stdin.write(JSON.stringify(payload) + '\n');
+    } catch {
+      return null;
+    }
+    return requestId;
+  }
+
 /** 卡位占用登记：running/starting 任务的选卡 → 占用者（id + 类型）。 */
 function gpuOccupants(): Map<number, { id: string; kind: string }> {
   const occ = new Map<number, { id: string; kind: string }>();
@@ -2175,7 +2321,46 @@ function gpuOccupants(): Map<number, { id: string; kind: string }> {
   for (const t of deployTasks.values()) add(t.gpus, t.id, '部署', t.status === 'starting' || t.status === 'running');
   for (const t of evalTasks.values()) add(t.local?.gpus, t.id, '评测', t.status === 'starting' || t.status === 'running');
   for (const t of exportTasks.values()) add(t.gpus, t.id, '导出', t.status === 'running');
+  /*
+   * Workflow sessions, prewarmed ones included: a prewarm only spawns and never runs (no memory
+   * touched), but the card list is already in the process's CUDA_VISIBLE_DEVICES and the next run
+   * reuses that very process. Leaving them out let a training task take the same card, and the
+   * two then ran on it together.
+   */
+  for (const s of workflowSessions.values()) {
+    const name = loadFlows().find((f) => f.id === s.key)?.name;
+    add(declaredCards(s.resource), name ?? s.key, '编排', workflowSessionAlive(s));
+  }
   return occ;
+}
+
+/*
+ * 只 spawn 过、从未收到 run 的存活会话：除了声明的卡什么都不持有，可以随时释放。
+ * 'queued' = 一次 run 提交正持有会话；'releasing' = 已在退出。运行过的会话不在
+ * 此列（资源常驻是设计：同 key 复用、显式 release）。
+ */
+function isIdlePrewarm(s: WorkflowSession): boolean {
+  return workflowSessionAlive(s) && !s.lastRun && s.state !== 'queued' && s.state !== 'releasing';
+}
+
+/** 释放一个预热会话并记一行日志；同 key 再点运行会经 ensureSession 重新冷启动。 */
+function releasePrewarm(s: WorkflowSession, reason: string): void {
+  sendSessionCommand(s, { op: 'release' });
+  s.state = 'released';
+  handleSessionLine(s, `[webui] 预热会话 ${s.id} ${reason}，已释放`);
+}
+
+/*
+ * 自动让位：申请的卡上有从未运行过的预热会话时直接释放它，而不是 409 拒绝——
+ * 预热只是为了省一次冷启动，不该挡住同卡上真正的作业。释放后它不再计入占用
+ * （workflowSessionAlive 为 false），下面的冲突判定自然放行。
+ */
+function releaseIdlePrewarmsOn(gpus: number[]): void {
+  for (const s of workflowSessions.values()) {
+    if (!isIdlePrewarm(s)) continue;
+    if (!declaredCards(s.resource)?.some((g) => gpus.includes(g))) continue;
+    releasePrewarm(s, `声明的卡被其他作业申请（卡 ${gpus.join('、')}）`);
+  }
 }
 
 /*
@@ -2185,6 +2370,7 @@ function gpuOccupants(): Map<number, { id: string; kind: string }> {
  */
 function gpuConflictError(gpus: number[] | undefined): string | null {
   if (!gpus?.length) return null;
+  releaseIdlePrewarmsOn(gpus);
   const occ = gpuOccupants();
   const hits = gpus
     .map((g) => {
@@ -4868,53 +5054,9 @@ function swiftApiPlugin(): Plugin {
       });
 
       /*
-       * 编排页常驻会话：一 workflow key 一个常驻 python -m swift.dev.webui.session
-       * 子进程（stdin JSONL 命令 / stdout [workflow] {json} 事件）。模型、数据集、
-       * 采样器、iterator 全部留在会话进程里；再次点击只发 run 命令，不再 spawn、
-       * 不再重建资源。DELETE 只停止本次图调用（会话与常驻资源保留）；POST
-       * release 才终止 source 并关闭资源。浏览器断连不释放。
-       */
-      interface WorkflowSession {
-        id: string;
-        /** 画布工作流 key（草稿 id）：同 key 复用同一常驻会话 */
-        key: string;
-        /** 会话目录（workspaceRoot 下）：graph.json 副本 + log.txt */
-        dir: string;
-        /** 会话进程上报的状态机（session.py 的 STATES） */
-        state: string;
-        startedAt: string;
-        /** stdout 原始行（事件 + 命令回执），环形有界 */
-        log: string[];
-        /** 解析出的 [workflow] JSON 事件，环形有界 */
-        events: any[];
-        /** node 事件推进的节点状态（真实调用前后驱动，非日志猜测） */
-        nodesDone: string[];
-        nodesRunning: string[];
-        nodesFailed: string[];
-        activeNodes: string[];
-        activeEdges: string[];
-        usedEdges: string[];
-        requestId?: string;
-        /** 本次终态独立保存，不能被日志事件环淘汰 */
-        runEnd?: any;
-        proc?: ChildProcess;
-        /** 命令序号：request_id 去重的来源 */
-        seq: number;
-        lastRun?: { target?: string; mode: string };
-        /** 最近一次提交生效的资源声明（本机选卡 / 集群地址+卡数）：页面回到实验时回填资源页 */
-        resource?: any;
-      }
-
-      /* 会话注册表刻意只在内存：webui 重启 = 所有编排运行终止、子进程随之退出、
-       * GPU 释放（与任务页停止同语义，用户裁决）。浏览器刷新不在此列——页面
-       * 重挂时经 restoreSession 按 key 接回在途运行。不做落盘重接管。 */
-      const workflowSessions = new Map<string, WorkflowSession>(); // id -> session
-      const workflowKeys = new Map<string, string>(); // key -> session id
-
-      /*
        * 热重启生命周期：vite 改配置重启是同进程内重启（node 进程不退出、子进程
-       * stdin 不断 EOF），configureServer 重跑会重建上面两张注册表——旧会话进程
-       * 若不清理就被新注册表遗忘，继续占着 GPU，预热又起一份新的（同一实验多份
+       * stdin 不断 EOF），两张注册表在模块级、由下面的 close 钩子清空——旧会话进程
+       * 若不清理就被清空后的注册表遗忘，继续占着 GPU，预热又起一份新的（同一实验多份
        * 占卡）。server 关闭（热重启 / 整体退出）时给注册表内每个会话发 release
        * 让进程自行收尾；10s 不退则 SIGKILL 兜底（ray actor 与 driver 共命运，
        * driver 死则 raylet 回收）。整进程被杀的场景不依赖此钩子：stdin EOF 会让
@@ -4934,84 +5076,22 @@ function swiftApiPlugin(): Plugin {
         workflowKeys.clear();
       });
 
-      const WORKFLOW_EVENT_LIMIT = 500;
-
-      /* stdout 一行：[workflow] {json} 是事件/回执，其余为噪声只进日志环 */
-      function handleSessionLine(session: WorkflowSession, line: string): void {
-        session.log.push(line);
-        if (session.log.length > 500) session.log.splice(0, session.log.length - 500);
-        try {
-          appendFileSync(join(session.dir, 'log.txt'), `${line}\n`, 'utf-8');
-        } catch {
-          /* 盘上副本尽力而为；内存环形仍是主路径 */
+      /*
+       * Idle cap of prewarmed sessions (WORKFLOW_PREWARM_IDLE_MS)：只 spawn 过、从未收到
+       * run 的会话除了声明的卡什么都不持有，空闲超时即 release——看一眼实验页不再
+       * 留下常驻进程。运行过的会话资源常驻是设计（同 key 复用、显式 release），不在
+       * 回收之列。'queued' = 一次 run 提交正持有会话；'releasing' = 已在退出。释放
+       * 后同 key 再点运行会经 ensureSession 重新冷启动。
+       */
+      const workflowReapTimer = setInterval(() => {
+        const now = Date.now();
+        for (const s of workflowSessions.values()) {
+          if (!isIdlePrewarm(s)) continue;
+          if (now - s.createdAtMs < WORKFLOW_PREWARM_IDLE_MS) continue;
+          releasePrewarm(s, `空闲超过 ${Math.round(WORKFLOW_PREWARM_IDLE_MS / 60000)} 分钟未运行`);
         }
-        if (!line.startsWith('[workflow] ')) return;
-        let ev: any;
-        try {
-          ev = JSON.parse(line.slice('[workflow] '.length));
-        } catch {
-          return;
-        }
-        session.events.push(ev);
-        if (session.events.length > WORKFLOW_EVENT_LIMIT) {
-          session.events.splice(0, session.events.length - WORKFLOW_EVENT_LIMIT);
-        }
-        const runEvent = ['run_begin', 'run_plan', 'node', 'edge', 'run_end'].includes(ev.event);
-        if (runEvent && ev.request_id !== session.requestId) return;
-        if (ev.event === 'run_begin') {
-          session.nodesDone = [];
-          session.nodesRunning = [];
-          session.nodesFailed = [];
-          session.activeNodes = [];
-          session.activeEdges = [];
-          session.usedEdges = [];
-        } else if (ev.event === 'run_plan') {
-          session.activeNodes = Array.isArray(ev.nodes) ? ev.nodes : [];
-          session.activeEdges = Array.isArray(ev.edges) ? ev.edges : [];
-        } else if (ev.event === 'edge' && ev.state === 'used' && ev.edge_id) {
-          if (!session.usedEdges.includes(ev.edge_id)) session.usedEdges.push(ev.edge_id);
-        } else if (ev.event === 'node' && ev.node_id) {
-          const id = String(ev.node_id);
-          session.nodesRunning = session.nodesRunning.filter((x) => x !== id);
-          session.nodesDone = session.nodesDone.filter((x) => x !== id);
-          session.nodesFailed = session.nodesFailed.filter((x) => x !== id);
-          if (ev.state === 'running') session.nodesRunning.push(id);
-          else if (ev.state === 'completed' || ev.state === 'cached') session.nodesDone.push(id);
-          else if (ev.state === 'failed') session.nodesFailed.push(id);
-        }
-        if (ev.event === 'run_end') {
-          session.runEnd = ev;
-          session.nodesRunning = [];
-        } else if (ev.event === 'reply' && ev.op === 'run'
-                   && ev.request_id === session.requestId && !ev.ok && !session.runEnd) {
-          // 被拒绝的 run 没有 run_begin/run_end，也必须有可观察的终态。
-          session.runEnd = { ...ev, event: 'run_end', state: 'failed' };
-          session.nodesRunning = [];
-          session.state = 'failed';
-        }
-        // 节点/边的状态不是会话状态；冷启动 idle 也不能结束已排队的请求。
-        if (['run_begin', 'run_end', 'stop', 'release_begin', 'release_end', 'session_exit',
-             'pause', 'resume', 'paused', 'resumed'].includes(ev.event)
-            || (ev.event === 'session' && session.state !== 'queued' && !session.requestId)) {
-          if (typeof ev.state === 'string') session.state = ev.state;
-        }
-      }
-
-      /* 发一条 stdin 命令；request_id 由序号生成，session 侧去重 */
-      function sendSessionCommand(session: WorkflowSession, cmd: Record<string, unknown>): string | null {
-        const proc = session.proc;
-        if (!proc || !proc.stdin || proc.exitCode !== null || proc.killed) return null;
-        session.seq += 1;
-        const requestId = `${session.id}-${session.seq}`;
-        const payload = { ...cmd, request_id: requestId };
-        if (cmd.op === 'run') session.requestId = requestId;
-        try {
-          proc.stdin.write(JSON.stringify(payload) + '\n');
-        } catch {
-          return null;
-        }
-        return requestId;
-      }
+      }, WORKFLOW_REAP_INTERVAL_MS);
+      server.httpServer?.on('close', () => clearInterval(workflowReapTimer));
 
       /* 仅启动/复用进程；调用入口取得 busy 锁后才发送 update/run。GPU 分配是
        * 声明 resource 段的一部分：session 自己从 graph.json 读取（本机选卡时
@@ -5020,8 +5100,7 @@ function swiftApiPlugin(): Plugin {
       function ensureSession(key: string, graph: { nodes: any[]; edges: any[]; resource?: any }): WorkflowSession {
         const existing = workflowKeys.get(key);
         const live = existing ? workflowSessions.get(existing) : undefined;
-        if (live && live.proc && live.proc.exitCode === null && !live.proc.killed
-            && !['released', 'lost'].includes(live.state)) {
+        if (live && workflowSessionAlive(live)) {
           return live;
         }
         /*
@@ -5030,9 +5109,7 @@ function swiftApiPlugin(): Plugin {
          * 新建会话要跑训练/导出节点，水位同样要查。
          * 抛错由外层路由的 catch 统一回给提交方（fail loudly，带可行动文案）。
          */
-        const declaredGpus = Array.isArray(graph?.resource?.cards)
-          ? (graph.resource.cards as unknown[]).map((g) => Number(g)).filter((g) => Number.isInteger(g) && g >= 0)
-          : undefined;
+        const declaredGpus = declaredCards(graph?.resource);
         const guardErr = gpuConflictError(declaredGpus) ?? diskGuardError();
         if (guardErr) throw new Error(guardErr);
         const id = `wf-s-${Date.now().toString(36)}-${Math.random().toString(36).slice(2, 6)}`;
@@ -5042,6 +5119,7 @@ function swiftApiPlugin(): Plugin {
         const session: WorkflowSession = {
           id, key, dir, state: 'idle',
           startedAt: new Date().toISOString().slice(0, 19).replace('T', ' '),
+          createdAtMs: Date.now(),
           log: [], events: [], nodesDone: [], nodesRunning: [], nodesFailed: [],
           activeNodes: [], activeEdges: [], usedEdges: [], seq: 0,
           resource: graph.resource,

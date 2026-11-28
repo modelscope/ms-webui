@@ -4206,7 +4206,8 @@
       "required_when": [],
       "owner_kind": "",
       "execution": "driver",
-      "surface": "runtime"
+      "surface": "runtime",
+      "group_width": "num_generations"
     },
     "challenger": {
       "type": "challenger",
@@ -5271,7 +5272,8 @@
       ],
       "owner_kind": "",
       "execution": "remote",
-      "surface": "algorithm"
+      "surface": "algorithm",
+      "group_width": "num_generations"
     },
     "select": {
       "type": "select",
@@ -5481,7 +5483,8 @@
       "required_when": [],
       "owner_kind": "",
       "execution": "driver",
-      "surface": "algorithm"
+      "surface": "algorithm",
+      "group_width": "num_generations"
     },
     "train_step": {
       "type": "train_step",

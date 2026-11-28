@@ -48,10 +48,11 @@ export function SearchSelect({
   /** false = 只允许候选里的值（如二选一引擎），输入不匹配时按钮不可用 */
   allowCustom?: boolean;
   /*
-   * 输入框显示文本覆盖（与 value 解耦）：选本机 ckpt 的场景 value 会落到
-   * 底座名/路径，回显若直接显示 value 就看不出选的是哪个断点——命中时
-   * 页面传「底座:ckpt 名」这类合成显示，聚焦输入时它也作为搜索起点文本。
-   * 不传 = 显示 value 原文（既有行为不变）。
+   * Caption rendered under the input (never inside it): when picking a local ckpt the
+   * pages write the base model / path into `value`, so the input alone cannot tell two
+   * checkpoints of one base model apart. The caption names the picked checkpoint; the
+   * page clears it by dropping the prop once the user edits the value.
+   * Not passed = no caption (existing behaviour unchanged).
    */
   display?: string;
   /** 聚焦/键入时为 true，选中候选或失焦为 false（面板据此暂停远端探测）。 */
@@ -59,9 +60,6 @@ export function SearchSelect({
 }) {
   const [open, setOpen] = useState(false);
   const rootRef = useRef<HTMLDivElement>(null);
-  /* 手动编辑过的字段放弃覆盖文本（用户改了底座名就别再替他显示旧 ckpt 名） */
-  const [edited, setEdited] = useState(false);
-  const shown = !edited && display ? display : value;
 
   const { t } = useT();
   const filtered = useMemo(() => filterOptions(options, value), [options, value]);
@@ -73,61 +71,65 @@ export function SearchSelect({
   };
 
   return (
-    <div ref={rootRef} className="relative">
-      <Input
-        value={shown}
-        placeholder={placeholder}
-        onFocus={() => {
-          setOpen(true);
-          onEditingChange?.(true);
-          document.addEventListener('mousedown', closeOnOutside);
-        }}
-        onBlur={() => {
-          onEditingChange?.(false);
-          document.removeEventListener('mousedown', closeOnOutside);
-        }}
-        onKeyDown={(e) => {
-          if (e.key === 'Escape') setOpen(false);
-          /* 输入法组词中的 Enter 是选字，不当选中（与同文件自定义分支同一判据） */
-          if (e.key === 'Enter' && !allowCustom && !e.nativeEvent.isComposing) {
-            e.preventDefault();
-            const hit = filtered[0];
-            if (hit) onChange(hit.value);
-            setOpen(false);
-          }
-        }}
-        onChange={(e) => {
-          setEdited(true);
-          onChange(e.target.value);
-          onEditingChange?.(true);
-          setOpen(true);
-        }}
-        className="h-8 text-[13px]"
-      />
-      {open && filtered.length > 0 && (
-        <div className="bg-popover border-border absolute top-[calc(100%+4px)] z-50 max-h-64 w-full overflow-auto rounded-md border shadow-md">
-          {filtered.map((o) => (
-            <button
-              key={o.value}
-              type="button"
-              className="hover:bg-secondary/60 flex w-full items-baseline justify-between gap-3 px-3 py-1.5 text-left text-[13px]"
-              onMouseDown={(e) => e.preventDefault()}
-              onClick={() => {
-                onChange(o.value);
-                onEditingChange?.(false);
-                setOpen(false);
-              }}
-            >
-              <span className="text-foreground truncate">{o.label ?? o.value}</span>
-              {o.hint && <span className="text-muted-foreground flex-none text-[11px]">{o.hint}</span>}
-            </button>
-          ))}
-          {!allowCustom && !exact && (
-            <div className="text-muted-foreground border-border/60 border-t px-3 py-1.5 text-[12px]">
-              {t('select.pick')}
-            </div>
-          )}
-        </div>
+    <div ref={rootRef}>
+      <div className="relative">
+        <Input
+          value={value}
+          placeholder={placeholder}
+          onFocus={() => {
+            setOpen(true);
+            onEditingChange?.(true);
+            document.addEventListener('mousedown', closeOnOutside);
+          }}
+          onBlur={() => {
+            onEditingChange?.(false);
+            document.removeEventListener('mousedown', closeOnOutside);
+          }}
+          onKeyDown={(e) => {
+            if (e.key === 'Escape') setOpen(false);
+            /* 输入法组词中的 Enter 是选字，不当选中（与同文件自定义分支同一判据） */
+            if (e.key === 'Enter' && !allowCustom && !e.nativeEvent.isComposing) {
+              e.preventDefault();
+              const hit = filtered[0];
+              if (hit) onChange(hit.value);
+              setOpen(false);
+            }
+          }}
+          onChange={(e) => {
+            onChange(e.target.value);
+            onEditingChange?.(true);
+            setOpen(true);
+          }}
+          className="h-8 text-[13px]"
+        />
+        {open && filtered.length > 0 && (
+          <div className="bg-popover border-border absolute top-[calc(100%+4px)] z-50 max-h-64 w-full overflow-auto rounded-md border shadow-md">
+            {filtered.map((o) => (
+              <button
+                key={o.value}
+                type="button"
+                className="hover:bg-secondary/60 flex w-full items-baseline justify-between gap-3 px-3 py-1.5 text-left text-[13px]"
+                onMouseDown={(e) => e.preventDefault()}
+                onClick={() => {
+                  onChange(o.value);
+                  onEditingChange?.(false);
+                  setOpen(false);
+                }}
+              >
+                <span className="text-foreground truncate">{o.label ?? o.value}</span>
+                {o.hint && <span className="text-muted-foreground flex-none text-[11px]">{o.hint}</span>}
+              </button>
+            ))}
+            {!allowCustom && !exact && (
+              <div className="text-muted-foreground border-border/60 border-t px-3 py-1.5 text-[12px]">
+                {t('select.pick')}
+              </div>
+            )}
+          </div>
+        )}
+      </div>
+      {display && (
+        <div className="text-muted-foreground mt-1 truncate text-[11px]">{display}</div>
       )}
     </div>
   );

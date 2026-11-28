@@ -11,7 +11,7 @@ import { Button } from '@/components/ui/button';
 import { Input } from '@/components/ui/input';
 import { Switch } from '@/components/ui/switch';
 import { MODULES } from '@/theme/modules';
-import { listCatalog, modelOption, listCkptCatalog, ckptOption, ckptPick, type CatalogEntry, type CkptEntry } from '@/api/catalog';
+import { listCatalog, modelOption, listCkptCatalog, ckptOption, useCkptModelField, type CatalogEntry } from '@/api/catalog';
 import { listPlugins } from '@/api/plugins';
 import { listDeploys, startDeploy } from '@/api/deploy';
 import { pushRecent } from '@/store/recent';
@@ -43,32 +43,9 @@ export function DeployNewPage() {
   const [extraArgs, setExtraArgs] = useState('');
   const [submitting, setSubmitting] = useState(false);
   const [modelOptions, setModelOptions] = useState<SearchOption[]>([]);
-  /* 本机训练 ckpt：path -> 条目（选中时联动填 model/adapters） */
-  const [ckptMap, setCkptMap] = useState<Record<string, CkptEntry>>({});
-  /*
-   * 选中 ckpt 的回显名（「底座:断点名」）：model 字段落到的是底座名，多个断点
-   * 同底座时回显 value 分不出选的是哪个——SearchSelect 的 display 覆盖文本
-   * 由此供给；未选 ckpt 时空串 = 回显 value 原文。
-   */
-  const [pickedCkpt, setPickedCkpt] = useState('');
+  /* Local training checkpoints: a picked one lands on model/adapters through this hook. */
+  const ckptField = useCkptModelField(setModel, (path) => setAdapters([path]));
   const [pluginOptions, setPluginOptions] = useState<SearchOption[]>([]);
-
-  /*
-   * 模型选中入口（表单与「将要执行」共用）：命中本机训练 ckpt 时联动填表——
-   * full 断点 model 直接填路径；LoRA 断点 model 填底座、adapters 填路径。
-   * 后改 model 不自动清 adapters（显式字段，用户可见可改）。
-   */
-  const pickModel = (v: string) => {
-    const hit = ckptPick(ckptMap, v);
-    if (hit) {
-      setModel(hit.model);
-      setPickedCkpt(ckptOption(ckptMap[v]).label ?? '');
-      if (hit.adapters) setAdapters([hit.adapters]);
-      return;
-    }
-    setPickedCkpt('');
-    setModel(v);
-  };
 
   useEffect(() => {
     /*
@@ -81,7 +58,7 @@ export function DeployNewPage() {
       listCkptCatalog(),
     ]).then(([models, ckpts]) => {
       setModelOptions([...ckpts.map(ckptOption), ...models.map(modelOption)]);
-      setCkptMap(Object.fromEntries(ckpts.map((c) => [c.path, c])));
+      ckptField.setCheckpoints(ckpts);
     });
     listPlugins()
       .then((ps) => setPluginOptions(ps.map((p) => ({ value: p.source, label: p.id, hint: p.note }))))
@@ -216,7 +193,7 @@ export function DeployNewPage() {
 
   /* 交给 AI 助手的字段 */
   const fields: ConfigField[] = [
-    { key: 'model', label: t('tn.modelLabel'), value: model, apply: pickModel },
+    { key: 'model', label: t('tn.modelLabel'), value: model, apply: ckptField.onChange },
     { key: 'served_model_name', label: t('dp.servedName'), value: servedName, apply: setServedName },
     { key: 'infer_backend', label: t('dp.engine'), value: engine, apply: setEngine },
     {
@@ -263,10 +240,10 @@ export function DeployNewPage() {
               <Field label={t('tn.modelLabel')} hint={t('tn.modelHint')}>
                 <SearchSelect
                   value={model}
-                  onChange={pickModel}
+                  onChange={ckptField.onChange}
                   options={modelOptions}
                   placeholder="Qwen/Qwen3-8B"
-                  display={pickedCkpt || undefined}
+                  display={ckptField.display}
                 />
               </Field>
               <Field label={t('dp.servedName')} hint={t('dp.servedNameHint')}>

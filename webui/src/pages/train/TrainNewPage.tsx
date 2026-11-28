@@ -11,7 +11,7 @@ import { Input } from '@/components/ui/input';
 import { Switch } from '@/components/ui/switch';
 import { Button } from '@/components/ui/button';
 import { MODULES } from '@/theme/modules';
-import { listCatalog, modelOption, datasetOption, listCkptCatalog, ckptOption, ckptPick, type CatalogEntry, type CkptEntry } from '@/api/catalog';
+import { listCatalog, modelOption, datasetOption, listCkptCatalog, ckptOption, useCkptModelField, type CatalogEntry } from '@/api/catalog';
 import { listPlugins } from '@/api/plugins';
 import { listTrains, startCodeTrain, startTrain, type TrainTaskInfo, fetchDatasetPreview, fetchModelStructure, listOrmRules, type DatasetPreviewRow, type ModelStructure } from '@/api/train';
 import { listGpus, type GpuInfo } from '@/api/deploy';
@@ -115,14 +115,8 @@ export function TrainNewPage() {
   const [submitting, setSubmitting] = useState(false);
   /** 候选清单：模型/数据集（catalog）、插件（plugins.json 登记名） */
   const [modelOptions, setModelOptions] = useState<SearchOption[]>([]);
-  /* 本机训练 ckpt：path -> 条目（选中时联动填 model/adapters） */
-  const [ckptMap, setCkptMap] = useState<Record<string, CkptEntry>>({});
-  /*
-   * 选中 ckpt 的回显名（「底座:断点名」，与部署页同病同修）：model 字段落到
-   * 的是底座名，回显 value 分不出选的是哪个断点——SearchSelect 的 display
-   * 覆盖文本由此供给；未选 ckpt 时空串 = 回显 value 原文。
-   */
-  const [pickedCkpt, setPickedCkpt] = useState('');
+  /* Local training checkpoints: a picked one lands on model/adapters through this hook. */
+  const ckptField = useCkptModelField(setModel, (path) => setParam('adapters', path));
   const [datasetOptions, setDatasetOptions] = useState<SearchOption[]>([]);
   const [pluginOptions, setPluginOptions] = useState<SearchOption[]>([]);
   /*
@@ -231,7 +225,7 @@ export function TrainNewPage() {
       listCkptCatalog(),
     ]).then(([models, ckpts]) => {
       setModelOptions([...ckpts.map(ckptOption), ...models.map(modelOption)]);
-      setCkptMap(Object.fromEntries(ckpts.map((c) => [c.path, c])));
+      ckptField.setCheckpoints(ckpts);
     });
     listPlugins()
       .then((ps) =>
@@ -352,23 +346,6 @@ export function TrainNewPage() {
       else next[key] = v;
       return next;
     });
-
-  /*
-   * 模型选中入口（表单与「将要执行」共用）：命中本机训练 ckpt 时联动填表——
-   * full 断点 model 直接填路径；LoRA 断点 model 填底座、adapters 填路径。
-   * 后改 model 不自动清 adapters（显式字段，用户可见可改）。
-   */
-  const pickModel = (v: string) => {
-    const hit = ckptPick(ckptMap, v);
-    if (hit) {
-      setModel(hit.model);
-      setPickedCkpt(ckptOption(ckptMap[v]).label ?? '');
-      if (hit.adapters) setParam('adapters', hit.adapters);
-      return;
-    }
-    setPickedCkpt('');
-    setModel(v);
-  };
 
   /*
    * 切算法 = 换一套参数面板：旧算法的专有 flag（如 mopd 的 teacher_model）
@@ -735,7 +712,7 @@ export function TrainNewPage() {
     { key: 'task_type', label: 'task_type（任务类型）', value: taskType, options: ['sft', 'pt', 'rl'], apply: (v) => setTaskType(v as TaskType) },
     /* 与页面算法选择器同一条链路（changeRlType 连带清算法残留值） */
     { key: 'rl_type', label: 'rl_type（RL 算法，task_type=rl 时生效）', value: rlType, options: RL_TYPE_OPTIONS.flatMap((g) => g.items.map((i) => i.value)), apply: changeRlType },
-    { key: 'model', label: t('tn.modelLabel'), value: model, apply: pickModel },
+    { key: 'model', label: t('tn.modelLabel'), value: model, apply: ckptField.onChange },
     { key: 'adapters', label: t('tn.adaptersLabel'), value: String(params.adapters ?? ''), apply: (v) => setParam('adapters', v.trim()) },
     { key: 'dataset', label: t('tn.fDataset'), value: datasets.join(' '), apply: (v) => setDatasets(v.split(/[\s,]+/).filter(Boolean)) },
     { key: 'tuner', label: t('tn.tunerLabel'), value: tuner, options: ['lora', 'full', 'trainable_tokens'], apply: (v) => setTuner(v as Tuner) },
@@ -1088,10 +1065,10 @@ export function TrainNewPage() {
           <Field label={t('tn.modelLabel')} hint={t('tn.modelHint')}>
             <SearchSelect
               value={model}
-              onChange={pickModel}
+              onChange={ckptField.onChange}
               options={modelOptions}
               placeholder={MODEL_PLACEHOLDER}
-              display={pickedCkpt || undefined}
+              display={ckptField.display}
               onEditingChange={setModelEditing}
             />
           </Field>

@@ -6,6 +6,8 @@
  * SearchSelect/TagInput 都接受任意自由输入（本地路径、清单外的 hub id）。
  */
 
+import { useRef, useState } from 'react';
+
 import { apiBase } from './base';
 import { tStatic } from '../i18n/static';
 import type { SearchOption } from '../components/SearchSelect';
@@ -64,14 +66,40 @@ export function ckptOption(c: CkptEntry): SearchOption {
 }
 
 /*
- * 选中值命中本机 ckpt 时的表单落点（四页共用）：full -> model 填路径；
- * lora -> model 填底座、adapters 填路径。未命中返回 null，页面走原逻辑。
+ * Where a picked local checkpoint lands on the new-task pages (train/deploy/eval/export):
+ * a full checkpoint writes its path to the model field, a LoRA checkpoint writes its
+ * training-time base to the model field and its path to adapters; any other value goes to
+ * the model field as typed. Editing the model afterwards does not clear adapters (it is an
+ * explicit, visible field).
+ *
+ * The page keeps owning the model field (submit, command preview and the AI assistant all
+ * read it); the hook only remembers WHICH checkpoint was picked. The model field ends up as
+ * the base name, so two checkpoints of one base look identical in the input — `display`
+ * names the picked one for SearchSelect to caption under the input.
  */
-export function ckptPick(map: Record<string, CkptEntry>, value: string): { model: string; adapters?: string } | null {
-  const c = map[value];
-  if (!c) return null;
-  if (c.kind === 'full') return { model: c.path };
-  return { model: c.baseModel ?? '', adapters: c.path };
+export function useCkptModelField(
+  setModel: (v: string) => void,
+  setAdapterPath: (path: string) => void,
+): { setCheckpoints: (ckpts: CkptEntry[]) => void; display?: string; onChange: (v: string) => void } {
+  const mapRef = useRef<Record<string, CkptEntry>>({});
+  const [picked, setPicked] = useState<CkptEntry | null>(null);
+
+  const onChange = (v: string) => {
+    const c = mapRef.current[v];
+    setPicked(c ?? null);
+    if (!c) {
+      setModel(v);
+    } else if (c.kind === 'full') {
+      setModel(c.path);
+    } else {
+      setModel(c.baseModel ?? '');
+      setAdapterPath(c.path);
+    }
+  };
+  const setCheckpoints = (ckpts: CkptEntry[]) => {
+    mapRef.current = Object.fromEntries(ckpts.map((c) => [c.path, c]));
+  };
+  return { setCheckpoints, display: picked ? ckptOption(picked).label : undefined, onChange };
 }
 
 /** 模型条目 -> 搜索下拉候选（hint 显示 model_type 与能力标签） */

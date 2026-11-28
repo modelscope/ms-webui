@@ -10,7 +10,7 @@ import { Input } from '@/components/ui/input';
 import { Button } from '@/components/ui/button';
 import { MODULES } from '@/theme/modules';
 import { listModels, type ModelConfig } from '@/api/models';
-import { listCatalog, modelOption, listCkptCatalog, ckptOption, ckptPick, type CatalogEntry, type CkptEntry } from '@/api/catalog';
+import { listCatalog, modelOption, listCkptCatalog, ckptOption, useCkptModelField, type CatalogEntry } from '@/api/catalog';
 import { listPlugins } from '@/api/plugins';
 import {
   listEvalDatasets,
@@ -74,12 +74,9 @@ export function EvalNewPage() {
   const [baseModel, setBaseModel] = useState('');
   const [adapters, setAdapters] = useState('');
   const [gpus, setGpus] = useState('');
-  /* 本地直评底座候选：注册表模型 + 本机训练 ckpt；ckpt 另存 map 供选中联动 */
+  /* 本地直评底座候选：注册表模型 + 本机训练 ckpt；选中联动与断点名回显由 useCkptModelField 处理 */
   const [baseOptions, setBaseOptions] = useState<SearchOption[]>([]);
-  const [ckptMap, setCkptMap] = useState<Record<string, CkptEntry>>({});
-  /* 选中 ckpt 的回显名（「底座:断点名」，与部署页同病同修）：底座字段落到的是
-   * 底座名，回显 value 分不出选的是哪个断点——SearchSelect 的 display 覆盖 */
-  const [pickedCkpt, setPickedCkpt] = useState('');
+  const ckptField = useCkptModelField(setBaseModel, setAdapters);
 
   useEffect(() => {
     listModels()
@@ -97,7 +94,7 @@ export function EvalNewPage() {
       listCkptCatalog(),
     ]).then(([models, ckpts]) => {
       setBaseOptions([...ckpts.map(ckptOption), ...models.map(modelOption)]);
-      setCkptMap(Object.fromEntries(ckpts.map((c) => [c.path, c])));
+      ckptField.setCheckpoints(ckpts);
     });
     listEvalDatasets()
       .then(setDatasets)
@@ -108,22 +105,6 @@ export function EvalNewPage() {
         /* 清单不可达：TagInput 仍接受自由输入 */
       });
   }, []);
-
-  /*
-   * 底座选中入口：命中本机训练 ckpt 时联动填表——full 断点 baseModel 直接填
-   * 路径；LoRA 断点 baseModel 填底座、adapters 填路径。后改不自动清 adapters。
-   */
-  const pickBaseModel = (v: string) => {
-    const hit = ckptPick(ckptMap, v);
-    if (hit) {
-      setBaseModel(hit.model);
-      setPickedCkpt(ckptOption(ckptMap[v]).label ?? '');
-      if (hit.adapters) setAdapters(hit.adapters);
-      return;
-    }
-    setPickedCkpt('');
-    setBaseModel(v);
-  };
 
   /*
    * 「以此为模板新建」入口：?from=<任务 id> 预填被测模型与评测集（含每集的
@@ -350,7 +331,7 @@ export function EvalNewPage() {
       key: 'model',
       label: t('ev.modelUnderTest'),
       value: localMode ? baseModel : modelId,
-      apply: localMode ? pickBaseModel : setModelId,
+      apply: localMode ? ckptField.onChange : setModelId,
     },
     {
       key: 'eval_dataset',
@@ -412,10 +393,10 @@ export function EvalNewPage() {
                   <Field label={t('exp.baseModel')} hint={t('ev.baseHint')}>
                     <SearchSelect
                       value={baseModel}
-                      onChange={pickBaseModel}
+                      onChange={ckptField.onChange}
                       options={baseOptions}
                       placeholder="Qwen/Qwen2.5-0.5B-Instruct"
-                      display={pickedCkpt || undefined}
+                      display={ckptField.display}
                     />
                   </Field>
                   <Field label={t('ev.adaptersLabel')} hint={t('ev.adaptersHint')}>
