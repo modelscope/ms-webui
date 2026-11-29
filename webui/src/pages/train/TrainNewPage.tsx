@@ -1080,7 +1080,7 @@ export function TrainNewPage() {
             <Input
               value={String(params.adapters ?? '')}
               onChange={(e) => setParam('adapters', e.target.value)}
-              placeholder="/root/.swift/train/<任务>/output/<run>/checkpoint-final"
+              placeholder="/root/.swift/train/<任务>/output/<run>/checkpoints/checkpoint"
             />
           </Field>
           <Field label={t('tn.datasetLabel')} hint={t('tn.datasetHint')}>
