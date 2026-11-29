@@ -788,7 +788,7 @@ function PortRow({
               ? t('wf.dragOut')
               : t('wf.lockedOut')
             : roleHint
-              ? t('wf.portRole', { port: port.label, role: roleHint })
+              ? t('wf.portRole', { port: port.key, role: roleHint })
               : t('wf.dragIn')
         }
         style={{

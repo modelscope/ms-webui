@@ -219,6 +219,64 @@
           "alignment": "batch_id + row_ids/order + group_ids/pair_ids（若有）",
           "layout": "list[dict]",
           "references": "local 原生值或 infra 字段/分片引用；计算 worker resolve，driver 仅持小型身份与完成回执"
+        },
+        {
+          "profile": "scores",
+          "doc": "与轨迹逐行对齐的原生评分事实。",
+          "fields": [
+            {
+              "name": "rewards",
+              "doc": "具名奖励规则、baseline 与环境评分",
+              "dtype": "dict",
+              "frame": "",
+              "required": true,
+              "guarded": false
+            },
+            {
+              "name": "prm_segments",
+              "doc": "PRM 分段事实",
+              "dtype": "dict",
+              "frame": "",
+              "required": false,
+              "guarded": false
+            },
+            {
+              "name": "batch_id",
+              "doc": "source 分配的稳定批次身份",
+              "dtype": "str",
+              "frame": "",
+              "required": true,
+              "guarded": true
+            },
+            {
+              "name": "row_ids",
+              "doc": "按实际行顺序排列的稳定身份",
+              "dtype": "str[B]",
+              "frame": "row",
+              "required": true,
+              "guarded": true
+            },
+            {
+              "name": "group_ids",
+              "doc": "显式完整分组身份",
+              "dtype": "str[B]",
+              "frame": "row",
+              "required": false,
+              "guarded": true
+            },
+            {
+              "name": "pair_ids",
+              "doc": "成对数据的原子身份",
+              "dtype": "str[B]",
+              "frame": "row",
+              "required": false,
+              "guarded": true
+            }
+          ],
+          "cardinality": "B 行；ragged token 长度 L_i/T_i",
+          "alignment": "batch_id + row_ids/order + group_ids/pair_ids（若有）",
+          "layout": "list[dict]；保持轨迹顺序，不包含模型输入或前向 tensor",
+          "references": "local 原生值或 infra 字段/分片引用；计算 worker resolve，driver 仅持小型身份与完成回执"
         }
       ],
       "allows": [
@@ -2223,7 +2281,7 @@
           "name": "model",
           "label": "模型来源",
           "default": "",
-          "doc": "模型 ID/路径；接入 artifact 时由真实产物提供",
+          "doc": "模型 ID/路径（remote 资源下为 server 侧 served id）；接入 artifact 时由真实产物提供",
           "options": [],
           "group": "",
           "type": "str",
@@ -2410,7 +2468,7 @@
           "name": "distributed_config",
           "label": "完整放置配置",
           "default": {},
-          "doc": "",
+          "doc": "本地/集群形态下的放置字段；remote 资源下 mode 与端点由资源声明卡提供，此处字段仍可补充其余键",
           "options": [],
           "group": "",
           "type": "dict",
@@ -2566,7 +2624,7 @@
       "params": [
         {
           "name": "model",
-          "label": "模型来源（id/路径，同时是 tokenizer 来源）",
+          "label": "模型来源（id/路径）",
           "default": "",
           "doc": "",
           "options": [],
@@ -2586,7 +2644,7 @@
           "name": "engine",
           "label": "引擎",
           "default": "vllm",
-          "doc": "",
+          "doc": "本地生成引擎（占本地卡）；remote 资源下不提供采样器，生成走 server 的 OpenAI API",
           "options": [
             "vllm",
             "sglang",
@@ -2662,7 +2720,7 @@
           "name": "engine_args",
           "label": "引擎参数",
           "default": {},
-          "doc": "",
+          "doc": "本地引擎的启动参数",
           "options": [],
           "group": "",
           "type": "dict",
@@ -3023,6 +3081,7 @@
             "gspo",
             "sapo",
             "cispo",
+            "dis",
             "bnpo",
             "dr_grpo",
             "real",
@@ -3131,7 +3190,7 @@
           "name": "kind",
           "label": "注册评分函数名",
           "default": "math",
-          "doc": "orms 插件注册表中的名字（math/format/accuracy 等；插件可运行时扩充，故不静态枚举）",
+          "doc": "reward_rules 插件注册表中的名字（math/format/accuracy 等；插件可运行时扩充，故不静态枚举）",
           "options": [],
           "group": "",
           "type": "str",
@@ -3867,7 +3926,7 @@
       ],
       "ports_out": [
         {
-          "key": "traj",
+          "key": "trajectory",
           "kind": "TRAJ",
           "role": "当前轨迹（评分器接线时携带具名评分列）",
           "profiles": [
@@ -4457,7 +4516,7 @@
       ],
       "ports_out": [
         {
-          "key": "traj",
+          "key": "trajectory",
           "kind": "TRAJ",
           "role": "生成轨迹",
           "profiles": [
@@ -4510,6 +4569,60 @@
           "item_type": "",
           "item_options": [],
           "unique_items": false
+        },
+        {
+          "name": "tokenizer",
+          "label": "裸采样器的 Tokenizer 来源",
+          "default": "",
+          "doc": "接 engine 时必须设置；接 episode 时使用其已有编码配置",
+          "options": [],
+          "group": "",
+          "type": "str",
+          "required": false,
+          "nullable": false,
+          "minimum": null,
+          "maximum": null,
+          "phase": "construct",
+          "secret": false,
+          "item_type": "",
+          "item_options": [],
+          "unique_items": false
+        },
+        {
+          "name": "model_config",
+          "label": "Tokenizer 模型加载配置",
+          "default": {},
+          "doc": "",
+          "options": [],
+          "group": "",
+          "type": "dict",
+          "required": false,
+          "nullable": false,
+          "minimum": null,
+          "maximum": null,
+          "phase": "construct",
+          "secret": false,
+          "item_type": "",
+          "item_options": [],
+          "unique_items": false
+        },
+        {
+          "name": "template_config",
+          "label": "裸采样器的编码配置",
+          "default": {},
+          "doc": "",
+          "options": [],
+          "group": "",
+          "type": "dict",
+          "required": false,
+          "nullable": false,
+          "minimum": null,
+          "maximum": null,
+          "phase": "construct",
+          "secret": false,
+          "item_type": "",
+          "item_options": [],
+          "unique_items": false
         }
       ],
       "factory": "",
@@ -4523,7 +4636,7 @@
       ],
       "required_when": [],
       "owner_kind": "",
-      "execution": "driver",
+      "execution": "remote",
       "surface": "algorithm"
     },
     "score": {
@@ -4533,7 +4646,7 @@
       "math_doc": "对接线的具名评分器打分，具名列写回轨迹；缺失不截断也不补零。",
       "ports_in": [
         {
-          "key": "traj",
+          "key": "trajectory",
           "kind": "TRAJ",
           "role": "待评分轨迹",
           "profiles": [
@@ -4568,7 +4681,7 @@
       ],
       "ports_out": [
         {
-          "key": "traj",
+          "key": "trajectory",
           "kind": "TRAJ",
           "role": "携带具名评分列的轨迹",
           "profiles": [
@@ -4585,7 +4698,7 @@
           "profile_param": ""
         },
         {
-          "key": "scores",
+          "key": "score",
           "kind": "DATA",
           "role": "与轨迹逐行对齐的评分事实",
           "profiles": [
@@ -4651,7 +4764,7 @@
           "profile_param": ""
         },
         {
-          "key": "traj",
+          "key": "trajectory",
           "kind": "TRAJ",
           "role": "前向数据；内部按 tokenizer 参数编码",
           "profiles": [],
@@ -4837,7 +4950,7 @@
       "math_doc": "按行内 teacher_prompt 重编码教师视图；无该列的行原样传递，策略主轨迹不回写。",
       "ports_in": [
         {
-          "key": "traj",
+          "key": "trajectory",
           "kind": "TRAJ",
           "role": "携带 teacher_prompt 列的轨迹",
           "profiles": [
@@ -4857,7 +4970,7 @@
       ],
       "ports_out": [
         {
-          "key": "traj",
+          "key": "trajectory",
           "kind": "TRAJ",
           "role": "教师前向视图",
           "profiles": [
@@ -4947,7 +5060,7 @@
       "math_doc": "轨迹与前向 lane 进、训练目标列回轨迹；不持模型、不执行前向。",
       "ports_in": [
         {
-          "key": "traj",
+          "key": "trajectory",
           "kind": "TRAJ",
           "role": "携带具名评分列的轨迹",
           "profiles": [
@@ -4955,6 +5068,23 @@
           ],
           "many": false,
           "optional": false,
+          "accepted_kinds": [],
+          "access": "read",
+          "control": false,
+          "scope": false,
+          "enabled_by": "",
+          "mirror_input": "",
+          "profile_param": ""
+        },
+        {
+          "key": "score",
+          "kind": "DATA",
+          "role": "显式评分事实；旧图由数据组件提取",
+          "profiles": [
+            "scores"
+          ],
+          "many": false,
+          "optional": true,
           "accepted_kinds": [],
           "access": "read",
           "control": false,
@@ -5022,28 +5152,11 @@
           "enabled_by": "",
           "mirror_input": "",
           "profile_param": ""
-        },
-        {
-          "key": "scores",
-          "kind": "DATA",
-          "role": "显式评分事实；旧图由数据组件提取",
-          "profiles": [
-            "scores"
-          ],
-          "many": false,
-          "optional": true,
-          "accepted_kinds": [],
-          "access": "read",
-          "control": false,
-          "scope": false,
-          "enabled_by": "",
-          "mirror_input": "",
-          "profile_param": ""
         }
       ],
       "ports_out": [
         {
-          "key": "traj",
+          "key": "trajectory",
           "kind": "TRAJ",
           "role": "携带训练目标列的轨迹",
           "profiles": [
@@ -5185,11 +5298,13 @@
           "profile_param": ""
         },
         {
-          "key": "signals",
-          "kind": "MODEL_OUTPUT",
-          "role": "具名同步筛选输入",
-          "profiles": [],
-          "many": true,
+          "key": "score",
+          "kind": "DATA",
+          "role": "与原始轨迹对齐的评分事实",
+          "profiles": [
+            "scores"
+          ],
+          "many": false,
           "optional": true,
           "accepted_kinds": [],
           "access": "read",
@@ -5200,18 +5315,13 @@
           "profile_param": ""
         },
         {
-          "key": "scores",
-          "kind": "DATA",
-          "role": "与原始轨迹对齐的评分事实",
-          "profiles": [
-            "scores"
-          ],
-          "many": false,
+          "key": "signals",
+          "kind": "MODEL_OUTPUT",
+          "role": "具名同步筛选输入",
+          "profiles": [],
+          "many": true,
           "optional": true,
-          "accepted_kinds": [
-            "DATA",
-            "BATCH"
-          ],
+          "accepted_kinds": [],
           "access": "read",
           "control": false,
           "scope": false,
@@ -5234,6 +5344,23 @@
           "scope": false,
           "enabled_by": "",
           "mirror_input": "batch",
+          "profile_param": ""
+        },
+        {
+          "key": "score",
+          "kind": "DATA",
+          "role": "同一次选择后的评分事实",
+          "profiles": [
+            "scores"
+          ],
+          "many": false,
+          "optional": false,
+          "accepted_kinds": [],
+          "access": "read",
+          "control": false,
+          "scope": false,
+          "enabled_by": "",
+          "mirror_input": "",
           "profile_param": ""
         },
         {
@@ -5266,23 +5393,6 @@
           "scope": false,
           "enabled_by": "",
           "mirror_input": "",
-          "profile_param": ""
-        },
-        {
-          "key": "scores",
-          "kind": "DATA",
-          "role": "同一次选择后的评分事实",
-          "profiles": [
-            "scores"
-          ],
-          "many": false,
-          "optional": false,
-          "accepted_kinds": [],
-          "access": "read",
-          "control": false,
-          "scope": false,
-          "enabled_by": "",
-          "mirror_input": "batch",
           "profile_param": ""
         }
       ],
@@ -6280,7 +6390,7 @@
       "type": "merge",
       "label": "权重合并",
       "lifecycle": "Task",
-      "math_doc": "复用实体 MergeComponent，输出真实模型产物。",
+      "math_doc": "复用实体 Merger，输出真实模型产物。",
       "ports_in": [
         {
           "key": "artifact",
@@ -6372,7 +6482,7 @@
       "type": "quantize",
       "label": "权重量化",
       "lifecycle": "Task",
-      "math_doc": "复用实体 QuantizeComponent，校准来源明确。",
+      "math_doc": "复用实体 ModelQuantizer，校准来源明确。",
       "ports_in": [
         {
           "key": "artifact",
@@ -7000,5 +7110,5 @@
       "surface": "artifact"
     }
   },
-  "version": 5
+  "version": 6
 }

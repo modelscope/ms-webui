@@ -3,9 +3,9 @@ import type { MessageKey } from '@/i18n';
 
 /**
  * 示例图（v5 契约版）：轨迹是唯一样本载荷——driver/generate 的数据口是
- * traj；评分列写回轨迹（score 出 traj，下游不再有独立 reward 线）；训练目标
+ * trajectory；评分列写回轨迹（score 出 trajectory，下游不再有独立 reward 线）；训练目标
  * （advantages/returns/old_* /ref_logps/teacher_*）由 advantage 写回轨迹，
- * advantage.traj 直接接管 train_step 的 batch。前向汇成单一 MODEL_OUTPUT 出口
+ * advantage.trajectory 直接接管 train_step 的 batch。前向汇成单一 MODEL_OUTPUT 出口
  * （out），参考/教师信号接 estimate的 ref_out/teacher_out 或 train_step 的
  * reference/teacher 口。构造身份（tokenizer、优化器）一律是参数，训练目标与
  * 评分函数是独立节点（loss / scorer）。many 口的边带 slot，slot 是消费端参数
@@ -18,7 +18,7 @@ export interface Preset {
   nodes: GraphNode[];
   edges: GraphEdge[];
   frames?: GraphFrame[];
-  /** 画布真实的声明版本（preset 自身即 v5，留空按 5 记；载入旧图时被覆盖），
+  /** 画布真实的声明版本（preset 自身即当前版本，留空按 6 记；载入旧图时被覆盖），
    * 保存/提交写回它而非盖章成 v5——升级退路靠它保住 */
   version?: number;
 }
@@ -102,10 +102,10 @@ const GRPO: Preset = {
     E('g_loader', 'source', 'g_driver', 'prompts'),
     E('g_sampler', 'sampler', 'g_driver', 'engine', 'engine'),
     E('g_scor', 'scorer', 'g_score', 'scorers', 'math'),
-    E('g_driver', 'traj', 'g_score', 'traj'),
-    E('g_score', 'traj', 'g_adv', 'traj'),
+    E('g_driver', 'trajectory', 'g_score', 'trajectory'),
+    E('g_score', 'trajectory', 'g_adv', 'trajectory'),
     /* 训练目标随轨迹交付：advantage 写完 advantages/old_logps 的轨迹接管训练批 */
-    E('g_adv', 'traj', 'g_train', 'batch'),
+    E('g_adv', 'trajectory', 'g_train', 'batch'),
     E('g_loss', 'loss', 'g_train', 'loss'),
     E('g_policy', 'model', 'g_train', 'model'),
     E('g_train', 'step', 'g_ckpt', 'step'),
@@ -151,7 +151,7 @@ const GRPO_FULL: Preset = {
   ]),
   edges: GRPO.edges.concat([
     E('g_ref', 'model', 'g_refsig', 'model'),
-    E('g_score', 'traj', 'g_refsig', 'traj'),
+    E('g_score', 'trajectory', 'g_refsig', 'trajectory'),
     E('g_refsig', 'out', 'g_adv', 'ref_out'),
     /* 双模型（policy+ref）作用下 checkpoint 显式消歧：接前序输出。
      * weight_sync 的 model 边 GRPO.edges 已有，这里不再重复（重复 edge.id 会被提交校验硬拒） */
@@ -193,9 +193,9 @@ const GRPO_COLOCATE: Preset = {
     E('c_loader', 'batch', 'c_gen', 'prompts'),
     E('c_sampler', 'sampler', 'c_gen', 'engine'),
     E('c_scor', 'scorer', 'c_score', 'scorers', 'math'),
-    E('c_gen', 'traj', 'c_score', 'traj'),
-    E('c_score', 'traj', 'c_adv', 'traj'),
-    E('c_adv', 'traj', 'c_train', 'batch'),
+    E('c_gen', 'trajectory', 'c_score', 'trajectory'),
+    E('c_score', 'trajectory', 'c_adv', 'trajectory'),
+    E('c_adv', 'trajectory', 'c_train', 'batch'),
     E('c_loss', 'loss', 'c_train', 'loss'),
     E('c_policy', 'model', 'c_train', 'model'),
     E('c_train', 'step', 'c_ckpt', 'step'),
@@ -264,16 +264,16 @@ const PPO: Preset = {
     E('p_loader', 'source', 'p_driver', 'prompts'),
     E('p_sampler', 'sampler', 'p_driver', 'engine', 'engine'),
     E('p_scor', 'scorer', 'p_score', 'scorers', 'math'),
-    E('p_driver', 'traj', 'p_score', 'traj'),
-    E('p_score', 'traj', 'p_adv', 'traj'),
-    E('p_driver', 'traj', 'p_vsig', 'traj'),
+    E('p_driver', 'trajectory', 'p_score', 'trajectory'),
+    E('p_score', 'trajectory', 'p_adv', 'trajectory'),
+    E('p_driver', 'trajectory', 'p_vsig', 'trajectory'),
     E('p_value', 'model', 'p_vsig', 'model'),
     E('p_vsig', 'out', 'p_adv', 'value_out'),
     /* 参考 lane：冻结副本前向 logps → GAE 的 ref_out（token KL 必需） */
     E('p_ref', 'model', 'p_refsig', 'model'),
-    E('p_score', 'traj', 'p_refsig', 'traj'),
+    E('p_score', 'trajectory', 'p_refsig', 'trajectory'),
     E('p_refsig', 'out', 'p_adv', 'ref_out'),
-    E('p_adv', 'traj', 'p_train', 'batch'),
+    E('p_adv', 'trajectory', 'p_train', 'batch'),
     E('p_loss', 'loss', 'p_train', 'loss'),
     E('p_policy', 'model', 'p_train', 'model'),
     E('p_train', 'step', 'p_ckpt', 'step'),
@@ -281,7 +281,7 @@ const PPO: Preset = {
     E('p_ckpt', 'artifact', 'p_merge', 'artifact'),
     /* critic 线：value 前向 → advantage 的 value_out；critic 自己的 train_step
      * 消费轨迹上写回的 returns/old_values（train_ready） */
-    E('p_adv', 'traj', 'p_vtrain', 'batch'),
+    E('p_adv', 'trajectory', 'p_vtrain', 'batch'),
     E('p_vloss', 'loss', 'p_vtrain', 'loss'),
     E('p_value', 'model', 'p_vtrain', 'model'),
     /* EMA 参考：训练权重混入冻结副本 */
@@ -329,9 +329,9 @@ const RFT: Preset = {
     E('r_loader', 'batch', 'r_gen', 'prompts'),
     E('r_sampler', 'sampler', 'r_gen', 'engine'),
     E('r_scor', 'scorer', 'r_score', 'scorers', 'math'),
-    E('r_gen', 'traj', 'r_score', 'traj'),
-    /* 判据是轨迹上的具名评分列：select 从 score 的 traj 读，不再有独立 reward 线 */
-    E('r_score', 'traj', 'r_sel', 'batch'),
+    E('r_gen', 'trajectory', 'r_score', 'trajectory'),
+    /* 判据是轨迹上的具名评分列：select 从 score 的 trajectory 读，不再有独立 reward 线 */
+    E('r_score', 'trajectory', 'r_sel', 'batch'),
     E('r_sel', 'batch', 'r_train', 'batch'),
     E('r_loss', 'loss', 'r_train', 'loss'),
     E('r_policy', 'model', 'r_train', 'model'),
@@ -378,10 +378,10 @@ const OPSD: Preset = {
     E('o_data', 'data', 'o_loader', 'data'),
     E('o_loader', 'batch', 'o_gen', 'prompts'),
     E('o_sampler', 'sampler', 'o_gen', 'engine'),
-    E('o_gen', 'traj', 'o_tsig1', 'traj'),
+    E('o_gen', 'trajectory', 'o_tsig1', 'trajectory'),
     E('o_teach1', 'model', 'o_tsig1', 'model'),
     E('o_tsig1', 'out', 'o_train', 'teacher'),
-    E('o_gen', 'traj', 'o_train', 'batch'),
+    E('o_gen', 'trajectory', 'o_train', 'batch'),
     E('o_loss', 'loss', 'o_train', 'loss'),
     E('o_policy', 'model', 'o_train', 'model'),
     E('o_train', 'step', 'o_ckpt', 'step'),
@@ -468,7 +468,7 @@ const DPO: Preset = {
   ],
   edges: [
     E('d_data', 'data', 'd_loader', 'data'),
-    E('d_loader', 'batch', 'd_rsig', 'traj'),
+    E('d_loader', 'batch', 'd_rsig', 'trajectory'),
     E('d_ref', 'model', 'd_rsig', 'model'),
     E('d_rsig', 'out', 'd_train', 'reference'),
     E('d_loader', 'batch', 'd_train', 'batch'),
@@ -522,9 +522,9 @@ const TCPO: Preset = {
     E('t_sampler', 'sampler', 't_chal', 'backend'),
     E('t_env', 'env', 't_chal', 'env'),
     E('t_scor', 'scorer', 't_score', 'scorers', 'math'),
-    E('t_chal', 'answers', 't_score', 'traj'),
-    E('t_score', 'traj', 't_adv', 'traj'),
-    E('t_adv', 'traj', 't_train', 'batch'),
+    E('t_chal', 'answers', 't_score', 'trajectory'),
+    E('t_score', 'trajectory', 't_adv', 'trajectory'),
+    E('t_adv', 'trajectory', 't_train', 'batch'),
     E('t_loss', 'loss', 't_train', 'loss'),
     E('t_policy', 'model', 't_train', 'model'),
     E('t_train', 'step', 't_ckpt', 'step'),
@@ -579,9 +579,9 @@ const PSC: Preset = {
     E('s_sam2', 'sampler', 's_sroll', 'sampler'),
     E('s_sroll', 'rollout', 's_chal', 'solver_rollout'),
     E('s_scor', 'scorer', 's_score', 'scorers', 'math'),
-    E('s_chal', 'questions', 's_score', 'traj'),
-    E('s_score', 'traj', 's_adv', 'traj'),
-    E('s_adv', 'traj', 's_train', 'batch'),
+    E('s_chal', 'questions', 's_score', 'trajectory'),
+    E('s_score', 'trajectory', 's_adv', 'trajectory'),
+    E('s_adv', 'trajectory', 's_train', 'batch'),
     E('s_loss', 'loss', 's_train', 'loss'),
     E('s_prop', 'model', 's_train', 'model'),
     E('s_train', 'step', 's_ckpt', 'step'),
@@ -636,9 +636,9 @@ const RSI: Preset = {
     E('i_env', 'env', 'i_roll', 'env'),
     E('i_roll', 'rollout', 'i_gen', 'episode'),
     E('i_scor', 'scorer', 'i_score', 'scorers', 'math'),
-    E('i_gen', 'traj', 'i_score', 'traj'),
-    E('i_score', 'traj', 'i_adv', 'traj'),
-    E('i_adv', 'traj', 'i_train', 'batch'),
+    E('i_gen', 'trajectory', 'i_score', 'trajectory'),
+    E('i_score', 'trajectory', 'i_adv', 'trajectory'),
+    E('i_adv', 'trajectory', 'i_train', 'batch'),
     E('i_loss', 'loss', 'i_train', 'loss'),
     E('i_policy', 'model', 'i_train', 'model'),
     E('i_train', 'step', 'i_ckpt', 'step'),

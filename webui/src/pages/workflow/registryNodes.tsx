@@ -265,10 +265,42 @@ export const ROLE_HINTS: Record<string, MessageKey> = {
 
 const DEFAULT_EXTRAS: UiExtras = { category: 'wf.catInput', color: COLORS.code, icon: <Code /> };
 
+/**
+ * 数据通道的口按载荷命名：画布上标出承载的数据结构（与文档的数据结构表同名），
+ * 端口名（key）仍是连线、导出与校验用的标识，悬停提示里可见。
+ * 资源口（模型、采样引擎、损失对象等）与控制口名称即所指，仍显示端口名。
+ */
+const PAYLOAD_LABELS: Record<string, string> = {
+  TRAJ: 'list[trajectory]',
+  DATA: 'list[trajectory]',
+  BATCH: 'list[trajectory]',
+  MODEL_OUTPUT: 'model_output',
+  METRIC: 'metric',
+};
+
+/**
+ * 前向口按角色给特定名：同一节点上参考、教师、旧策略、critic 四路都是 model_output，
+ * 只标类型分不清；这里按端口名给出画布显示名，未列出的前向口回落 model_output。
+ */
+const OUTPUT_PORT_NAMES: Record<string, string> = {
+  ref_out: 'reference_output',
+  reference: 'reference_output',
+  teacher_out: 'teacher_output',
+  teacher: 'teacher_output',
+  old_out: 'old_policy_output',
+  value_out: 'value_output',
+};
+
+function portLabel(p: RegistryPort): string {
+  if (p.kind === 'DATA' && p.profiles?.includes('scores')) return 'list[score]';
+  if (p.kind === 'MODEL_OUTPUT') return OUTPUT_PORT_NAMES[p.key] ?? PAYLOAD_LABELS.MODEL_OUTPUT;
+  return PAYLOAD_LABELS[p.kind] ?? p.key;
+}
+
 function fromRegistry(c: RegistryComponent): NodeTypeDef {
   const extras = UI_EXTRAS[c.type] ?? DEFAULT_EXTRAS;
   const toPort = (p: RegistryPort): PortDef =>
-    ({ key: p.key, label: p.key, type: p.kind as PortDef['type'], role: p.role, many: p.many,
+    ({ key: p.key, label: portLabel(p), type: p.kind as PortDef['type'], role: p.role, many: p.many,
        acceptedKinds: p.accepted_kinds });
   return {
     key: c.type,

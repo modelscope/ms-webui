@@ -350,7 +350,7 @@ export function graphContextText(ctx: AiContext, t?: TFn): string {
    * 不在图上时被断言不存在）。Object.keys 不经 Proxy 的 get 陷阱，枚举到的
    * 全是注册表内真类型，不含 unknown 占位。 */
   lines.push(`可用组件类型（add_node 可加其中任何一个，不限于图上已出现的）：${Object.keys(NODE_TYPES).join(' / ')}。`);
-  lines.push('载荷事实：每条轨迹（traj）自带 rollout_logps（采样器逐 token logprob）与 response_token_ids；model_forward 节点可输出训练侧 logps（outputs=["logps"]），接 advantage 的 old_out 口并设 kwargs={"log_rollout_offpolicy_metrics": true} 即在 metric 口产出训推一致性诊断（rollout_correction/*）。');
+  lines.push('载荷事实：每条轨迹（trajectory）自带 rollout_logps（采样器逐 token logprob）与 response_token_ids；model_forward 节点可输出训练侧 logps（outputs=["logps"]），接 advantage 的 old_out 口并设 kwargs={"log_rollout_offpolicy_metrics": true} 即在 metric 口产出训推一致性诊断（rollout_correction/*）。');
   lines.push('add_node 可一次带 params（参数名→字符串值）、connections（新节点一端写 "new"，另一端用图上节点 id 与端口 key）与 frameId（放入已有循环框）——加节点、设参数、接线、进环一张卡完成，不要只加一个孤节点。');
   lines.push('两个已有节点之间补线用 add_edge（两端都用图摘要里的节点 id 与注册表端口 key）；单输入口重连即替换旧线。');
   lines.push('端口 key 与参数键名以注册表为准：接线或设参（尤其 loss_kwargs/kwargs 这类 dict）前先调 describe_component(type) 查该组件的端口表与参数值域，不要按惯例猜名字（如参考前向接 advantage.ref_out 或 train_step.reference，而非自造的 ref_model）。');
@@ -419,7 +419,7 @@ const FLOW_PAGE_TOOLS: PageToolSpec[] = [
         },
         connections: {
           type: 'array',
-          description: '随节点落图的连线。每根恰有一端是 "new"（新节点），另一端用图摘要里的节点 id；端口用注册表 key（如 out/traj/model/old_out）',
+          description: '随节点落图的连线。每根恰有一端是 "new"（新节点），另一端用图摘要里的节点 id；端口用注册表 key（如 out/trajectory/model/old_out）',
           items: {
             type: 'object',
             properties: {
@@ -444,7 +444,7 @@ const FLOW_PAGE_TOOLS: PageToolSpec[] = [
       type: 'object',
       properties: {
         from: { type: 'string', description: '源节点 id（图上已有）' },
-        fromPort: { type: 'string', description: '源输出口 key（注册表声明，如 model/out/traj）' },
+        fromPort: { type: 'string', description: '源输出口 key（注册表声明，如 model/out/trajectory）' },
         to: { type: 'string', description: '目标节点 id（图上已有）' },
         toPort: { type: 'string', description: '目标输入口 key（注册表声明，如 model/ref_out/sync 的 model）' },
         note: { type: 'string', description: '为什么接这根线（卡片上展示）' },

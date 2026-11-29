@@ -349,11 +349,11 @@ export function WorkflowEditorPage() {
         const flow = await getFlow(flowId);
         if (cancelled) return;
         setFlowName(flow.name);
-        /* v5 前的历史图（缺 version 字段按 v4 记）：先走后端升级服务出副本，
+        /* 当前版本前的历史图（缺 version 字段按 v4 记）：先走后端升级服务出副本，
          * 不拿 label/value 编辑态直接当执行声明——声明转换在后端 normalizeGraph。 */
         const rawVersion = typeof flow.graph.version === 'number' && Number.isInteger(flow.graph.version)
           ? flow.graph.version : 4;
-        if (rawVersion < 5) {
+        if (rawVersion < 6) {
           try {
             const preview = await upgradeWorkflowGraph({ ...flow.graph, version: rawVersion });
             if (cancelled) return;
@@ -470,7 +470,7 @@ export function WorkflowEditorPage() {
   /** 画布三件套 + 资源声明的持久化形态（frames 为空时不带键；version 写画布真实版本——
    * 未升级的旧图存回去仍是旧版本，重读时升级流会再次接管，而不是被盖成 v5） */
   const graphOut = (): FlowGraph => ({
-    version: graph.version ?? 5,
+    version: graph.version ?? 6,
     /* 运行灯是运行态不是图结构：持久层一律剥成 idle，刷新/重启不残留旧灯 */
     nodes: nodes.map((n) => ({ ...n, status: 'idle' as const })),
     edges,
@@ -736,7 +736,7 @@ export function WorkflowEditorPage() {
      */
     const resource: WorkflowResourceDecl = resourceDecl();
     return {
-      version: graph.version ?? 5,
+      version: graph.version ?? 6,
       /* 声明身份跟实验走（flow id）：同一预设开两个实验各自有会话与声明身份 */
       workflow_id: flowId ?? preset.key,
       resource,
@@ -926,10 +926,10 @@ export function WorkflowEditorPage() {
   /** 提交与执行分开：提交中只锁入口，节点转动必须等真实 node.running。 */
   const beginRun = (target?: string) => {
     if (submittingRef.current || activeRun.current) return;
-    /* 旧图未确认升级副本前禁止执行：画布真实版本 < 5 的提交声明会被会话响亮
+    /* 旧图未确认升级副本前禁止执行：画布真实版本 < 6 的提交声明会被会话响亮
      * 拒绝，在这里提前拦住并把升级对话框立起来，不让用户拿报错猜原因；
      * 升级服务失败（无 offer）时同样拦住，但只警告不开空对话框。 */
-    if (upgradeOffer || (graph.version ?? 5) < 5) {
+    if (upgradeOffer || (graph.version ?? 6) < 6) {
       if (upgradeOffer) setUpgradeOpen(true);
       toast.warning(t('wf.upgradePendingRun'));
       return;
