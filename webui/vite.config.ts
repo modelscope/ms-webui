@@ -465,7 +465,7 @@ const MODEL_STRUCTURE_PROBE = "import sys, json, os, glob, struct, re\nmodel = s
 /** model-structure 探测结果缓存：模型结构不随重启变化，避免每次打开弹窗都起探针 */
 const modelStructureCache = new Map<string, Record<string, unknown>>();
 /* 奖励规则名注册表探针：判别 orm/prm 条目是规则名（不占组）还是模型 id（占独立组） */
-const ORM_RULES_PROBE = "import json\nout = {}\ntry:\n    from swift.dev.rewards.orm import orms\n    out['orm'] = sorted(orms)\nexcept Exception:\n    out['orm'] = []\ntry:\n    import swift.dev.rewards as _rw\n    out['prm'] = sorted(getattr(getattr(_rw, 'prm', None) or object(), 'prm_scorers', {}))\nexcept Exception:\n    out['prm'] = []\nprint(json.dumps(out))\n";
+const ORM_RULES_PROBE = "import json\nout = {}\ntry:\n    from swift.dev.reward.orm import orms\n    out['orm'] = sorted(orms)\nexcept Exception:\n    out['orm'] = []\ntry:\n    import swift.dev.reward as _rw\n    out['prm'] = sorted(getattr(getattr(_rw, 'prm', None) or object(), 'prm_scorers', {}))\nexcept Exception:\n    out['prm'] = []\nprint(json.dumps(out))\n";
 let ormRulesCache: Record<string, unknown> | null = null;
 
 function listCatalog(): Promise<{ models: CatalogEntry[]; datasets: CatalogEntry[] }> {
