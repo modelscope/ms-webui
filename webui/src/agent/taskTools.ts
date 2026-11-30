@@ -376,6 +376,7 @@ export function homeTools({ userRequest, onPendingCreate, conv, model }: HomeToo
       type: 'object',
       properties: {
         model: { type: 'string', description: '模型 hub id 或本地路径（或导出产物目录）' },
+        served_name: { type: 'string', description: '部署模型名（可选，留空自动取模型路径最后一段）——部署后对话/评测按它请求' },
         engine: { type: 'string', enum: ['vllm', 'sglang'], description: '推理引擎，默认 vllm' },
         port: { type: 'integer', description: '端口（可选，0 = 自动挑选空闲端口）' },
         gpus: { type: 'array', items: { type: 'integer' }, description: '本机 GPU 卡号' },
@@ -386,8 +387,10 @@ export function homeTools({ userRequest, onPendingCreate, conv, model }: HomeToo
       const model = str(args.model);
       const gpus = gpuArr(args.gpus);
       const gpuCount = Number(args.gpu_count);
+      const servedName = str(args.served_name);
       const fields: Record<string, unknown> = {
         ...(model ? { model } : {}),
+        ...(servedName ? { served_name: servedName } : {}),
         engine: args.engine === 'sglang' ? 'sglang' : 'vllm',
         ...(Number.isInteger(args.port) ? { port: args.port } : {}),
         ...(gpus.length ? { gpus } : Number.isInteger(gpuCount) && gpuCount > 0 ? { gpuCount } : {}),

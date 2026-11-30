@@ -861,6 +861,8 @@ export const zh = {
   'dp.modelLabel': '模型',
   'dp.modelHint': '支持 hub 模型与本机训练产物：全量断点直接部署；LoRA 断点自动配训练底座挂载（--adapters 自动带上，无需手填）',
   'dp.servedName': '部署模型名',
+  'dp.servedNameHint': '部署后对外使用的模型名（对话/评测按它请求）；留空自动取模型路径最后一段',
+  'dp.servedNamePh': '默认取路径最后一段',
   'dp.engine': '推理引擎',
   'dp.port': '端口',
   'dp.clusterCards': '集群 {n} 张',

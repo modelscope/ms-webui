@@ -522,6 +522,7 @@ metric_name: {
             checkpoint: { type: 'string', description: 'checkpoint 目录的绝对路径（list_checkpoints 给出的）' },
             session_id: { type: 'string', description: '研究会话 id（取底座模型与 tuner 形态；研究收口部署用它）' },
             model: { type: 'string', description: '底座模型（LoRA adapter 的母模型）；缺省用会话 base_model' },
+            served_name: { type: 'string', description: '部署模型名（可选，留空自动取 checkpoint 目录名）——就绪后对话页/评测按它请求' },
             engine: { type: 'string', enum: ['vllm', 'sglang'], description: '推理引擎（默认 vllm）' },
             gpus: { type: 'array', items: { type: 'integer' }, description: '本机卡号；不传不限制' },
           },
@@ -542,17 +543,20 @@ metric_name: {
           isFull = s.trainConfig?.tuner === 'full';
         }
         if (!isFull && !base) return 'LoRA checkpoint 部署需要底座模型：传 model 或 session_id。';
+        /* 可选部署名：随任务传给部署侧，models.json 以它登记（留空则取 checkpoint 目录名） */
+        const servedName = str(args.served_name);
         const command = 'deploy_checkpoint';
         if (!ctx.allowedCommands?.has(command)) {
           const ok = await ctx.requestApproval(
             '部署 checkpoint 为可对话服务',
-            `${isFull ? ckpt : `${base} + adapter ${ckpt}`} · ${args.engine === 'sglang' ? 'sglang' : 'vllm'}`,
+            `${isFull ? ckpt : `${base} + adapter ${ckpt}`} · ${servedName || '默认名（checkpoint 目录名）'} · ${args.engine === 'sglang' ? 'sglang' : 'vllm'}`,
             command,
           );
           if (!ok) return '用户拒绝了这次部署。确认顾虑（占卡？）后再试或放弃。';
         }
         const id = await startDeploy({
           ...(isFull ? { model: ckpt } : { model: base, adapters: [ckpt] }),
+          ...(servedName ? { servedName } : {}),
           engine: args.engine === 'sglang' ? 'sglang' : 'vllm',
           ...(Array.isArray(args.gpus)
             ? { gpus: args.gpus.map(Number).filter((n: number) => Number.isInteger(n) && n >= 0) }
