@@ -4,12 +4,14 @@ import type { MessageKey } from '@/i18n';
 import registryData from './registry.json';
 
 /** Where a preset's checkpoint stage lands: the checkpoint component's declared defaults in
- *  registry.json (exported from swift/dev/webui/registry.py). One spelling -- none is copied here. */
-const CHECKPOINT_PATH = (
+ *  registry.json (exported from swift/dev/webui/registry.py). One spelling -- none is copied here.
+ *  The order is the save surface's, not the registry's declaration order: CheckpointTask builds
+ *  os.path.join(output_dir, name), while registry.py declares `name` before `output_dir`. */
+const CHECKPOINT_PARAMS = (
   registryData.components as Record<string, { params: Array<{ name: string; default: unknown }> }>
-).checkpoint.params
-  .filter((param) => param.name === 'output_dir' || param.name === 'name')
-  .map((param) => String(param.default))
+).checkpoint.params;
+const CHECKPOINT_PATH = ['output_dir', 'name']
+  .map((key) => String(CHECKPOINT_PARAMS.find((param) => param.name === key)?.default ?? ''))
   .join('/');
 /** Every preset's merge node reads the adapter the preset's own checkpoint stage writes. */
 const MERGE_ADAPTERS = JSON.stringify({ adapters: [CHECKPOINT_PATH] });
