@@ -2,7 +2,7 @@ import type { ReactNode } from 'react';
 import {
   ArrowLeftRight, Brain, CloudUpload, Code, Database, Filter, FlaskConical, GitMerge,
   GraduationCap, Layers, Lock, Minimize2, Network, RefreshCw, RefreshCcw, Repeat, Rocket,
-  Scale, Sigma, TrendingUp, Waves, Wrench, Zap, Globe,
+  Scale, Shuffle, Sigma, Thermometer, TrendingUp, Waves, Wrench, Zap, Globe,
 } from 'lucide-react';
 import registryData from './registry.json';
 import type { MessageKey } from '@/i18n';
@@ -145,6 +145,10 @@ const UI_EXTRAS: Record<string, UiExtras> = {
     category: 'wf.catLoop', labelKey: 'wf.nodeStreamingDriver', color: COLORS.loop, icon: <Waves />, runnable: true,
     hint: 'wf.hintStreamingDriver',
   },
+  encode: {
+    category: 'wf.catInput', labelKey: 'wf.nodeEncode', color: COLORS.data, icon: <Shuffle />, runnable: true,
+    hint: 'wf.hintEncode',
+  },
   score: {
     category: 'wf.catRewardAdv', color: COLORS.reward, icon: <Sigma />, runnable: true,
     hint: 'wf.hintScore',
@@ -176,6 +180,14 @@ const UI_EXTRAS: Record<string, UiExtras> = {
   select: {
     category: 'wf.catRewardAdv', labelKey: 'wf.nodeTrajFilter', color: COLORS.adv, icon: <Filter />, runnable: true,
     hint: 'wf.hintTrajFilter',
+  },
+  kl_estimate: {
+    category: 'wf.catRewardAdv', color: COLORS.adv, icon: <Lock />,
+    hint: 'wf.hintKlEstimate',
+  },
+  temperature_calibration: {
+    category: 'wf.catAfter', color: COLORS.after, icon: <Thermometer />, runnable: true,
+    hint: 'wf.hintTemperatureCalibration',
   },
   train_step: {
     category: 'wf.catLoop', labelKey: 'wf.nodeTrainStep', color: COLORS.loop, icon: <RefreshCw />, runnable: true,
@@ -278,6 +290,13 @@ const PAYLOAD_LABELS: Record<string, string> = {
   METRIC: 'metric',
 };
 
+/** 按 profile 进一步区分的数据口：encode 节点编出的特征批与它的两个 KTO 侧输出 */
+const PROFILE_LABELS: Record<string, string> = {
+  'BATCH:feature': 'list[feature]',
+  'label': 'list[label]',
+  'z_kl': 'list[z_kl]',
+};
+
 /**
  * 前向口按角色给特定名：同一节点上参考、教师、旧策略、critic 四路都是 model_output，
  * 只标类型分不清；这里按端口名给出画布显示名，未列出的前向口回落 model_output。
@@ -293,6 +312,8 @@ const OUTPUT_PORT_NAMES: Record<string, string> = {
 
 function portLabel(p: RegistryPort): string {
   if (p.kind === 'DATA' && p.profiles?.includes('scores')) return 'list[score]';
+  if (PROFILE_LABELS[p.key]) return PROFILE_LABELS[p.key];
+  if (p.kind === 'BATCH' && p.profiles?.includes('feature')) return PROFILE_LABELS['BATCH:feature'];
   if (p.kind === 'MODEL_OUTPUT') return OUTPUT_PORT_NAMES[p.key] ?? PAYLOAD_LABELS.MODEL_OUTPUT;
   return PAYLOAD_LABELS[p.kind] ?? p.key;
 }

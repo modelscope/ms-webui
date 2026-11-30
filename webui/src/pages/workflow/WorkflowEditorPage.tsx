@@ -13,7 +13,7 @@ import { NODE_TYPES, NODE_W, findPort, findPortOf, nodeDefOf, nodeDisplayName, n
 import type { TFn } from './nodeTypes';
 import type { GraphEdge, GraphFrame, GraphNode } from './nodeTypes';
 import { useT } from '@/i18n';
-import { DEFAULT_PRESET, PRESETS, clonePreset } from './presets';
+import { DEFAULT_PRESET, PRESETS, buildPreset, clonePreset, type TrainType } from './presets';
 import { getWorkflowLog, getWorkflowSession, getWorkflowSessionByKey, pauseWorkflowRun, prewarmWorkflowSession, releaseWorkflowSession, resumeWorkflowRun, startWorkflowRun, stopWorkflowRun } from '../../api/workflow';
 import type { WorkflowEvent, WorkflowResourceDecl, WorkflowRunSubmission, WorkflowSessionSnapshot } from '../../api/workflow';
 import { createFlow, getFlow, saveFlow } from '../../api/flows';
@@ -237,6 +237,8 @@ export function WorkflowEditorPage() {
   const { id: flowId } = useParams();
   const [view, setView] = useState<ViewKey>('graph');
   const [preset, setPreset] = useState(DEFAULT_PRESET);
+  /** 脚手架的训练类型：切脚手架或切它都整图重建（LoRA：一个模型，参考=策略禁 adapter；全参：独立冻结参考） */
+  const [trainType, setTrainType] = useState<TrainType>('lora');
   const [graph, setGraph] = useState(() => clonePreset(DEFAULT_PRESET));
   /** 实验名：列表展示与落盘名。空时回落来源脚手架的名（placeholder 同步体现） */
   const [flowName, setFlowName] = useState('');
@@ -546,9 +548,9 @@ export function WorkflowEditorPage() {
   };
 
   /** 切示例：整图换掉并重新 fit 视角（在跑的运行不跟过去——产物留在它自己的 run 目录） */
-  const loadPreset = (key: string) => {
-    const p = PRESETS.find((x) => x.key === key);
-    if (!p) return;
+  const loadPreset = (key: string, train: TrainType = trainType) => {
+    const p = buildPreset(key, train);
+    setTrainType(train);
     stopPoll();
     activeRun.current = null;
     submittingRef.current = false;
@@ -1204,7 +1206,7 @@ export function WorkflowEditorPage() {
           </DropdownMenuTrigger>
           {/* 用单选组而不是普通菜单项：这是「当前在看哪张图」，得有个选中标记 */}
           <DropdownMenuContent align="start" className="w-64">
-            <DropdownMenuRadioGroup value={preset.key} onValueChange={loadPreset}>
+            <DropdownMenuRadioGroup value={preset.key} onValueChange={(k) => loadPreset(k)}>
               {PRESETS.map((p) => (
                 <DropdownMenuRadioItem key={p.key} value={p.key} className="items-start py-1.5">
                   <span className="flex flex-col gap-0.5">
@@ -1216,6 +1218,16 @@ export function WorkflowEditorPage() {
             </DropdownMenuRadioGroup>
           </DropdownMenuContent>
         </DropdownMenu>
+
+        {/* 训练类型：同一脚手架的两种拓扑，切换即整图重建 */}
+        <SegmentedControl
+          value={trainType}
+          onChange={(v) => loadPreset(preset.key, v as TrainType)}
+          options={[
+            { value: 'lora', label: t('wf.trainTypeLora') },
+            { value: 'full', label: t('wf.trainTypeFull') },
+          ]}
+        />
 
         <SegmentedControl
           value={view}

@@ -26,8 +26,9 @@ import {
 } from '@/components/ui/alert-dialog';
 import { createFlow, deleteFlow, listFlows, type FlowSummary } from '@/api/flows';
 import { releaseWorkflowSession } from '../../api/workflow';
-import { PRESETS, clonePreset } from './presets';
+import { PRESET_DEFS, buildPreset, clonePreset, type TrainType } from './presets';
 import { useT, type MessageKey } from '@/i18n';
+import { SegmentedControl } from '@/components/FormField';
 
 /**
  * 编排实验列表。脚手架只是初始状态：新建时弹出卡片选择（每个脚手架
@@ -41,6 +42,8 @@ export function WorkflowListPage() {
   const [flows, setFlows] = useState<FlowSummary[] | null>(null);
   const [picking, setPicking] = useState(false);
   const [creating, setCreating] = useState(false);
+  /** 新建编排的训练类型：同一脚手架按它生成两种拓扑（LoRA：一个模型 + 参考=策略禁 adapter；全参：独立冻结参考） */
+  const [trainType, setTrainType] = useState<TrainType>('lora');
 
   useEffect(() => {
     let alive = true;
@@ -55,7 +58,8 @@ export function WorkflowListPage() {
     if (creating) return;
     setCreating(true);
     try {
-      const preset = PRESETS.find((p) => p.key === presetKey);
+      const def = PRESET_DEFS.find((d) => d.key === presetKey);
+      const preset = def ? buildPreset(def.key, trainType) : undefined;
       /* 脚手架本身即当前版本契约：新建时必须把版本章写进落盘图，否则编辑页读入
        * 按「缺 version 记 v4」走升级服务，每个新实验都弹一次转换框。 */
       const graph = preset
@@ -64,8 +68,8 @@ export function WorkflowListPage() {
             return { version: copy.version ?? 6, nodes: copy.nodes, edges: copy.edges, ...(copy.frames ? { frames: copy.frames } : {}) };
           })()
         : { version: 6, nodes: [], edges: [] };
-      const id = await createFlow(graph, preset
-        ? { name: t(preset.label), preset: presetKey }
+      const id = await createFlow(graph, def
+        ? { name: t(def.label), preset: presetKey }
         : {});
       navigate(`/workflow/${id}/edit`);
     } catch (error) {
@@ -111,8 +115,8 @@ export function WorkflowListPage() {
     ['queued', 'running', 'pausing', 'stopping', 'releasing'].includes(state);
 
   const presetLabelOf = (key: string): string => {
-    const preset = PRESETS.find((p) => p.key === key);
-    return preset ? t(preset.label) : '';
+    const def = PRESET_DEFS.find((d) => d.key === key);
+    return def ? t(def.label) : '';
   };
 
   return (
@@ -210,6 +214,18 @@ export function WorkflowListPage() {
             <DialogTitle>{t('wf.pickScaffoldTitle')}</DialogTitle>
             <DialogDescription>{t('wf.pickScaffoldDesc')}</DialogDescription>
           </DialogHeader>
+          <div className="flex items-center gap-2">
+            <span className="text-muted-foreground text-[12px]">{t('wf.trainTypeLabel')}</span>
+            <SegmentedControl
+              value={trainType}
+              onChange={(v) => setTrainType(v as TrainType)}
+              options={[
+                { value: 'lora', label: t('wf.trainTypeLora') },
+                { value: 'full', label: t('wf.trainTypeFull') },
+              ]}
+            />
+            <span className="text-muted-foreground text-[11.5px]">{t(trainType === 'lora' ? 'wf.trainTypeLoraHint' : 'wf.trainTypeFullHint')}</span>
+          </div>
           <div className="grid gap-2 sm:grid-cols-2">
             <button
               type="button"
@@ -220,16 +236,16 @@ export function WorkflowListPage() {
               <span className="text-foreground text-[13px] font-medium">{t('wf.blankCard')}</span>
               <span className="text-muted-foreground text-[11.5px]">{t('wf.blankCardDesc')}</span>
             </button>
-            {PRESETS.map((preset) => (
+            {PRESET_DEFS.map((def) => (
               <button
-                key={preset.key}
+                key={def.key}
                 type="button"
                 disabled={creating}
-                onClick={() => void startFrom(preset.key)}
+                onClick={() => void startFrom(def.key)}
                 className="border-border bg-secondary/50 hover:border-foreground/30 flex flex-col items-start gap-1 rounded-lg border p-3 text-left transition-colors disabled:opacity-50"
               >
-                <span className="text-foreground text-[13px] font-medium">{t(preset.label as MessageKey)}</span>
-                <span className="text-muted-foreground line-clamp-2 text-[11.5px]">{t(preset.desc as MessageKey)}</span>
+                <span className="text-foreground text-[13px] font-medium">{t(def.label)}</span>
+                <span className="text-muted-foreground line-clamp-2 text-[11.5px]">{t(def.desc)}</span>
               </button>
             ))}
           </div>

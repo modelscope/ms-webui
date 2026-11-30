@@ -53,12 +53,13 @@ const FRAME_PAD = 40;
 
 /**
  * 节点名义高度：头部 + 端口行 + 参数行的粗估。框是背景标注不是精确容器，
- * 宁可框大不可框不全，估高一点无妨。
+ * 宁可框大不可框不全，估高一点无妨。预设布局（presets.ts 的 cardH）与契约测试用同一公式，
+ * 三处必须同值。系数按真实卡片量过：头部 30 + 端口行 20/个 + 参数行 19/个，再留 20 余量。
  */
 function nominalHeight(node: GraphNode): number {
   const def = nodeDefOf(node);
   if (!def) return 220;
-  return 48 + Math.max(def.inputs.length, def.outputs.length) * 30 + paramsOf(node).length * 32 + 24;
+  return 72 + Math.max(def.inputs.length, def.outputs.length) * 20 + paramsOf(node).length * 19;
 }
 
 /** 口身份的展示文案：有映射的 role 翻译，没映射的原样显示 */
