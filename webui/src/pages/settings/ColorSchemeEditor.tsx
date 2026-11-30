@@ -6,6 +6,13 @@ import { useT } from '@/i18n';
 import { useSettings } from '@/settings/SettingsContext';
 import { PALETTE_IDS, PALETTES, normalizeHex, type ColorMode, type ColorScheme } from '@/theme/palettes';
 
+/** 当前实际显示模式：theme 直判，system 实时问系统偏好。 */
+function activeColorMode(theme: 'light' | 'dark' | 'system'): ColorMode {
+  return theme === 'dark' || (theme === 'system' && window.matchMedia('(prefers-color-scheme: dark)').matches)
+    ? 'dark'
+    : 'light';
+}
+
 /** 两种模式复用同一编辑器；编辑不改变当前显示模式。 */
 export function ColorSchemeEditor({ mode }: { mode: ColorMode }) {
   const { settings, update, loaded } = useSettings();
@@ -19,7 +26,12 @@ export function ColorSchemeEditor({ mode }: { mode: ColorMode }) {
   }));
 
   return (
-    <fieldset disabled={!loaded} className="min-w-0 border-border/60 border-b px-0.5 py-3.5">
+    /*
+     * relative 必须留在这层：sr-only 的 legend 是 absolute，若祖先链全 static
+     * 它会以初始包含块（html）定位、逃出 main 的 overflow 裁剪，把文档撑高
+     * 一屏多——滚到底就是一整屏 body 底色（见 index.css 的 html overflow 注释）。
+     */
+    <fieldset disabled={!loaded} className="relative min-w-0 border-border/60 border-b px-0.5 py-3.5">
       <legend className="sr-only">{title}</legend>
       <div className="mb-2 flex flex-wrap items-center justify-between gap-2">
         <span className="text-foreground text-[13.5px]">{title}</span>
@@ -35,7 +47,8 @@ export function ColorSchemeEditor({ mode }: { mode: ColorMode }) {
       <div className="flex flex-wrap gap-2" role="group" aria-label={t('settings.colorPresets')}>
         {PALETTE_IDS.map((id) => {
           const colors = PALETTES[id][mode];
-          const selected = id === scheme.preset;
+          /* 选中框只标当前显示模式的那组：另一侧的预设选择仍在，只是不高亮以免误读为全局选中 */
+          const selected = id === scheme.preset && activeColorMode(settings.theme) === mode;
           return (
             <Button
               key={id}
@@ -44,14 +57,19 @@ export function ColorSchemeEditor({ mode }: { mode: ColorMode }) {
               size="sm"
               className={selected ? 'border-ring' : ''}
               aria-pressed={selected}
-              onClick={() => patch({ preset: id, primary: null, background: null })}
+              onClick={() => {
+                patch({ preset: id, primary: null, background: null });
+                /* 跨模式点选即切模式：当前显示的是另一侧就切过去（点选即退出 system 跟随） */
+                if (activeColorMode(settings.theme) !== mode) update('theme', mode);
+              }}
             >
+              {/* 双色标志与下方字段排布同序：左半主色、右半背景 */}
               <span
                 aria-hidden="true"
                 className="flex h-4 w-7 overflow-hidden rounded-sm border border-border"
               >
-                <span className="w-1/2" style={{ backgroundColor: colors.background }} />
                 <span className="w-1/2" style={{ backgroundColor: colors.primary }} />
+                <span className="w-1/2" style={{ backgroundColor: colors.background }} />
               </span>
               {t(`settings.palette.${id}`)}
             </Button>

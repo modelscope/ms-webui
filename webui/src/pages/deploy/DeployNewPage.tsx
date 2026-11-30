@@ -8,10 +8,11 @@ import { SearchSelect, TagInput, type SearchOption } from '@/components/SearchSe
 import type { ConfigField } from '@/components/PageAssistant';
 import { Field, FieldStack, NumberInput, SegmentedControl } from '@/components/FormField';
 import { Button } from '@/components/ui/button';
-import { Input } from '@/components/ui/input';
 import { Switch } from '@/components/ui/switch';
+import { Tooltip, TooltipContent, TooltipTrigger } from '@/components/ui/tooltip';
+import { useSettings } from '@/settings/SettingsContext';
 import { MODULES } from '@/theme/modules';
-import { listCatalog, modelOption, listCkptCatalog, ckptOption, useCkptModelField, type CatalogEntry } from '@/api/catalog';
+import { listCatalog, modelOption, listCkptCatalog, ckptOption, ckptPick, type CatalogEntry, type CkptEntry } from '@/api/catalog';
 import { listPlugins } from '@/api/plugins';
 import { listDeploys, startDeploy } from '@/api/deploy';
 import { pushRecent } from '@/store/recent';
@@ -20,7 +21,7 @@ import { useT } from '@/i18n';
 
 /**
  * 新建部署：表单直连 vite 任务执行器（POST /api/deploy）。
- * attached 模式（无 --detach）：任务由 webui 持有，停止=SIGTERM 优雅关停；
+ * attached 模式（无 --detach）：任务由 TrainBench 持有，停止=SIGTERM 优雅关停；
  * 多部署各占一个端口、路径都是标准 /v1。就绪后 endpoint 自动进模型配置页。
  * 显卡分配两模式：本机选卡走 CUDA_VISIBLE_DEVICES；集群卡数只声明张数
  * （远端卡由集群调度，本机不设 CUDA 限制）。卡数统一进 --nproc_per_node——
@@ -28,13 +29,14 @@ import { useT } from '@/i18n';
  */
 export function DeployNewPage() {
   const { t } = useT();
+  const { mode } = useSettings();
   const navigate = useNavigate();
   const [searchParams] = useSearchParams();
   const prefill = usePrefill('deploy');
   const [model, setModel] = useState('');
-  const [servedName, setServedName] = useState('');
   const [engine, setEngine] = useState('vllm');
-  const [port, setPort] = useState<number | undefined>(0);
+  /* 服务端口默认 9000：改成 0 则交回后端自动挑空闲端口（pickFreePort(8100)） */
+  const [port, setPort] = useState<number | undefined>(9000);
   const [gpuSel, setGpuSel] = useState<GpuSelection>(EMPTY_GPU_SELECTION);
   const [plugins, setPlugins] = useState<string[]>([]);
   const [adapters, setAdapters] = useState<string[]>([]);
@@ -43,9 +45,32 @@ export function DeployNewPage() {
   const [extraArgs, setExtraArgs] = useState('');
   const [submitting, setSubmitting] = useState(false);
   const [modelOptions, setModelOptions] = useState<SearchOption[]>([]);
-  /* Local training checkpoints: a picked one lands on model/adapters through this hook. */
-  const ckptField = useCkptModelField(setModel, (path) => setAdapters([path]));
+  /* 本机训练 ckpt：path -> 条目（选中时联动填 model/adapters） */
+  const [ckptMap, setCkptMap] = useState<Record<string, CkptEntry>>({});
+  /*
+   * 选中 ckpt 的回显名（「底座:断点名」）：model 字段落到的是底座名，多个断点
+   * 同底座时回显 value 分不出选的是哪个——SearchSelect 的 display 覆盖文本
+   * 由此供给；未选 ckpt 时空串 = 回显 value 原文。
+   */
+  const [pickedCkpt, setPickedCkpt] = useState('');
   const [pluginOptions, setPluginOptions] = useState<SearchOption[]>([]);
+
+  /*
+   * 模型选中入口（表单与「将要执行」共用）：单模型输入——命中本机训练 ckpt 时
+   * 自动分流，用户不感知：full 断点 model 直接填路径；LoRA 断点经 lineage.json
+   * 自动配出训练底座（model）并把断点路径写进 adapters（无输入框，仅命令预览
+   * 体现）。后改 model 不自动清 adapters。
+   */
+  const pickModel = (v: string) => {
+    const hit = ckptPick(ckptMap, v);
+    setModel(hit ? hit.model : v);
+    if (hit) {
+      setPickedCkpt(ckptOption(ckptMap[v]).label ?? '');
+      if (hit.adapters) setAdapters([hit.adapters]);
+    } else {
+      setPickedCkpt('');
+    }
+  };
 
   useEffect(() => {
     /*
@@ -58,7 +83,7 @@ export function DeployNewPage() {
       listCkptCatalog(),
     ]).then(([models, ckpts]) => {
       setModelOptions([...ckpts.map(ckptOption), ...models.map(modelOption)]);
-      ckptField.setCheckpoints(ckpts);
+      setCkptMap(Object.fromEntries(ckpts.map((c) => [c.path, c])));
     });
     listPlugins()
       .then((ps) => setPluginOptions(ps.map((p) => ({ value: p.source, label: p.id, hint: p.note }))))
@@ -70,7 +95,7 @@ export function DeployNewPage() {
   /*
    * 两个带参入口：?from=<部署任务 id>「以此为模板新建」预填该部署的参数
    * （端口留 0 让新任务自选，避免与模板本体抢同一端口）；?model=<路径> 是
-   * 导出详情页「去部署」带来的产物目录，只预填模型字段。任务不存在（webui
+   * 导出详情页「去部署」带来的产物目录，只预填模型字段。任务不存在（TrainBench
    * 重启后内存表清空）时静默退化为普通新建。
    */
   useEffect(() => {
@@ -85,7 +110,6 @@ export function DeployNewPage() {
         const src = tasks.find((x) => x.id === from);
         if (!src) return;
         setModel(src.model);
-        setServedName(src.servedName);
         setEngine(src.engine);
         setPlugins(src.plugins ?? []);
         setAdapters(src.adapters ?? []);
@@ -110,7 +134,6 @@ export function DeployNewPage() {
     if (!prefill) return;
     const f = prefill.fields;
     if (typeof f.model === 'string' && f.model.trim()) setModel(f.model.trim());
-    if (typeof f.servedName === 'string' && f.servedName.trim()) setServedName(f.servedName.trim());
     if (f.engine === 'vllm' || f.engine === 'sglang') setEngine(f.engine);
     const port = Number(f.port);
     if (Number.isInteger(port)) setPort(port);
@@ -130,6 +153,8 @@ export function DeployNewPage() {
 
   /* 卡数：本机模式取勾选数，集群模式取声明的卡数；进 --nproc_per_node */
   const nproc = gpuSel.mode === 'local' ? gpuSel.cards.length : (gpuSel.count ?? 0);
+  /* 合并只在真的挂着 adapter（选中 LoRA ckpt 联动写入）时生效：全量模型时开关置灰 */
+  const merging = mergeLora && adapters.length > 0;
 
   const preview = useMemo(() => {
     const lines = [
@@ -140,16 +165,18 @@ export function DeployNewPage() {
       'swift deploy \\',
       `    --model ${model || t('dp.cmdModel')} \\`,
       `    --infer_backend ${engine} \\`,
-      `    --served_model_name ${servedName || t('dp.cmdServedName')} \\`,
+      /* 不传 served_model_name 时后端取模型名尾部登记（预览如实展示推导值） */
+      `    --served_model_name ${model.trim().split('/').pop() || t('dp.cmdServedName')} \\`,
       ...(adapters.length ? [`    --adapters ${adapters.join(' ')} \\`] : []),
-      ...(mergeLora ? ['    --merge_lora true \\'] : []),
+      /* merging 只在真的挂着 adapter 时为真：选的是全量模型时开关置灰且不生效 */
+      ...(merging ? ['    --merge_lora true \\'] : []),
       ...(plugins.length ? [`    --external_plugins ${plugins.join(' ')} \\`] : []),
       ...(nproc > 1 ? [`    --nproc_per_node ${nproc} \\`] : []),
       `    --port ${port || t('dp.cmdPort')}`,
       ...(extraArgs.trim() ? [`    ${extraArgs.trim()}`] : []),
     ];
     return lines.join('\n');
-  }, [model, engine, servedName, port, gpuSel, nproc, plugins, adapters, mergeLora, extraArgs, t]);
+  }, [model, engine, port, gpuSel, nproc, plugins, adapters, merging, extraArgs, t]);
 
   const submit = async () => {
     if (!model.trim()) {
@@ -160,12 +187,11 @@ export function DeployNewPage() {
     try {
       const id = await startDeploy({
         model: model.trim(),
-        servedName: servedName.trim() || undefined,
         engine,
         port: port || undefined,
         ...(plugins.length ? { plugins } : {}),
         ...(adapters.length ? { adapters } : {}),
-        ...(mergeLora ? { mergeLora: true } : {}),
+        ...(merging ? { mergeLora: true } : {}),
         ...(extraArgs.trim() ? { extraArgs: extraArgs.trim() } : {}),
         /* 两模式互斥：本机给卡号列表，集群给卡数 */
         ...(gpuSel.mode === 'local'
@@ -179,7 +205,7 @@ export function DeployNewPage() {
       /* 启动即记入侧栏「最近」；任务 id 作去重键，重复启动别的部署不挤掉它 */
       pushRecent({
         id: `deploy:${id}`,
-        label: t('dp.taskLabel', { name: servedName.trim() || model.trim().split('/').pop() || model.trim() }),
+        label: t('dp.taskLabel', { name: model.trim().split('/').pop() || model.trim() }),
         path: `/deploy/${id}/overview`,
       });
       toast.success(t('dp.started'));
@@ -191,18 +217,11 @@ export function DeployNewPage() {
     }
   };
 
-  /* 交给 AI 助手的字段 */
+  /* 交给 AI 助手的字段（单模型语义：adapter 经 ckpt 联动自动配，不再单独暴露） */
   const fields: ConfigField[] = [
-    { key: 'model', label: t('tn.modelLabel'), value: model, apply: ckptField.onChange },
-    { key: 'served_model_name', label: t('dp.servedName'), value: servedName, apply: setServedName },
+    { key: 'model', label: t('dp.modelLabel'), value: model, apply: pickModel },
     { key: 'infer_backend', label: t('dp.engine'), value: engine, apply: setEngine },
-    {
-      key: 'adapters',
-      label: 'LoRA adapter',
-      value: adapters.join(' '),
-      apply: (v) => setAdapters(v.split(/\s+/).filter(Boolean)),
-    },
-    { key: 'merge_lora', label: t('dp.mergeLora'), value: mergeLora ? 'true' : 'false', apply: (v) => setMergeLora(v === 'true') },
+    { key: 'merge_lora', label: t('dp.mergeLora'), value: merging ? 'true' : 'false', apply: (v) => setMergeLora(v === 'true') },
     { key: 'port', label: t('dp.port'), value: String(port ?? ''), apply: (v) => setPort(Number(v)) },
     {
       key: 'gpu',
@@ -228,30 +247,40 @@ export function DeployNewPage() {
       extraArgs={extraArgs}
       onExtraArgsChange={setExtraArgs}
       actions={
-        <Button onClick={() => void submit()} disabled={submitting}>
-          <Rocket /> {submitting ? t('tn.launching') : t('dp.launchBtn')}
-        </Button>
+        /*
+         * space(展览)模式创建置灰:部署会在运行机 spawn vLLM 常驻占 GPU,
+         * 服务端已一律 403(vite.config.ts expo 防线);入口保留、悬停说明。
+         * TooltipTrigger 包一层 span——disabled 按钮不冒泡 hover 事件。
+         */
+        mode === 'expo' ? (
+          <Tooltip>
+            <TooltipTrigger asChild>
+              <span className="inline-flex cursor-not-allowed">
+                <Button onClick={() => void submit()} disabled>
+                  <Rocket /> {t('dp.launchBtn')}
+                </Button>
+              </span>
+            </TooltipTrigger>
+            <TooltipContent>{t('dp.expoDisabled')}</TooltipContent>
+          </Tooltip>
+        ) : (
+          <Button onClick={() => void submit()} disabled={submitting}>
+            <Rocket /> {submitting ? t('tn.launching') : t('dp.launchBtn')}
+          </Button>
+        )
       }
       sections={[
         {
           title: t('dp.secServer'),
           content: (
             <FieldStack>
-              <Field label={t('tn.modelLabel')} hint={t('tn.modelHint')}>
+              <Field label={t('dp.modelLabel')} hint={t('dp.modelHint')}>
                 <SearchSelect
                   value={model}
-                  onChange={ckptField.onChange}
+                  onChange={pickModel}
                   options={modelOptions}
                   placeholder="Qwen/Qwen3-8B"
-                  display={ckptField.display}
-                />
-              </Field>
-              <Field label={t('dp.servedName')} hint={t('dp.servedNameHint')}>
-                <Input
-                  value={servedName}
-                  onChange={(e) => setServedName(e.target.value)}
-                  placeholder={t('dp.servedNamePh')}
-                  className="h-8 text-[13px]"
+                  display={pickedCkpt || undefined}
                 />
               </Field>
               <Field label={t('dp.engine')}>
@@ -284,22 +313,11 @@ export function DeployNewPage() {
                   placeholder="/path/to/plugin.py"
                 />
               </Field>
-              <Field
-                label="LoRA adapter"
-                hint={t('dp.adaptersHint')}
-              >
-                <TagInput
-                  values={adapters}
-                  onChange={setAdapters}
-                  options={[]}
-                  placeholder={t('dp.adaptersPh')}
-                />
-              </Field>
               <Field label={t('dp.mergeLora')} hint={t('dp.mergeLoraHint')}>
-                {/* 开关带状态字（一格网格里只放一枚 Switch 会显得空） */}
+                {/* 开关带状态字（一格网格里只放一枚 Switch 会显得空）；无 adapter（全量模型）时置灰，checked 显示实际生效值 */}
                 <div className="flex h-8 items-center gap-2.5">
-                  <Switch checked={mergeLora} onCheckedChange={setMergeLora} />
-                  <span className="text-muted-foreground text-[12px]">{mergeLora ? t('tn.switchOn') : t('tn.switchOff')}</span>
+                  <Switch checked={merging} onCheckedChange={setMergeLora} disabled={!adapters.length} />
+                  <span className="text-muted-foreground text-[12px]">{merging ? t('tn.switchOn') : t('tn.switchOff')}</span>
                 </div>
               </Field>
             </FieldStack>
@@ -307,18 +325,13 @@ export function DeployNewPage() {
         },
         {
           title: t('tn.secGpu'),
+          hint:
+            gpuSel.mode === 'local'
+              ? t('dp.gpuLocalHint')
+              : t('dp.gpuClusterHint'),
           content: (
             <FieldStack>
-              <Field
-                label={t('tn.gpuLabel')}
-                hint={
-                  gpuSel.mode === 'local'
-                    ? t('dp.gpuLocalHint')
-                    : t('dp.gpuClusterHint')
-                }
-              >
-                <GpuPicker value={gpuSel} onChange={setGpuSel} />
-              </Field>
+              <GpuPicker value={gpuSel} onChange={setGpuSel} />
             </FieldStack>
           ),
         },

@@ -2,6 +2,7 @@ import { useMemo, useState } from 'react';
 import { useNavigate } from 'react-router-dom';
 import type { ReactNode } from 'react';
 import {
+  Activity,
   CloudCog,
   FileText,
   FlaskConical,
@@ -48,7 +49,7 @@ import { CopyText } from './CopyText';
 import { Column } from './Column';
 import { RenameDialog, type RenameTarget } from './RenameDialog';
 import type { ModuleKey, ModuleMeta } from '@/theme/modules';
-import { taskDetailPath } from '@/theme/modules';
+import { taskDetailPath, taskLogPath } from '@/theme/modules';
 import type { TaskItem, TaskStatus } from '@/mock/types';
 
 /** 列表页可选列，各模块按需开启，避免为每个模块复制一份列表页 */
@@ -290,7 +291,10 @@ export function TaskListPage({
             {filtered.map((t) => (
               <div
                 key={t.id}
-                className="task-row hover:bg-secondary/60 -mx-3 flex cursor-pointer items-start gap-3.5 rounded-lg px-3 py-3.5 transition-colors duration-[140ms]"
+                className={`task-row hover:bg-secondary/60 -mx-3 flex cursor-pointer items-start gap-3.5 rounded-lg px-3 py-3.5 transition-colors duration-[140ms]${
+                  /* 改名弹窗开着时保持该行选中态：弹窗离得远，锚定到底在改哪条 */
+                  renaming?.id === t.id ? ' bg-secondary ring-ring/30 ring-1' : ''
+                }`}
                 onClick={() => navigate(taskDetailPath(t))}
               >
                 {/* 对比多选 checkbox（仅 showCompare 开启）：点击不触发行跳转 */}
@@ -314,9 +318,16 @@ export function TaskListPage({
                 </span>
 
                 <div className="min-w-0 flex-1">
-                  {/* 标题行：名字 + 行内灰时间 + 状态 */}
+                  {/* 标题行：名字 + 行内灰时间 + 状态；标题双击就地改名（单击不触发行跳转） */}
                   <div className="flex flex-wrap items-center gap-2.5">
-                    <span className="text-foreground max-w-full truncate text-[15px] font-medium">
+                    <span
+                      className="text-foreground max-w-full cursor-text truncate text-[15px] font-medium"
+                      title={tr('task.renameDblHint')}
+                      onClick={(e) => e.stopPropagation()}
+                      onDoubleClick={() => {
+                        if (options.onRename) setRenaming({ id: t.id, label: t.label, name: t.name });
+                      }}
+                    >
                       {t.label}
                     </span>
                     <span className="text-muted-foreground tabular text-[13px]">{t.createdAt}</span>
@@ -375,17 +386,19 @@ export function TaskListPage({
                 </div>
 
                 <div className="row-actions flex flex-none items-center gap-0.5" onClick={stop}>
+                  {/* 指标入口目前仅 train 开启（showMetrics）：带 #metrics 锚点直达指标区，详情页处理 hash */}
                   {options.showMetrics && (
                     <RowAction
                       icon={<LineChart />}
                       label={tr('task.metrics')}
-                      onClick={() => navigate(`${module.path}/${t.id}/metrics`)}
+                      onClick={() => navigate(`${module.path}/${t.id}/metrics#metrics`)}
                     />
                   )}
+                  {/* 研究没有日志页：入口换名「事件流」、图标换脉冲线，taskLogPath 直达 events tab */}
                   <RowAction
-                    icon={<FileText />}
-                    label={tr('task.logs')}
-                    onClick={() => navigate(taskDetailPath(t))}
+                    icon={module.key === 'research' ? <Activity /> : <FileText />}
+                    label={module.key === 'research' ? tr('task.events') : tr('task.logs')}
+                    onClick={() => navigate(taskLogPath(t))}
                   />
                   {options.onRerun && (
                     <RowAction
@@ -473,6 +486,11 @@ export function TaskListPage({
                       </AlertDialogContent>
                     </AlertDialog>
                   )}
+                  {/*
+                   * 模块无新建页（research 由对话页发起，无表单可预填）时整颗按钮
+                   * 隐藏，免得点开一个空菜单。重命名走标题双击，不占菜单项。
+                   */}
+                  {module.hasNew && (
                   <DropdownMenu>
                     <DropdownMenuTrigger asChild>
                       <Button
@@ -485,22 +503,20 @@ export function TaskListPage({
                       </Button>
                     </DropdownMenuTrigger>
                     <DropdownMenuContent align="end">
-                      {options.onRename && (
-                        <DropdownMenuItem onClick={() => setRenaming({ id: t.id, label: t.label })}>
-                          {tr('task.rename')}
-                        </DropdownMenuItem>
-                      )}
                       {/*
-                       * 以此为模板新建：带来源 id 跳新建页，五个模块的新建页都解析
-                       * ?from= 预填（train/eval/export/deploy/scripts）。
+                       * 以此为模板新建：带来源 id 跳新建页；hasNew 模块的新建页解析
+                       * ?from= 预填，无新建页的模块整项隐藏（research 不显示）。
                        */}
+                      {module.hasNew && (
                       <DropdownMenuItem
                         onClick={() => navigate(`${module.path}/new?from=${encodeURIComponent(t.id)}`)}
                       >
                         {tr('task.useAsTemplate')}
                       </DropdownMenuItem>
+                      )}
                     </DropdownMenuContent>
                   </DropdownMenu>
+                  )}
                 </div>
               </div>
             ))}

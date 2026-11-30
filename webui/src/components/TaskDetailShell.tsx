@@ -1,10 +1,12 @@
-import { forwardRef, useState, type ComponentProps, type ReactNode } from 'react';
-import { Link, useNavigate, useParams } from 'react-router-dom';
+import { forwardRef, useEffect, useRef, useState, type ComponentProps, type ReactNode } from 'react';
+import { Link, useLocation, useNavigate, useParams } from 'react-router-dom';
 import {
   Bot,
   ChevronLeft,
   Check,
+  CircleHelp,
   MoreHorizontal,
+  Pencil,
   Play,
   RotateCw,
   Square,
@@ -214,6 +216,24 @@ export function TaskDetailShell({
   const [renaming, setRenaming] = useState<RenameTarget | null>(null);
   const task = tasks.find((task) => task.id === id);
 
+  /*
+   * 列表行入口带 #<tab> 锚跳进来（taskLogPath 的 /log#log、train 指标入口
+   * #metrics、研究事件流 #events）：面板就绪后滚到对应 Tab 内容区，不落在
+   * 页面顶部的任务头上。锚点落点由下方面板容器 id={tab.key} 提供（tab.key
+   * 与 hash 段同名）。scrolledRef 保证只滚一次——tasks 2s 轮询换引用会让本
+   * effect 重跑，守卫拦住；用户手动上滚后也不被拉回。TabStrip 切换走
+   * navigate 会自然清掉 hash。
+   */
+  const { hash } = useLocation();
+  const scrolledRef = useRef(false);
+  useEffect(() => {
+    if (!hash || scrolledRef.current) return;
+    const el = document.getElementById(hash.slice(1));
+    if (!el) return; /* 面板未就绪（首帧空 tabs）：不标记，等 tasks 到位后重跑 */
+    scrolledRef.current = true;
+    el.scrollIntoView({ behavior: 'smooth', block: 'start' });
+  }, [hash, tasks]);
+
   if (!task) {
     return (
       <div className="flex flex-col items-center gap-4 py-24">
@@ -233,7 +253,21 @@ export function TaskDetailShell({
         module={module}
         wide
         size="md"
-        title={task.label}
+        title={
+          /* 标题可点改名 + 常显铅笔 logo（hover 变亮）；详情页没有行歧义，单击即弹窗 */
+          <span
+            className="inline-flex cursor-pointer items-center gap-1.5"
+            title={onRename && id ? t('task.rename') : undefined}
+            onClick={() => {
+              if (onRename && id) setRenaming({ id, label: task.label, name: task.name });
+            }}
+          >
+            {task.label}
+            {onRename && id && (
+              <Pencil size={13} className="text-muted-foreground hover:text-foreground transition-colors" />
+            )}
+          </span>
+        }
         titleExtra={<StatusTag status={task.status} />}
         back={
           <Link
@@ -285,27 +319,30 @@ export function TaskDetailShell({
                 {t('task.stop')}
               </ActionButton>
             )}
+            {/*
+             * 模块无新建页（research 由对话页发起，无表单可预填）时整颗按钮隐藏，
+             * 免得点开一个空菜单。重命名走标题旁铅笔，不占菜单项。
+             */}
+            {module.hasNew && (
             <DropdownMenu>
               <DropdownMenuTrigger asChild>
                 <ActionButton icon={<MoreHorizontal />} />
               </DropdownMenuTrigger>
               <DropdownMenuContent align="end">
-                {onRename && id && (
-                  <DropdownMenuItem onClick={() => setRenaming({ id, label: task.label })}>
-                    {t('task.rename')}
-                  </DropdownMenuItem>
-                )}
                 {/*
-                 * 以此为模板新建：带来源 id 跳新建页，五个模块的新建页都解析
-                 * ?from= 预填（train/eval/export/deploy/scripts）。
+                 * 以此为模板新建：带来源 id 跳新建页；hasNew 模块的新建页解析
+                 * ?from= 预填，无新建页的模块整项隐藏（research 不显示）。
                  */}
+                {module.hasNew && (
                 <DropdownMenuItem
                   onClick={() => navigate(`${module.path}/new?from=${encodeURIComponent(task.id)}`)}
                 >
                   {t('task.useAsTemplate')}
                 </DropdownMenuItem>
+                )}
               </DropdownMenuContent>
             </DropdownMenu>
+            )}
           </>
         }
       />
@@ -319,7 +356,11 @@ export function TaskDetailShell({
 
         {/* 元信息条：取代 Descriptions */}
         <MetaStrip>
-          <MetaCell label={t('task.metaModel')} value={task.model} />
+          <MetaCell
+            /* 脚本模块的 model 位存的是工作空间路径，「模型 / 来源」名不副实 */
+            label={module.key === 'scripts' ? t('sc.pathLabel') : t('task.metaModel')}
+            value={task.model}
+          />
           <MetaCell label={t('task.metaRunMode')} value={task.runner} />
           <MetaCell
             label={t('task.metaServer')}
@@ -358,7 +399,9 @@ export function TaskDetailShell({
               onChange={(k) => navigate(`${module.path}/${task.id}/${k}`)}
             />
 
-            {current.content}
+            {/* 面板容器 = 各列表行入口 #<tab> 锚点的通用落点；scroll-mt 给上方
+                Tab 条（h-9 + mb-4 = 52px）留位，滚完 TabStrip 仍留在视口里 */}
+            <div id={current.key} className="scroll-mt-[52px]">{current.content}</div>
           </>
         ) : (
           /* 调用方数据未就绪时会传空 tabs（研究会话详情在 session 拉到前的
@@ -383,11 +426,14 @@ export function TaskDetailShell({
 /** 详情页里的内容块。细边框 + 无阴影，取代到处都是的 antd Card */
 export function Panel({
   title,
+  hint,
   extra,
   children,
   padded = true,
 }: {
   title?: ReactNode;
+  /** 标题旁的问号悬浮说明（语义同 Field.hint：写「为什么」，不重复标题已经说过的话） */
+  hint?: ReactNode;
   extra?: ReactNode;
   children: ReactNode;
   padded?: boolean;
@@ -396,7 +442,19 @@ export function Panel({
     <div className="bg-card border-border overflow-hidden rounded-lg border shadow-2xs">
       {title && (
         <div className="flex items-center justify-between gap-3 px-4 pt-3">
-          <span className="text-foreground text-[13.5px] font-medium">{title}</span>
+          <span className="text-foreground inline-flex items-center gap-1.5 text-[13.5px] font-medium">
+            {title}
+            {hint && (
+              <Tooltip>
+                <TooltipTrigger asChild>
+                  <span className="text-muted-foreground/70 hover:text-foreground inline-flex cursor-help">
+                    <CircleHelp size={12.5} />
+                  </span>
+                </TooltipTrigger>
+                <TooltipContent className="max-w-[280px]">{hint}</TooltipContent>
+              </Tooltip>
+            )}
+          </span>
           {extra}
         </div>
       )}

@@ -1,7 +1,7 @@
 /**
  * System 提示词库：对话页的基础 system 与「研究」胶囊的 system 都从这里取。
  *
- * 状态本体存在全局设置里（Settings.systemPrompts，机器侧 ~/.swift/webui-settings.json），
+ * 状态本体存在全局设置里（Settings.systemPrompts，机器侧 ~/.swift/trainbench-settings.json），
  * 本文件只提供类型、两条预设和纯函数——不再自带存储。
  */
 
@@ -28,17 +28,17 @@ export interface SystemPromptsState {
 /** 预设：最简单的通用助手 */
 const DEFAULT_PROMPT: SystemPrompt = {
   id: 'default',
-  name: '通用助手',
+  name: '通用',
   nameKey: 'assistant.generalPersona',
   text: 'You are a helpful assistant.',
 };
 
-/** 预设：auto-research 协助（英文；研究胶囊的默认绑定） */
-const AUTO_RESEARCH_PROMPT: SystemPrompt = {
-  id: 'auto-research',
-  name: 'Auto-Research',
+/** 预设：Research 协助（英文；研究胶囊的默认绑定） */
+const RESEARCH_PROMPT: SystemPrompt = {
+  id: 'research',
+  name: 'Research',
   text: [
-    'You are an auto-research assistant running on a Linux workstation inside the swift workbench.',
+    'You are a Research assistant running on a Linux workstation inside the swift workbench.',
     'Your job is to help design, run, and analyze ML experiments end to end: propose hypotheses and',
     'experiment plans, prepare data and training scripts, launch and monitor runs, inspect logs and',
     'artifacts, and summarize results with concrete numbers.',
@@ -53,11 +53,43 @@ const AUTO_RESEARCH_PROMPT: SystemPrompt = {
   ].join('\n'),
 };
 
+/** 旧预设 id：Research 预设改名（'auto-research' → 'research'）前的历史值 */
+const LEGACY_RESEARCH_PROMPT_ID = 'auto-research';
+
+/** default 预设改名（'通用助手' → '通用'）前的旧显示名：仍是出厂原名的历史副本据此升级 */
+const LEGACY_DEFAULT_PROMPT_NAME = '通用助手';
+
+/** 改名前落盘的旧预设副本：旧 id 直命中，或已是新 id 但正文仍是旧文案（早期迁移只换过 id） */
+function isLegacyResearchCopy(p: SystemPrompt): boolean {
+  return (
+    p.id === LEGACY_RESEARCH_PROMPT_ID ||
+    (p.id === RESEARCH_PROMPT.id && p.text.includes('auto-research'))
+  );
+}
+
+/** 预设改名迁移：旧副本条目对齐当前出厂形态（自建条目不受影响），两个绑定同步归一 */
+export function migrateSystemPrompts(state: SystemPromptsState): SystemPromptsState {
+  return {
+    ...state,
+    prompts: state.prompts.map((p) => {
+      if (isLegacyResearchCopy(p)) return { ...RESEARCH_PROMPT };
+      /* default 预设改名：仍是出厂原名的历史副本升级显示名，用户自改过的名字保留 */
+      if (p.id === DEFAULT_PROMPT.id && p.name === LEGACY_DEFAULT_PROMPT_NAME) {
+        return { ...p, name: DEFAULT_PROMPT.name };
+      }
+      return p;
+    }),
+    baseId: state.baseId === LEGACY_RESEARCH_PROMPT_ID ? RESEARCH_PROMPT.id : state.baseId,
+    researchId:
+      state.researchId === LEGACY_RESEARCH_PROMPT_ID ? RESEARCH_PROMPT.id : state.researchId,
+  };
+}
+
 /** 出厂状态：两条预设 + 默认绑定 */
 export const PRESET_SYSTEM_PROMPTS: SystemPromptsState = {
-  prompts: [DEFAULT_PROMPT, AUTO_RESEARCH_PROMPT],
+  prompts: [DEFAULT_PROMPT, RESEARCH_PROMPT],
   baseId: DEFAULT_PROMPT.id,
-  researchId: AUTO_RESEARCH_PROMPT.id,
+  researchId: RESEARCH_PROMPT.id,
 };
 
 /** send() 的消费面：从状态解出两个模式的 prompt 文本（空文本解析为空串 = 不注入）。 */

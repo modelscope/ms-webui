@@ -40,11 +40,14 @@ export function Field({
 }) {
   return (
     /*
-      用 <label> 包住控件，靠隐式关联替代 htmlFor + id：
-      不引表单库就没有地方统一发 id，手工发 id 又要每个调用方传一遍。
-      隐式关联的效果是点标签文字会激活里面第一个控件，正好是想要的行为。
+      外层曾经是 <label> 包住全部（控件在里面），靠隐式关联省掉 htmlFor + id。
+      但 Chromium 会把鼠标 hover 转发给隐式关联的第一个控件：分段器放在字段里时，
+      hover 任何一项（甚至只是挪到标签行或字段空白处）第一项都会被点亮成选中色，
+      「挪到谁谁亮」变成「挪到谁，第一项也亮」；且点标签文字=激活第一个控件，
+      对分段器是误改值。放弃隐式关联（点标签聚焦输入框几乎无人用），label 改成
+      普通容器，字段内不再有转发链。
     */
-    <label className={cn('block min-w-0', className)}>
+    <div className={cn('block min-w-0', className)}>
       <span className="mb-1.5 flex items-center gap-1.5">
         <span className="text-foreground text-[13px] font-medium">{label}</span>
         {hint && (
@@ -59,7 +62,7 @@ export function Field({
         )}
       </span>
       {children}
-    </label>
+    </div>
   );
 }
 
@@ -83,15 +86,21 @@ export function FieldStack({ children }: { children: ReactNode }) {
  * 兜底，React 就认定这是受控组件，defaultValue 会被静默忽略，框里显示成空的。
  * 清空输入框时 onChange 给的是 undefined 而不是 0——「没填」和「填了 0」
  * 对命令行参数是两件事。
+ *
+ * 默认拦截负数：现有调用方（训练参数、采样参数、端口、卡数）没有一个
+ * 合法负值，填负要么手滑要么会被 CLI 拒收——低于 0 的输入不进状态，
+ * 框面回弹到受控值。将来出现合法负值字段（如随机种子）用 allowNegative 放开。
  */
 export function NumberInput({
   value,
   onChange,
   className,
+  allowNegative = false,
   ...rest
 }: Omit<React.ComponentProps<typeof Input>, 'value' | 'onChange' | 'type' | 'defaultValue'> & {
   value?: number;
   onChange?: (v: number | undefined) => void;
+  allowNegative?: boolean;
 }) {
   return (
     <Input
@@ -103,6 +112,11 @@ export function NumberInput({
         /* valueAsNumber 而不是 parseFloat(e.target.value)：清空时它给 NaN，
            能跟「输入了 0」区分开，parseFloat('') 也是 NaN 但还要自己处理 '0x' 之类 */
         const n = e.currentTarget.valueAsNumber;
+        if (!Number.isNaN(n) && n < 0 && !allowNegative) {
+          /* 回弹框面而不是 clamp 成 0：「填了负数」和「填了 0」同样是两件事 */
+          e.currentTarget.value = value === undefined ? '' : String(value);
+          return;
+        }
         onChange?.(Number.isNaN(n) ? undefined : n);
       }}
       {...rest}

@@ -5,6 +5,8 @@ import { CopyButton } from '@/components/CopyText';
 import { useT } from '@/i18n';
 import type { MessageKey } from '@/i18n';
 import { previewWorkflowOutput, type PreviewReply } from '../../api/workflow';
+import { nodeDefOf, nodeDisplayName } from './nodeTypes';
+import type { GraphNode } from './nodeTypes';
 import { Button } from '@/components/ui/button';
 import {
   Dialog, DialogContent, DialogHeader, DialogTitle,
@@ -19,6 +21,12 @@ import {
  * → 单 lane 的分页页（offset/limit）。分页页和标量值都带拷贝按钮。
  * 带 history 数组的 lane（train_step 的 metric、score 的 reward）先画
  * 折线图再给原始 JSON——曲线是训练监控的第一形态，JSON 是核对用的。
+ *
+ * lane 按钮直接显示输出端口的中文 role：「artifact」这类服务端 key 用户
+ * 看不懂，不上面板（hover title 保留 key 供对照）。首个 lane 自动展开——
+ * 预览每页有界（limit 20 条），点开节点就该看到内容，而不是先看到一排
+ * 再点一下的按钮。单通道节点连按钮都省掉：没有可切换的东西，按钮只是
+ * 一个点了没反应的占位标签；多通道节点才保留按钮做切换。
  */
 
 const PAGE_LIMIT = 20;
@@ -194,16 +202,23 @@ function LaneBody({
 export function OutputPreview({
   sessionId,
   nodeId,
+  node,
   onPopup,
 }: {
   sessionId: string;
   nodeId: string;
+  /** 节点本体：lane 按钮用输出端口的 role 解释「artifact」这类 key */
+  node: GraphNode;
   /** 传入时渲染「弹出大窗」按钮而不是内嵌大窗本体 */
   onPopup?: () => void;
 }) {
   const { t } = useT();
   const [overview, setOverview] = useState<PreviewReply | null>(null);
   const [overviewError, setOverviewError] = useState('');
+  /* 服务端错误的结构化原因（no_output = 节点还没跑过）——渲染层据此换
+   * 引导文案，而不是把「m_eval: no recorded output」这类内部节点 id
+   * 原样怼给用户。 */
+  const [overviewReason, setOverviewReason] = useState('');
   const [lane, setLane] = useState('');
   const [page, setPage] = useState<PreviewReply | null>(null);
   const [pageError, setPageError] = useState('');
@@ -230,10 +245,13 @@ export function OutputPreview({
     }
   }, [sessionId, nodeId, t]);
 
-  /* 换节点重新拉 lane 清单；同节点切 lane 时复位页游标 */
+  /* 换节点重新拉 lane 清单；同节点切 lane 时复位页游标。
+   * 清单一到手就自动展开第一个 lane：预览分页有界，直接给内容，
+   * 别让「artifact ×3」先当一排谜语按钮站着。 */
   useEffect(() => {
     setOverview(null);
     setOverviewError('');
+    setOverviewReason('');
     setLane('');
     setPage(null);
     setPageError('');
@@ -241,11 +259,23 @@ export function OutputPreview({
     previewWorkflowOutput(sessionId, { nodeId })
       .then((reply) => {
         if (!alive) return;
-        if (reply.ok) setOverview(reply);
-        else setOverviewError(reply.error ?? t('wf.previewUnavailable'));
+        if (reply.ok) {
+          setOverview(reply);
+          const keys = Object.keys(reply.lanes ?? {});
+          if (keys.length) {
+            setLane(keys[0]);
+            void fetchPage(keys[0], 0);
+          }
+        } else {
+          setOverviewError(reply.error ?? t('wf.previewUnavailable'));
+          setOverviewReason(reply.reason ?? '');
+        }
       })
       .catch((error) => {
-        if (alive) setOverviewError(String(error));
+        if (alive) {
+          setOverviewError(String(error));
+          setOverviewReason('');
+        }
       });
     return () => { alive = false; };
     // eslint-disable-next-line react-hooks/exhaustive-deps
@@ -263,26 +293,44 @@ export function OutputPreview({
     previewWorkflowOutput(sessionId, { nodeId })
       .then((reply) => {
         if (reply.ok) setOverview(reply);
-        else setOverviewError(reply.error ?? t('wf.previewUnavailable'));
+        else {
+          setOverviewError(reply.error ?? t('wf.previewUnavailable'));
+          setOverviewReason(reply.reason ?? '');
+        }
       })
-      .catch((error) => setOverviewError(String(error)));
+      .catch((error) => {
+        setOverviewError(String(error));
+        setOverviewReason('');
+      });
     if (lane) void fetchPage(lane, 0);
   }, [sessionId, nodeId, lane, fetchPage, t]);
 
   if (overviewError) {
+    /* 「没跑过」是引导不是故障：服务端报错里的 m_eval 是画布内部节点
+     * id，用户看不懂——换成节点显示名（评测/批量推理…）加下一步指引；
+     * 其余错误（lane 未声明、网络等）才原样透出。 */
+    const label = nodeDisplayName(node, nodeDefOf(node), t);
     return (
       <div className="text-muted-foreground rounded-[10px] border border-border bg-secondary px-3 py-2.5 text-[12px] leading-[18px]">
-        {overviewError}
+        {overviewReason === 'no_output'
+          ? t('wf.previewNoOutput', { label })
+          : overviewError}
       </div>
     );
   }
   if (!overview?.lanes) return null;
   const laneKeys = Object.keys(overview.lanes);
+  /* 单通道节点没有可切换的东西：lane 按钮行和「输出通道」标签整个去掉，
+   * 点开直接看内容（唯一通道已在 effect 里自动展开）。多通道才需要
+   * 按钮做切换。 */
+  const singleLane = laneKeys.length <= 1;
 
   return (
     <div className="flex min-h-0 flex-1 flex-col gap-2.5">
-      <div className="flex items-center justify-between gap-2">
-        <span className="text-muted-foreground text-[11px]">{t('wf.previewLanes')}</span>
+      <div className={cn('flex items-center gap-2', singleLane ? 'justify-end' : 'justify-between')}>
+        {!singleLane && (
+          <span className="text-muted-foreground text-[11px]">{t('wf.previewLanes')}</span>
+        )}
         <div className="flex items-center gap-1.5">
           <Button variant="outline" size="sm" className="h-6 gap-1 px-2" onClick={refresh}>
             <RefreshCw className="h-3 w-3" /> {t('wf.previewRefresh')}
@@ -294,31 +342,40 @@ export function OutputPreview({
           )}
         </div>
       </div>
-      <div className="flex flex-wrap gap-1.5">
-        {laneKeys.map((key) => {
-          /* A lane whose value is None (an optional channel the round did
-           * not produce, e.g. advantage.returns outside GAE) summarizes as
-           * null -- show the bare name instead of crashing on .total. */
-          const summary = overview.lanes![key];
-          const total = typeof summary?.total === 'number' ? summary.total : null;
-          return (
-            <button
-              key={key}
-              type="button"
-              onClick={() => selectLane(key)}
-              className={cn(
-                'rounded-md border px-2 py-1 font-mono text-[11.5px] transition-colors',
-                lane === key
-                  ? 'border-primary bg-primary/10 text-foreground'
-                  : 'border-border text-muted-foreground hover:border-foreground/20',
-              )}
-            >
-              {key}
-              {total !== null && <span className="ml-1 tabular opacity-70">×{total}</span>}
-            </button>
-          );
-        })}
-      </div>
+      {!singleLane && (
+        <div className="flex flex-wrap gap-1.5">
+          {laneKeys.map((key) => {
+            /* A lane whose value is None (an optional channel the round did
+             * not produce, e.g. advantage.returns outside GAE) summarizes as
+             * null -- show the bare name instead of crashing on .total. */
+            const summary = overview.lanes![key];
+            const total = typeof summary?.total === 'number' ? summary.total : null;
+            /* lane 按钮直接显示输出端口 role（artifact 这类服务端 key 用户看
+             * 不懂）；key 不再上界面，hover title 里保留供对照。无 role 的
+             * lane 回落显示 key。 */
+            const role = nodeDefOf(node)?.outputs.find((p) => p.key === key)?.role;
+            return (
+              <button
+                key={key}
+                type="button"
+                title={role ? `${key}：${role}` : undefined}
+                onClick={() => selectLane(key)}
+                className={cn(
+                  'rounded-md border px-2 py-1 text-left transition-colors',
+                  lane === key
+                    ? 'border-primary bg-primary/10 text-foreground'
+                    : 'border-border text-muted-foreground hover:border-foreground/20',
+                )}
+              >
+                <span className="flex items-baseline gap-1 text-[11.5px]">
+                  {role || key}
+                  {total !== null && <span className="tabular opacity-70">×{total}</span>}
+                </span>
+              </button>
+            );
+          })}
+        </div>
+      )}
       {lane && (loading && !page ? (
         <div className="text-muted-foreground px-1 text-[12px]">{t('wf.previewLoading')}</div>
       ) : pageError ? (
@@ -334,12 +391,14 @@ export function OutputPreview({
 export function OutputPreviewDialog({
   sessionId,
   nodeId,
+  node,
   nodeLabel,
   open,
   onOpenChange,
 }: {
   sessionId: string;
   nodeId: string;
+  node: GraphNode;
   nodeLabel: string;
   open: boolean;
   onOpenChange: (open: boolean) => void;
@@ -355,7 +414,7 @@ export function OutputPreviewDialog({
           </DialogTitle>
         </DialogHeader>
         {open && (
-          <OutputPreview sessionId={sessionId} nodeId={nodeId} />
+          <OutputPreview sessionId={sessionId} nodeId={nodeId} node={node} />
         )}
         <p className="text-muted-foreground text-[11px]">{t('wf.previewBoundedNote')}</p>
       </DialogContent>

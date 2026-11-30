@@ -12,7 +12,7 @@ import { tStatic } from '../i18n/static';
 
 /** 一份技能。description 是 frontmatter 的一行用途说明；content 是 SKILL.md 全文 */
 export interface SkillEntry {
-  group: 'swift' | 'modelscope';
+  group: 'swift' | 'modelscope' | 'huggingface';
   name: string;
   description: string;
   content: string;
@@ -58,6 +58,7 @@ export async function readSkillDoc(
 const GROUP_LABEL: Record<SkillEntry['group'], string> = {
   swift: 'swift',
   modelscope: 'modelscope',
+  huggingface: 'huggingface',
 };
 
 /** description 缺失时的兜底：SKILL.md 正文（去 frontmatter）前 240 字符 */

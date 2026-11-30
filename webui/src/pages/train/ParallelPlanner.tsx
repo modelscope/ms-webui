@@ -56,6 +56,11 @@ const CARD_W = 46;
 const CARD_H = 30;
 const CARD_GAP = 10;
 
+/* SVG 文本宽估算（无 DOM 测量）：中文/全角 ≈1em、ASCII ≈0.55em，9-11px 字号下
+ * 误差可接受——标签列宽自适应用 */
+const estTextW = (s: string, size: number): number =>
+  [...s].reduce((a, ch) => a + (ch.charCodeAt(0) > 0xff ? size : size * 0.55), 0);
+
 function TopologySvg({ groups, plan, cards, totalCards }: {
   groups: PlannerGroup[];
   plan: ParallelPlan;
@@ -91,11 +96,52 @@ function TopologySvg({ groups, plan, cards, totalCards }: {
     }
   }
   const used = rank;
-  const width = Math.max(totalCards, 1) * (CARD_W + CARD_GAP) + 150;
+  /* 行说明文案：渲染与标签列估宽共用同一函数，保证所见即所测 */
+  const rowNote = (row: (typeof rows)[number], n: number, engineWorld: number): string => {
+    if (row.colocate) return t('planner.rowColocate');
+    const spec = row.spec;
+    return `${t('planner.rowCards', { n })}${row.sub !== undefined ? t('planner.rowSub', { sub: row.sub, count: row.group.count }) : ''}${spec ? ` · ${specToString(spec) ?? t('planner.pureDp')}` : row.vllm ? ` · dp${row.vllm.dp}×tp${row.vllm.tp}${n > engineWorld ? t('planner.engineIdle', { world: engineWorld, n: n - engineWorld }) : ''}` : ''}`;
+  };
+  /* 标签列宽自适应：取各行组名/说明估算宽的最大值——固定宽度在纯 DP 少卡时
+   * 标签与卡位间留大片空白，自适应后短文案紧凑、长 spec 行也不溢出 */
+  let labelNeed = 0;
+  for (const row of rows) {
+    const n = row.colocate ? (groups.find((x) => x.key === 'model')?.cards ?? 0) : row.ranks.length;
+    const ew = row.vllm ? row.vllm.dp * row.vllm.tp * row.vllm.pp : 0;
+    labelNeed = Math.max(
+      labelNeed,
+      estTextW(`${t(row.group.label)}${row.sub !== undefined ? ` #${row.sub}` : ''}`, 11),
+      estTextW(rowNote(row, n, ew), 10),
+    );
+  }
+  const labelW = Math.max(labelNeed + 20, 120);
+  /* 图例：单行合并（四个标记项 + 卡下小字说明），整体在画布上水平居中——居中
+   * 位置对同一画布宽恒定、随卡数对称变化不偏侧（此前贴右下，画布宽随卡数变，
+   * 图例跟着左右跳动）；各项按文案宽累积排布，中英文文案宽度差自动适配。
+   * 说明项无标记（mark=0）不留标记间距，淡色区分 */
+  const legMarks = [18, 6, 18, 6, 0];
+  const legTexts = [t('planner.legendTp'), t('planner.legendPp'), t('planner.legendColocate'), t('planner.legendDp'), t('planner.legendDpTitle')];
+  const legX: number[] = [];
+  let legCursor = 0;
+  for (let i = 0; i < legMarks.length; i++) {
+    legX.push(legCursor);
+    legCursor += legMarks[i] + (legMarks[i] > 0 ? 4 : 0) + estTextW(legTexts[i], 9)
+      + (i < legMarks.length - 1 ? 14 : 0);
+  }
+  /* 画布宽下限并入图例单行总宽，窄画布不裁字（居中后两侧各留 8px） */
+  const width = Math.max(
+    Math.max(totalCards, 1) * (CARD_W + CARD_GAP) + labelW + 12,
+    legCursor + 16,
+  );
   const rowH = CARD_H + 34;
-  const height = rows.length * rowH + 20;
+  const height = rows.length * rowH + 26;
   return (
-    <svg viewBox={`0 0 ${width} ${height}`} className="w-full" style={{ minWidth: 480 }}>
+    /*
+     * 固定像素渲染（width/height = viewBox 尺寸），不用 w-full 等比缩放：
+     * 缩放会让标注字随卡数变大变小（卡多缩成 5px 看不清、卡少被 minWidth
+     * 放大），固定后字永远是真实大小，宽了走容器的 overflow-x 滚动。
+     */
+    <svg viewBox={`0 0 ${width} ${height}`} width={width} height={height}>
       {rows.map((row, r) => {
         const y = 14 + r * rowH;
         const g = row.group;
@@ -120,14 +166,14 @@ function TopologySvg({ groups, plan, cards, totalCards }: {
         };
         return (
           <g key={g.key + r}>
-            <rect x={148} y={y - 8} width={n * (CARD_W + CARD_GAP) - CARD_GAP + 8} height={CARD_H + 16} rx={8}
+            <rect x={labelW - 4} y={y - 8} width={n * (CARD_W + CARD_GAP) - CARD_GAP + 8} height={CARD_H + 16} rx={8}
               fill={g.color + '14'} stroke={g.color} strokeDasharray={row.colocate ? '5 3' : undefined} strokeWidth={1.2} />
             <text x={8} y={y + 8} className="fill-foreground" style={{ fontSize: 11, fontWeight: 600 }}>{t(g.label)}{row.sub !== undefined && <tspan className="fill-muted-foreground" style={{ fontWeight: 400 }}> #{row.sub}</tspan>}</text>
             <text x={8} y={y + 21} className="fill-muted-foreground" style={{ fontSize: 10 }}>
-              {row.colocate ? t('planner.rowColocate') : `${t('planner.rowCards', { n })}${row.sub !== undefined ? t('planner.rowSub', { sub: row.sub, count: g.count }) : ''}${spec ? ` · ${specToString(spec) ?? t('planner.pureDp')}` : row.vllm ? ` · dp${row.vllm.dp}×tp${row.vllm.tp}${n > engineWorld ? t('planner.engineIdle', { world: engineWorld, n: n - engineWorld }) : ''}` : ''}`}
+              {rowNote(row, n, engineWorld)}
             </text>
             {Array.from({ length: n }, (_, i) => {
-              const x = 152 + i * (CARD_W + CARD_GAP);
+              const x = labelW + i * (CARD_W + CARD_GAP);
               const base = row.ranks[0] ?? 0;
               const cardNo = cards.length > i + base ? cards[base + i] : null;
               const sub = subOf(i);
@@ -162,23 +208,24 @@ function TopologySvg({ groups, plan, cards, totalCards }: {
       })}
       {totalCards > used && (
         <g>
-          <rect x={152 + used * (CARD_W + CARD_GAP)} y={14} width={(totalCards - used) * (CARD_W + CARD_GAP) - CARD_GAP} height={CARD_H} rx={4}
+          <rect x={labelW + used * (CARD_W + CARD_GAP)} y={14} width={(totalCards - used) * (CARD_W + CARD_GAP) - CARD_GAP} height={CARD_H} rx={4}
             fill="none" stroke="currentColor" strokeDasharray="4 3" opacity={0.3} />
-          <text x={152 + used * (CARD_W + CARD_GAP) + 12} y={34} className="fill-muted-foreground" style={{ fontSize: 10 }}>
+          <text x={labelW + used * (CARD_W + CARD_GAP) + 12} y={34} className="fill-muted-foreground" style={{ fontSize: 10 }}>
             {t('planner.unassigned', { n: totalCards - used })}
           </text>
         </g>
       )}
-      {/* 图例 */}
-      <g transform={`translate(${width - 260}, ${height - 14})`}>
-        <line x1={0} y1={0} x2={18} y2={0} stroke="currentColor" strokeWidth={1.6} opacity={0.6} />
-        <text x={22} y={3} className="fill-muted-foreground" style={{ fontSize: 9 }}>{t('planner.legendTp')}</text>
-        <path d="M 60 -3 l 6 -3 l 0 6 z" fill="currentColor" opacity={0.6} />
-        <text x={70} y={3} className="fill-muted-foreground" style={{ fontSize: 9 }}>{t('planner.legendPp')}</text>
-        <line x1={118} y1={0} x2={136} y2={0} stroke="currentColor" strokeDasharray="5 3" strokeWidth={1.2} opacity={0.6} />
-        <text x={140} y={3} className="fill-muted-foreground" style={{ fontSize: 9 }}>{t('planner.legendColocate')}</text>
-        <line x1={192} y1={-6} x2={192} y2={6} stroke="currentColor" strokeDasharray="3 3" strokeWidth={1} opacity={0.5} />
-        <text x={198} y={3} className="fill-muted-foreground" style={{ fontSize: 9 }}>{t('planner.legendDp')}</text>
+      {/* 图例：单行整体水平居中（x 居中、y 贴底），各项按文案宽累积排布 */}
+      <g transform={`translate(${(width - legCursor) / 2}, ${height - 14})`}>
+        <line x1={legX[0]} y1={0} x2={legX[0] + legMarks[0]} y2={0} stroke="currentColor" strokeWidth={1.6} opacity={0.6} />
+        <text x={legX[0] + legMarks[0] + 4} y={3} className="fill-muted-foreground" style={{ fontSize: 9 }}>{legTexts[0]}</text>
+        <path d={`M ${legX[1]} -3 l ${legMarks[1]} -3 l 0 6 z`} fill="currentColor" opacity={0.6} />
+        <text x={legX[1] + legMarks[1] + 4} y={3} className="fill-muted-foreground" style={{ fontSize: 9 }}>{legTexts[1]}</text>
+        <line x1={legX[2]} y1={0} x2={legX[2] + legMarks[2]} y2={0} stroke="currentColor" strokeDasharray="5 3" strokeWidth={1.2} opacity={0.6} />
+        <text x={legX[2] + legMarks[2] + 4} y={3} className="fill-muted-foreground" style={{ fontSize: 9 }}>{legTexts[2]}</text>
+        <line x1={legX[3]} y1={-6} x2={legX[3]} y2={6} stroke="currentColor" strokeDasharray="3 3" strokeWidth={1} opacity={0.5} />
+        <text x={legX[3] + legMarks[3] + 4} y={3} className="fill-muted-foreground" style={{ fontSize: 9 }}>{legTexts[3]}</text>
+        <text x={legX[4]} y={3} className="fill-muted-foreground/70" style={{ fontSize: 9 }}>{legTexts[4]}</text>
       </g>
     </svg>
   );

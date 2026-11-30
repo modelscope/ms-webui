@@ -34,7 +34,7 @@ import {
   workspaceTools,
 } from '../src/agent/builtin';
 import { webSearchTool } from '../src/agent/builtin';
-import { AUTORESEARCH_GUIDE, researchTools } from '../src/agent/researchTools';
+import { RESEARCH_GUIDE, researchTools } from '../src/agent/researchTools';
 import { HOME_SYSTEM, homeTools, moduleTaskTools, type CreatedLink } from '../src/agent/taskTools';
 import { listSkills, buildSkillsSystem } from '../src/api/skills';
 
@@ -51,13 +51,13 @@ export interface TurnEngineDeps {
   upsertChat(conv: string, title?: string): void;
   /** 模型可用性：models.json 里的自定义远端（baseUrl + apiKey 齐备才无头跑） */
   loadModel(modelId: string): { baseUrl?: string; apiKey?: string } | undefined;
-  /** 机器侧全局偏好里的对话采样默认（webui-settings.json 的 chatDefaults） */
+  /** 机器侧全局偏好里的对话采样默认（trainbench-settings.json 的 chatDefaults） */
   chatDefaults(): { temperature?: number; topP?: number; maxTokens?: number };
   /** workspace/EXPERIMENTS.md 头部（教训常驻注入；无文件空串） */
   readExperimentsHead(): string;
   /** 摘要落盘文件路径（node 侧 SummaryStorage 后端用） */
   summariesFile(): string;
-  /** 审批落盘目录（~/.swift/webui） */
+  /** 审批落盘目录（~/.swift/TrainBench） */
   dataDir(): string;
   /*
    * 回合非正常死亡时通知（换代腰斩、上游断流等）：唤醒事件已被回合消费
@@ -493,7 +493,12 @@ export function createTurnEngine(deps: TurnEngineDeps): TurnEngineHandle {
         if (!acc && !accReasoning && !accToolCalls.length) return;
         const msg: ChatMessage = {
           role: 'assistant',
-          content: acc + (pendingNotice ? `\n\n${pendingNotice}` : ''),
+          content: acc,
+          /*
+           * 提示走独立字段：只给人看（渲染层照常显示），不进模型请求——
+           * 拼进正文会留在历史里被模型复读，复读再落盘，通知越滚越多。
+           */
+          ...(pendingNotice ? { notice: pendingNotice } : {}),
           ...(accReasoning ? { reasoning: accReasoning } : {}),
           ...(accToolCalls.length ? { toolCalls: accToolCalls } : {}),
         };
@@ -555,7 +560,7 @@ export function createTurnEngine(deps: TurnEngineDeps): TurnEngineHandle {
             broadcast({ type: 'error', conv, model, message: msg, error: errorText });
           },
           onNotice: (noticeText) => {
-            /* 非致命提示（截断等）随下一条 assistant 落盘：没有内容时也留住 */
+            /* 非致命提示（截断等）随下一条 assistant 落盘（独立 notice 字段）：没有内容时也留住 */
             if (noticeText) pendingNotice = pendingNotice ? `${pendingNotice}\n\n${noticeText}` : noticeText;
           },
         },
@@ -662,7 +667,7 @@ export function createTurnEngine(deps: TurnEngineDeps): TurnEngineHandle {
         await runTurnCore(conv, model, {
           userMsg: { role: 'user', content: text },
           system: [
-            { role: 'system', content: AUTORESEARCH_GUIDE },
+            { role: 'system', content: RESEARCH_GUIDE },
             ...(lessonsSystem ? [{ role: 'system' as const, content: lessonsSystem }] : []),
             { role: 'system', content: HOME_SYSTEM },
             { role: 'system', content: WORKBENCH_GUIDE },

@@ -8,7 +8,7 @@ import { useT } from '@/i18n';
 import { useSettings } from '@/settings/SettingsContext';
 
 /** 「已提示过」标记（非敏感，落 localStorage；token 本身永不落浏览器） */
-const INTRO_KEY = 'swift-webui.token-intro';
+const INTRO_KEY = 'trainbench.token-intro';
 
 /** ModelScope 个人访问令牌的获取页 */
 const TOKEN_URL = 'https://modelscope.cn/my/myaccesstoken';

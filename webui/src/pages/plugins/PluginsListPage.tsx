@@ -1,11 +1,10 @@
 import { useCallback, useEffect, useState } from 'react';
+import { useNavigate } from 'react-router-dom';
 import { Pencil, Plug, Plus, Trash2 } from 'lucide-react';
 import { toast } from 'sonner';
 import { PageHeader } from '@/components/PageHeader';
 import { Column } from '@/components/Column';
-import { TagInput } from '@/components/SearchSelect';
 import { Button } from '@/components/ui/button';
-import { Input } from '@/components/ui/input';
 import {
   AlertDialog,
   AlertDialogAction,
@@ -17,38 +16,22 @@ import {
   AlertDialogTitle,
   AlertDialogTrigger,
 } from '@/components/ui/alert-dialog';
-import { deletePlugin, listPlugins, savePlugin, type StoredPlugin } from '@/api/plugins';
+import { deletePlugin, listPlugins, type StoredPlugin } from '@/api/plugins';
 import { useT } from '@/i18n';
 
-/** 类型标签候选：swift 插件的常见 kind（自由输入不受限） */
-const TAG_OPTIONS = [
-  { value: 'model' },
-  { value: 'dataset' },
-  { value: 'template' },
-  { value: 'reward' },
-  { value: 'tool' },
-  { value: 'sampler' },
-  { value: 'loss' },
-  { value: 'optimizer' },
-];
-
-/** 表单态：编辑时 id 只读（id 是主键，改名等于新增一份登记） */
-interface Draft extends StoredPlugin {
-  editing: boolean;
-}
-
-const EMPTY_DRAFT: Draft = { id: '', source: '', tags: [], editing: false };
-
 /**
- * 插件管理。一条登记 = 一个 `--external_plugins` 来源（本地 .py / 本地
+ * 插件登记列表。登记 = 一个 `--external_plugins` 来源（本地 .py / 本地
  * 文件夹 / hub id）：插件文件里的 @register 调用（自定义模型、模板、数据集、
  * 奖励、工具、采样器等所有类型）在任务启动前被加载生效。登记存
  * ~/.swift/plugins.json，训练等页面的插件选择下拉读这里。
+ *
+ * 新增与编辑都在独立页面（/plugins/new、/plugins/:id/edit，与脚本模块
+ * 同构），这里只列与删。
  */
-export function PluginsPage() {
+export function PluginsListPage() {
   const { t } = useT();
+  const navigate = useNavigate();
   const [plugins, setPlugins] = useState<StoredPlugin[]>([]);
-  const [draft, setDraft] = useState<Draft | null>(null);
 
   const refresh = useCallback(async () => {
     try {
@@ -62,103 +45,20 @@ export function PluginsPage() {
     void refresh();
   }, [refresh]);
 
-  const submit = async () => {
-    if (!draft) return;
-    if (!draft.source.trim()) {
-      toast.error(t('pg.errSource'));
-      return;
-    }
-    try {
-      await savePlugin({
-        ...(draft.id.trim() ? { id: draft.id.trim() } : {}),
-        source: draft.source.trim(),
-        tags: draft.tags,
-        note: draft.note,
-      });
-      toast.success(t('common.saved', { name: draft.id.trim() || draft.source.trim() }));
-      setDraft(null);
-      await refresh();
-    } catch (e) {
-      toast.error(String(e));
-    }
-  };
-
   return (
     <div className="pb-10">
       <PageHeader
         title={t('nav.plugins')}
         desc={t('nav.plugins.desc')}
         extra={
-          <Button size="sm" onClick={() => setDraft({ ...EMPTY_DRAFT })}>
+          <Button size="sm" onClick={() => navigate('/plugins/new')}>
             <Plus /> {t('pg.add')}
           </Button>
         }
       />
 
       <Column>
-        {draft && (
-          <div className="border-border bg-card flex flex-col gap-4 rounded-xl border p-4">
-            <div className="text-foreground text-sm font-medium">
-              {draft.editing ? t('common.editing', { id: draft.id }) : t('pg.add')}
-            </div>
-            <div className="grid gap-4 md:grid-cols-2">
-              <label className="flex flex-col gap-1.5">
-                <span className="text-foreground text-[13px] font-medium">{t('common.name')}</span>
-                <Input
-                  value={draft.id}
-                  disabled={draft.editing}
-                  placeholder={t('pg.namePh')}
-                  onChange={(e) => setDraft({ ...draft, id: e.target.value })}
-                  className="h-8 text-[13px]"
-                />
-                <span className="text-muted-foreground text-xs">{t('pg.nameHint')}</span>
-              </label>
-              <label className="flex flex-col gap-1.5">
-                <span className="text-foreground text-[13px] font-medium">{t('common.source')}</span>
-                <Input
-                  value={draft.source}
-                  placeholder={t('pg.sourcePh')}
-                  onChange={(e) => setDraft({ ...draft, source: e.target.value })}
-                  className="h-8 text-[13px]"
-                />
-                <span className="text-muted-foreground text-xs">
-                  本地 .py / 文件夹，或 ms:// / hf:// hub id；进命令行 --external_plugins
-                </span>
-              </label>
-              <label className="flex flex-col gap-1.5 md:col-span-2">
-                <span className="text-foreground text-[13px] font-medium">{t('pg.tagsLabel')}</span>
-                <TagInput
-                  values={draft.tags}
-                  onChange={(tags) => setDraft({ ...draft, tags })}
-                  options={TAG_OPTIONS}
-                  placeholder={t('pg.tagsPh')}
-                />
-                <span className="text-muted-foreground text-xs">
-                  {t('pg.tagsHint')}
-                </span>
-              </label>
-              <label className="flex flex-col gap-1.5 md:col-span-2">
-                <span className="text-foreground text-[13px] font-medium">{t('common.note')}</span>
-                <Input
-                  value={draft.note ?? ''}
-                  placeholder={t('pg.notePh')}
-                  onChange={(e) => setDraft({ ...draft, note: e.target.value })}
-                  className="h-8 text-[13px]"
-                />
-              </label>
-            </div>
-            <div className="flex justify-end gap-2">
-              <Button variant="ghost" size="sm" onClick={() => setDraft(null)}>
-                {t('common.cancel')}
-              </Button>
-              <Button size="sm" onClick={() => void submit()}>
-                {t('common.save')}
-              </Button>
-            </div>
-          </div>
-        )}
-
-        {plugins.length === 0 && !draft && (
+        {plugins.length === 0 && (
           <div className="text-muted-foreground rounded-xl border border-dashed p-8 text-center text-sm">
             {t('pg.empty')}
           </div>
@@ -196,7 +96,7 @@ export function PluginsPage() {
                 variant="ghost"
                 size="icon"
                 className="size-8"
-                onClick={() => setDraft({ ...p, editing: true })}
+                onClick={() => navigate(`/plugins/${encodeURIComponent(p.id)}/edit`)}
               >
                 <Pencil size={14} />
               </Button>

@@ -376,7 +376,6 @@ export function homeTools({ userRequest, onPendingCreate, conv, model }: HomeToo
       type: 'object',
       properties: {
         model: { type: 'string', description: '模型 hub id 或本地路径（或导出产物目录）' },
-        served_name: { type: 'string', description: '对外服务名（可选，默认取模型名尾部）' },
         engine: { type: 'string', enum: ['vllm', 'sglang'], description: '推理引擎，默认 vllm' },
         port: { type: 'integer', description: '端口（可选，0 = 自动挑选空闲端口）' },
         gpus: { type: 'array', items: { type: 'integer' }, description: '本机 GPU 卡号' },
@@ -389,7 +388,6 @@ export function homeTools({ userRequest, onPendingCreate, conv, model }: HomeToo
       const gpuCount = Number(args.gpu_count);
       const fields: Record<string, unknown> = {
         ...(model ? { model } : {}),
-        ...(str(args.served_name) ? { servedName: str(args.served_name) } : {}),
         engine: args.engine === 'sglang' ? 'sglang' : 'vllm',
         ...(Number.isInteger(args.port) ? { port: args.port } : {}),
         ...(gpus.length ? { gpus } : Number.isInteger(gpuCount) && gpuCount > 0 ? { gpuCount } : {}),
@@ -569,7 +567,7 @@ export function homeTools({ userRequest, onPendingCreate, conv, model }: HomeToo
 }
 
 /*
- * 任务页（列表/详情）助手的工具集：只作用于本页模块。停止与删除在 webui
+ * 任务页（列表/详情）助手的工具集：只作用于本页模块。停止与删除在 TrainBench
  * 任务表里是同一操作（DELETE = SIGTERM 终止进程；已完成任务无进程可杀，
  * 调了也只是标记 stopped），两个名字都注册是有意的语义 affordance——模型
  * 说「停掉它」和「删掉它」都落在同一端点，不要当漂移去合并。
@@ -621,7 +619,7 @@ export function moduleTaskTools(module: 'train' | 'eval' | 'export' | 'deploy' |
           description:
             name === 'stop_task'
               ? `停止一个运行中的${label}任务（SIGTERM 优雅关停；已产出的 checkpoint 与报告不受影响）。执行前需用户审批`
-              : `从任务表移除一个${label}任务。webui 的删除与停止是同一操作（终止进程、状态转 stopped），任务表本身在内存、webui 重启即清空。执行前需用户审批`,
+              : `从任务表移除一个${label}任务。TrainBench 的删除与停止是同一操作（终止进程、状态转 stopped），任务表本身在内存、TrainBench 重启即清空。执行前需用户审批`,
           parameters: {
             type: 'object',
             properties: { id: { type: 'string', description: '任务 id（list_tasks 给出的那个）' } },
@@ -655,7 +653,7 @@ export function moduleTaskTools(module: 'train' | 'eval' | 'export' | 'deploy' |
       type: 'function',
       function: {
         name: 'rename_task',
-        description: `改一个${label}任务在 webui 里的显示名（不触碰任务本体与产物目录）`,
+        description: `改一个${label}任务在 TrainBench 里的显示名（不触碰任务本体与产物目录）`,
         parameters: {
           type: 'object',
           properties: {

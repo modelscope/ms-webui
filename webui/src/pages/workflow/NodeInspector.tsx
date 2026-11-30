@@ -9,7 +9,7 @@ import { Button } from '@/components/ui/button';
 import { Input } from '@/components/ui/input';
 import { Textarea } from '@/components/ui/textarea';
 import type { GraphEdge, GraphFrame, GraphNode } from './nodeTypes';
-import { NODE_TYPES, nodeDefOf, nodeLabel } from './nodeTypes';
+import { NODE_TYPES, nodeDefOf, nodeDisplayName, nodeLabel } from './nodeTypes';
 import { OutputPreview, OutputPreviewDialog } from './OutputPreview';
 import { ModelStructurePanel } from './ModelStructurePanel';
 
@@ -50,7 +50,6 @@ export function NodeInspector({
   presetLabel,
   running,
   submitting = false,
-  aiEnabled,
   confirmBeforeApply,
   tab,
   sessionId,
@@ -59,6 +58,7 @@ export function NodeInspector({
   onParamChange,
   onAction,
   onTabChange,
+  onRename,
   baseConv,
   model,
   apiKey,
@@ -73,7 +73,6 @@ export function NodeInspector({
   /** 本节点的提交还在等会话回执（冷启动/图更新）：按钮转圈并禁点，
    * 与画布节点上的运行入口同一份反馈 */
   submitting?: boolean;
-  aiEnabled: boolean;
   confirmBeforeApply: boolean;
   /**
    * 开在哪一页。它由外面持有，而不是这里自己存一份再跟着 prop 同步——
@@ -92,6 +91,8 @@ export function NodeInspector({
   /** AI 提议被应用时上报。面板自己不改图 */
   onAction: (a: AiAction) => void;
   onTabChange: (t: Tab) => void;
+  /** 改自定义组件名。空串 = 清除，显示回落类型默认名 */
+  onRename: (nodeId: string, name: string) => void;
   /** 会话锚点（wf-<flowId>）：与整图助手同一会话同一列，节点级与整图级上下文互通 */
   baseConv: string;
   /** 当前模型 id（'' = 无可用模型，发送回落离线剧本）；与整图助手共用一列 */
@@ -102,8 +103,7 @@ export function NodeInspector({
   const def = nodeDefOf(node) ?? NODE_TYPES[node.type];
   const { t } = useT();
 
-  /* 设置里把 AI 关掉时，正停在 AI 页就退回参数页——不拦的话面板下半截是空的 */
-  const active: Tab = (tab === 'ai' && !aiEnabled) || (tab === 'structure' && node.type !== 'model') ? 'params' : tab;
+  const active: Tab = tab === 'structure' && node.type !== 'model' ? 'params' : tab;
 
   const [draft, setDraft] = useState('');
   /* 输出预览的大窗：内容与内嵌版同一个组件，只是舞台更大 */
@@ -171,7 +171,7 @@ export function NodeInspector({
     { label: t('wf.tabParams'), value: 'params' },
     ...(node.type === 'model' ? [{ label: t('wf.tabStructure'), value: 'structure' }] : []),
     { label: t('wf.tabOutput'), value: 'output' },
-    ...(aiEnabled ? [{ label: t('wf.tabAi'), value: 'ai' }] : []),
+    { label: t('wf.tabAi'), value: 'ai' },
   ];
 
   const status = STATUS[node.status];
@@ -191,7 +191,7 @@ export function NodeInspector({
             {def.icon}
           </span>
           <span className="text-foreground min-w-0 flex-1 truncate text-sm font-semibold">
-            {nodeLabel(def, t)}
+            {nodeDisplayName(node, def, t)}
           </span>
           <Button variant="ghost" size="icon" className="size-7" onClick={onClose}>
             <X />
@@ -241,6 +241,17 @@ export function NodeInspector({
 
       {active === 'params' && (
         <div className="min-h-0 flex-1 overflow-auto px-3 pt-3 pb-4">
+          {/* 自定义组件名：无参数的声明式节点也要能改，所以放在两分支之前 */}
+          <label className="mb-3.5 block">
+            <span className="text-muted-foreground mb-1 block text-xs">{t('wf.nodeName')}</span>
+            <Input
+              className="h-8"
+              value={node.name ?? ''}
+              placeholder={nodeLabel(def, t)}
+              onChange={(e) => onRename(node.id, e.target.value)}
+            />
+            <span className="text-muted-foreground/70 mt-1 block text-[11px]">{t('wf.nodeNameHint')}</span>
+          </label>
           {params.length === 0 ? (
             <EmptyHint>{t('wf.noParams')}</EmptyHint>
           ) : (
@@ -288,16 +299,24 @@ export function NodeInspector({
 
       {active === 'output' && (
         <div className="flex min-h-0 flex-1 flex-col px-3 pt-3 pb-4">
-          {node.status === 'idle' && <EmptyHint>{t('wf.noOutputHint')}</EmptyHint>}
           {node.status === 'running' && (
             <div className="text-muted-foreground flex items-center justify-center gap-1.5 py-5 text-xs">
               <Loader2 className="size-3.5 animate-spin" /> {t('wf.runningOutput')}
             </div>
           )}
-          {node.status === 'done' && sessionId && (
+          {/* 输出的真相源是会话 preview 通道，不是节点灯：会话恢复（刷新/
+             重进）后 nodesDone 只含最近一次 run 的节点，其余灯回到 idle，
+             拿灯当门槛会把恢复会话里明明可物化的输出挡成「还没跑过」。
+             放行 idle（含 failed）交给 preview 自己回答——没跑过/没产出
+             的节点 preview 报错，面板原样显示错误。 */}
+          {node.status !== 'running' && !sessionId && (
+            <EmptyHint>{t('wf.noOutputHint')}</EmptyHint>
+          )}
+          {node.status !== 'running' && sessionId && (
             <OutputPreview
               sessionId={sessionId}
               nodeId={node.id}
+              node={node}
               onPopup={() => setPreviewOpen(true)}
             />
           )}
@@ -317,7 +336,7 @@ export function NodeInspector({
             confirmBeforeApply={confirmBeforeApply}
             accent={def.color}
             suggestions={suggestionsFor(node.type).map((s) => t(s))}
-            placeholder={t('wf.aiPlaceholder', { label: nodeLabel(def, t) })}
+            placeholder={t('wf.aiPlaceholder', { label: nodeDisplayName(node, def, t) })}
           />
           {/* 引擎回合挂起的审批（flow_control 等）：决定后引擎恢复回合 */}
           {approvals.map((a) => (
@@ -335,7 +354,8 @@ export function NodeInspector({
         <OutputPreviewDialog
           sessionId={sessionId}
           nodeId={node.id}
-          nodeLabel={nodeLabel(def, t)}
+          node={node}
+          nodeLabel={nodeDisplayName(node, def, t)}
           open={previewOpen}
           onOpenChange={setPreviewOpen}
         />

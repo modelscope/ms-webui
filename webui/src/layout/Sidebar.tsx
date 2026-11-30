@@ -1,9 +1,7 @@
 import type { ReactNode } from 'react';
 import { Link, useLocation, useNavigate } from 'react-router-dom';
 import { Boxes,
-  Bell,
   Check,
-  ChevronDown,
   CircleHelp,
   FlaskConical,
   Globe,
@@ -13,7 +11,7 @@ import { Boxes,
   Package,
   Plug,
   Rocket,
-  Search,
+  Settings,
   SquareTerminal,
   Workflow,
   Zap,
@@ -23,7 +21,6 @@ import {
   DropdownMenu,
   DropdownMenuContent,
   DropdownMenuItem,
-  DropdownMenuSeparator,
   DropdownMenuTrigger,
 } from '@/components/ui/dropdown-menu';
 import { Tooltip, TooltipContent, TooltipTrigger } from '@/components/ui/tooltip';
@@ -170,7 +167,7 @@ export function Sidebar({ collapsed }: { collapsed: boolean }) {
       className="bg-sidebar border-sidebar-border flex h-full shrink-0 flex-col overflow-hidden border-r transition-[width] duration-200"
       style={{ width: collapsed ? 60 : 240 }}
     >
-      {/* 品牌区：纯文字 + 小箭头，右侧贴边的无框图标 */}
+      {/* 品牌区：logo + 字标（无下拉菜单），右侧贴边的无框图标 */}
       <div
         className={cn(
           'flex h-[46px] shrink-0 items-center gap-1.5',
@@ -178,34 +175,26 @@ export function Sidebar({ collapsed }: { collapsed: boolean }) {
         )}
       >
         {collapsed ? (
-          <span className="text-sidebar-foreground text-sm font-bold">M</span>
+          /* 品牌标即回首页入口：首页是 /chat（index 与 404 兜底一致） */
+          <Link
+            to="/chat"
+            title={t('nav.chat')}
+            className="transition-opacity hover:opacity-75"
+          >
+            <img src="/logo.png" alt="TrainBench" className="h-5 w-5" />
+          </Link>
         ) : (
           <>
-            <DropdownMenu>
-              <DropdownMenuTrigger asChild>
-                <button
-                  type="button"
-                  className="text-sidebar-foreground hover:text-sidebar-foreground/80 inline-flex cursor-pointer items-center gap-1.5 text-[15px] font-semibold tracking-wide outline-none"
-                >
-                  MS-WebUI
-                  <ChevronDown size={10} className="text-sidebar-foreground/40" />
-                </button>
-              </DropdownMenuTrigger>
-              <DropdownMenuContent align="start" className={MENU_CLS}>
-                <DropdownMenuItem className={MENU_ITEM_CLS}>{t('sidebar.about')}</DropdownMenuItem>
-                <DropdownMenuItem className={MENU_ITEM_CLS} onClick={() => navigate('/settings')}>
-                  {t('sidebar.preferences')}
-                </DropdownMenuItem>
-                <DropdownMenuSeparator className="bg-sidebar-border" />
-                <DropdownMenuItem className={MENU_ITEM_CLS} asChild>
-                  <a href="https://swift.readthedocs.io" target="_blank" rel="noreferrer">
-                    {t('common.docs')}
-                  </a>
-                </DropdownMenuItem>
-              </DropdownMenuContent>
-            </DropdownMenu>
+            <Link
+              to="/chat"
+              title={t('nav.chat')}
+              className="text-sidebar-foreground inline-flex cursor-pointer items-center gap-1.5 text-[15px] font-semibold tracking-wide transition-opacity hover:opacity-75"
+            >
+              <img src="/logo.png" alt="" className="h-5 w-5" />
+              TrainBench
+            </Link>
 
-            {/* 语言切换（品牌菜单右侧）：当前语种短码 + 下拉；语言名恒用自身语言书写 */}
+            {/* 语言切换（品牌名右侧）：当前语种短码 + 下拉；语言名恒用自身语言书写 */}
             <DropdownMenu>
               <DropdownMenuTrigger asChild>
                 <button
@@ -226,11 +215,6 @@ export function Sidebar({ collapsed }: { collapsed: boolean }) {
                 ))}
               </DropdownMenuContent>
             </DropdownMenu>
-
-            <div className="ms-auto flex gap-0.5">
-              <ChromeIconButton icon={<Search size={13} />} label={t('sidebar.searchHint')} />
-              <ChromeIconButton icon={<Bell size={13} />} label={t('sidebar.notifications')} />
-            </div>
           </>
         )}
       </div>
@@ -280,18 +264,25 @@ export function Sidebar({ collapsed }: { collapsed: boolean }) {
       </div>
 
       {/*
-       * 底部：ModelScope 令牌状态行（点击去设置页；展览模式令牌只在本
-       * 浏览器会话内存，本地模式存本机设置文件）；帮助按钮恒在，独立成行。
+       * 底部：ModelScope 令牌状态行（点击去设置页的令牌分组——#ms-token 锚点
+       * 直达对应行；展览模式令牌只在本浏览器会话内存，本地模式存本机设置
+       * 文件）；齿轮进设置页，帮助按钮挨在旁边，两个图标贴右下角。
        */}
       <div className="border-sidebar-border shrink-0 border-t p-2">
-        {tokenRow(collapsed, Boolean(settings.msToken), () => navigate('/settings'), t)}
+        {tokenRow(collapsed, Boolean(settings.msToken), () => navigate('/settings#ms-token'), t)}
 
         <div
           className={cn(
-            'flex h-[34px] items-center',
+            'flex h-[34px] items-center gap-0.5',
             collapsed ? 'justify-center px-0' : 'justify-end px-[11px]',
           )}
         >
+          <ChromeIconButton
+            icon={<Settings size={13} />}
+            label={t('sidebar.preferences')}
+            onClick={() => navigate('/settings')}
+            side="top"
+          />
           <ChromeIconButton icon={<CircleHelp size={13} />} label={t('common.help')} side="top" />
         </div>
       </div>

@@ -54,6 +54,8 @@ export interface AiMessage<A> {
   toolCalls?: ToolCall[];
   /** 引擎落盘的工具结果全文（不截断，折叠卡里滚动看） */
   toolResult?: string;
+  /** 引擎的非致命提示（上下文截短等）。独立字段只给人看，不进模型请求 */
+  notice?: string;
 }
 
 /** 一条提议在卡片上长什么样。翻译权在提议方，面板不认识动作的内部结构 */
@@ -94,6 +96,7 @@ export function toEngineDisplay<A>(m: ChatMessage): AiMessage<A> {
     id: messageId(),
     role: 'assistant',
     text: m.content,
+    ...(m.notice ? { notice: m.notice } : {}),
     ...(m.reasoning ? { reasoning: m.reasoning } : {}),
     ...(m.toolCalls?.length ? { toolCalls: m.toolCalls } : {}),
   };
@@ -144,7 +147,8 @@ export function AiChatPanel<A>({
   onDraftChange: (v: string) => void;
   /** 快捷追问。空着就不显示那一排 */
   suggestions?: string[];
-  /** 来自偏好设置。关掉时动作卡片不再等确认，直接呈现为已应用 */
+  /** 来自偏好设置。免确认的自动应用由出卡方真执行（states 直接落 applied）；
+   * 面板只用它决定未决卡是否给批量应用出口，不做「pending 渲染成已应用」的假象 */
   confirmBeforeApply: boolean;
   /** 头像颜色。节点面板里传节点主色，认得出这段对话是在问谁 */
   accent?: string;
@@ -255,6 +259,12 @@ export function AiChatPanel<A>({
                     )}
                   </div>
                 ) : null}
+                {m.role === 'assistant' && m.notice ? (
+                  /* 非致命提示独立成行（不进正文气泡）：与对话页同款 */
+                  <div className="text-muted-foreground mt-1 whitespace-pre-wrap text-[11px] leading-[17px]">
+                    {m.notice}
+                  </div>
+                ) : null}
               </div>
             </div>
 
@@ -265,7 +275,7 @@ export function AiChatPanel<A>({
                   <ActionCard
                     key={i}
                     view={describe(a)}
-                    state={confirmBeforeApply ? (m.states?.[i] ?? 'pending') : 'applied'}
+                    state={m.states?.[i] ?? 'pending'}
                     onApply={() => onAction(m.id, i, 'applied')}
                     onIgnore={() => onAction(m.id, i, 'ignored')}
                   />

@@ -9,7 +9,7 @@ export const EVAL_MODE_LABELS: Record<ResearchSession['evalPlan']['mode'], Messa
   parallel: 'evm.parallel',
 };
 
-/** 迭代账本：轮次 / 数据版本 / 训练任务 / 评分 / Δ / 注记。Δ 相对上一个有分数的迭代 */
+/** 研究记录：轮次 / 数据版本 / 训练任务 / 评分 / Δ / 注记。Δ 相对上一个有分数的迭代 */
 export function IterationsPanel({ s }: { s: ResearchSession }) {
   const { t } = useT();
   if (!s.iterations.length) {

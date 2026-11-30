@@ -33,6 +33,8 @@ export interface TaskItem {
   type: TaskType;
   /** 用户可改的显示名 */
   label: string;
+  /** 用户显式名（不含派生后缀）：改名弹窗预填用它，缺省回落 label */
+  name?: string;
   status: TaskStatus;
   createdAt: string;
   runner: RunnerKind;

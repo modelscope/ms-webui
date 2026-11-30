@@ -1,20 +1,30 @@
 import { useCallback, useEffect, useState } from 'react';
 import { useNavigate } from 'react-router-dom';
 import { TaskListPage } from '@/components/TaskListPage';
+import { MODULES } from '@/theme/modules';
 import { PageAssistant } from '@/components/PageAssistant';
 import { useSettings } from '@/settings/SettingsContext';
-import { MODULES } from '@/theme/modules';
 import { mapTaskStatus, type TaskItem } from '@/mock/types';
-import { listScripts, renameScript, startScript, stopScript, type ScriptTaskInfo } from '@/api/scripts';
+import { listScripts, renameScript, stopScript, type ScriptTaskInfo } from '@/api/scripts';
+import { renameRecent } from '@/store/recent';
 import { useT } from '@/i18n';
 
 /** 后端脚本状态 -> 列表页任务状态；stopped 也是终态 */
 function toTaskItem(t: ScriptTaskInfo): TaskItem {
   const status = mapTaskStatus(t.status);
+  /*
+   * 主行命名（用户语义）：研究产生 = 研究名 · 脚本名；用户导入+命名 = 用户
+   * 命名 · 脚本名；未命名 = 裸脚本名。副行（model 位）始终是完整工作空间
+   * 路径——目录结构一目了然，搜索过滤主副两来源都覆盖。
+   */
+  const fileName = t.script.split('/').pop() || t.script;
+  const named = t.name ?? t.researchName;
   return {
     id: t.id,
     type: 'scripts',
-    label: t.name ?? `${t.script}${t.args.length ? ` ${t.args.join(' ')}` : ''}`,
+    label: named ? `${named} · ${fileName}` : fileName,
+    /* 用户显式名（server 返回；改名弹窗预填用它，不含派生的「· 文件名」后缀） */
+    name: t.name,
     status,
     createdAt: t.startedAt,
     runner: 'local',
@@ -30,11 +40,11 @@ export function ScriptsListPage() {
   const { t } = useT();
   const navigate = useNavigate();
   const [tasks, setTasks] = useState<TaskItem[]>([]);
-  /* 原始任务表：重跑要从这里拿 script/args（TaskListPage 回调只给 id） */
-  const [raw, setRaw] = useState<ScriptTaskInfo[]>([]);
-  /* 页面 AI 助手：任务管理工具（列出/停止/重命名），入口在页头 Bot 按钮 */
+  /* 页面 AI 助手：任务管理工具（列出/停止/删除/重命名），入口在页头 Bot 按钮 */
   const [assistantOpen, setAssistantOpen] = useState(false);
   const { settings } = useSettings();
+  /* 原始任务表：重跑要从这里拿 script/args（TaskListPage 回调只给 id） */
+  const [raw, setRaw] = useState<ScriptTaskInfo[]>([]);
 
   const refresh = useCallback(async () => {
     try {
@@ -62,15 +72,14 @@ export function ScriptsListPage() {
           sourceLabel: t('sc.script'),
           createText: t('sc.newScript'),
           onRefresh: refresh,
-          /* 重跑：同 script/args 再起一个新任务，跳到它的日志页 */
+          /* 重跑改为进新建页预填原任务参数（?from= 链）：可改参数再启动，不再一键直跑 */
           onRerun: async (id) => {
-            const src = raw.find((x) => x.id === id);
-            if (!src) throw new Error(t('sc.gone'));
-            const newId = await startScript(src.script, src.args.length ? src.args : undefined);
-            navigate(`/scripts/${newId}/log`);
+            navigate(`/scripts/new?from=${encodeURIComponent(id)}`);
           },
           onRename: async (id, name) => {
             await renameScript(id, name);
+            /* 侧栏「最近」存的是启动时的标签快照，改名后同步跟手 */
+            renameRecent(`scripts:${id}`, name);
             await refresh();
           },
           onStop: async (id) => {

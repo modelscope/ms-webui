@@ -1,7 +1,7 @@
 #!/usr/bin/env node
-// Pre-start gate: the python environment this webui drives must have ms-swift >= 5.0.
+// Pre-start gate: the python environment this TrainBench drives must have ms-swift >= 5.0.
 //
-// The webui's task executors spawn `python -m swift.dev.cli.*` (training / deploy / eval), so
+// The TrainBench's task executors spawn `python -m swift.dev.cli.*` (training / deploy / eval), so
 // an environment without ms-swift produces nothing but per-task failures — fail here instead,
 // with the fix in the message. Dev releases (version containing ".dev", e.g. an editable
 // checkout at 4.5.0.dev0) are let through: that is the local-development escape hatch.
@@ -22,7 +22,7 @@ const PY_SNIPPET = [
 ].join('\n');
 
 function fail(code, message) {
-  console.error(`[ms-webui] ${message}`);
+  console.error(`[trainbench] ${message}`);
   process.exit(code);
 }
 
@@ -34,7 +34,7 @@ if (probe.error) {
 const version = (probe.stdout || '').trim();
 switch (probe.status) {
   case 0:
-    console.log(`[ms-webui] ms-swift ${version} detected`);
+    console.log(`[trainbench] ms-swift ${version} detected`);
     process.exit(0);
   case 2:
     fail(2, `ms-swift is not installed in the "${python}" environment. Install it first:\n  pip install -U ms-swift`);

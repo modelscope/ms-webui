@@ -1,10 +1,13 @@
-import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
+import { useCallback, useEffect, useRef, useState } from 'react';
 import { ExternalLink, Lightbulb, RotateCw, X } from 'lucide-react';
-import { visibleTips } from '@/config/tips';
+import { TIPS } from '@/config/tips';
 import { useSettings } from '@/settings/SettingsContext';
 import { useT } from '@/i18n';
 import { ChromeIconButton } from './ChromeIconButton';
 import { TIPSBAR_H } from './metrics';
+
+/** 轮换间隔（毫秒）：原「轮换间隔」设置项删除后固定 */
+const ROTATE_MS = 12_000;
 
 /**
  * 底部 tips 条。
@@ -26,9 +29,9 @@ import { TIPSBAR_H } from './metrics';
  * 所以改成纯文字指路，去设置页走侧栏。
  */
 export function TipsBar() {
-  const { settings, dismissTips } = useSettings();
+  const { dismissTips } = useSettings();
   const { t, locale } = useT();
-  const pool = useMemo(() => visibleTips(settings.tipsBeginnerOnly), [settings.tipsBeginnerOnly]);
+  const pool = TIPS;
 
   /* 每次进来从随机一条开始，否则每次打开都是同一句 */
   const [idx, setIdx] = useState(() => Math.floor(Math.random() * Math.max(1, pool.length)));
@@ -53,15 +56,14 @@ export function TipsBar() {
   }, [clearTransition, pool.length]);
 
   useEffect(() => {
-    // 提示池或轮换间隔改变时，取消旧回调并恢复可见，卸载也不留下回调。
+    /* 挂载起轮换定时器，进 effect 恢复可见；卸载清掉，不留旧回调 */
     setVisible(true);
-    const ms = Math.max(4, settings.tipsInterval) * 1000;
-    const timer = window.setInterval(next, ms);
+    const timer = window.setInterval(next, ROTATE_MS);
     return () => {
       window.clearInterval(timer);
       clearTransition();
     };
-  }, [settings.tipsInterval, next, clearTransition]);
+  }, [next, clearTransition]);
 
   /* 池子变小后当前下标可能越界；文案按语种取，en 缺翻回落中文 */
   const tip = pool[idx % Math.max(1, pool.length)];

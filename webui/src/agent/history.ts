@@ -80,7 +80,7 @@ function cutPoint(dialogue: ChatMessage[]): number {
 }
 
 /** 摘要的持久化（与会话消息本体分轨）：键 = 会话 id × 模型 id */
-const SUMMARY_KEY = 'swift-webui-summaries';
+const SUMMARY_KEY = 'trainbench-summaries';
 
 /*
  * 摘要持久化后端：默认浏览器 localStorage；node（server 侧 headless runner

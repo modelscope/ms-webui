@@ -39,6 +39,12 @@ export interface ChatMessage {
   toolCalls?: ToolCall[];
   /** role='tool' 的结果消息对应的调用 id */
   toolCallId?: string;
+  /**
+   * 非致命提示（单回合上下文截短等）。仅 assistant 消息；渲染层展示用。
+   * 发请求时 toOpenAiShape 不携带——提示若拼进正文会留在历史里被模型复读，
+   * 复读又落盘，形成自我放大的通知循环。
+   */
+  notice?: string;
 }
 
 /** 一次工具调用。arguments 是 JSON 字符串（参数值统一为字符串） */
@@ -71,20 +77,45 @@ export async function deleteModel(id: string): Promise<void> {
 }
 
 /*
- * 展览模式的首页默认模型清单（GET /api/ms-models）：服务端 PUT dolphin 选出
- * DeepSeek/Kimi/Qwen 各排最前一条，default 是整体最前那条。dolphin 不可达时
- * 服务端已兜底，这里不再有降级分支。
+ * 首页默认模型清单（GET /api/ms-models）：服务端 PUT dolphin 选出
+ * DeepSeek/Kimi/Qwen 各排最前一条，default 是整体最前那条。dolphin 不可达
+ * 或无家族匹配时服务端返回空清单（不注入写死模型），前端合并不出额外条目。
  */
 export interface MsDefaultModels {
   models: { model: string; label: string }[];
   default: string;
-  source: 'dolphin' | 'fallback';
 }
 
 export async function listMsModels(): Promise<MsDefaultModels> {
   const res = await fetch(apiBase() + '/api/ms-models');
   if (!res.ok) throw new Error(tStatic('api.readDefaultModelsFailed', { status: res.status }));
   return (await res.json()) as MsDefaultModels;
+}
+
+/** MS 推理服务 base（默认清单条目与用户手动条目的归属判定依据） */
+const MS_INFERENCE_URL = 'https://api-inference.modelscope.cn/v1';
+
+/**
+ * 默认清单与 models.json 条目的下拉合并：MS 热度条目前置；用户在模型配置页
+ * 手动添加的 MS 推理条目（baseUrl 指向 api-inference）与热度条目按远端模型名
+ * 去重——重合的只保留热度条目一次，不重合的照常出现在后面（3+n）。
+ */
+export function mergeMsModels(ms: MsDefaultModels | null, configs: ModelConfig[]): ModelConfig[] {
+  const msConfigs: ModelConfig[] = (ms?.models ?? []).map((m) => ({
+    id: m.model,
+    baseUrl: MS_INFERENCE_URL,
+    model: m.model,
+  }));
+  const hot = new Set(msConfigs.map((c) => c.model));
+  const isMsInference = (c: ModelConfig) => {
+    try {
+      return new URL(c.baseUrl).host === 'api-inference.modelscope.cn';
+    } catch {
+      return false;
+    }
+  };
+  const deduped = configs.filter((c) => !(isMsInference(c) && hot.has(c.model)));
+  return [...msConfigs, ...deduped];
 }
 
 /**

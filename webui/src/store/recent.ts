@@ -20,7 +20,7 @@ export interface RecentItem {
   at: number;
 }
 
-const KEY = 'swift-webui-recent';
+const KEY = 'trainbench-recent';
 const MAX = 5;
 
 function load(): RecentItem[] {
@@ -73,6 +73,17 @@ export function removeRecent(id: string) {
     localStorage.setItem(KEY, JSON.stringify(items));
   } catch {
     /* 同上：写失败只影响持久化 */
+  }
+  emit();
+}
+
+/** 原地改条目显示名（对象被重命名时同步侧栏捷径，避免快照滞留旧名） */
+export function renameRecent(id: string, label: string) {
+  items = items.map((i) => (i.id === id ? { ...i, label } : i));
+  try {
+    localStorage.setItem(KEY, JSON.stringify(items));
+  } catch {
+    /* 写失败只影响持久化 */
   }
   emit();
 }

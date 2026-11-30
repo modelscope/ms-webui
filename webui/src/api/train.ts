@@ -1,5 +1,5 @@
 /**
- * 训练任务的 webui 后端客户端。
+ * 训练任务的 TrainBench 后端客户端。
  *
  * 后端是 vite dev server 的任务执行器（见 vite.config.ts）：一个训练任务 =
  * 一次 `swift sft` / `swift pt` / `swift rl` 子进程（taskType 选择，RL 算法
@@ -30,8 +30,8 @@ export interface TrainTaskInfo {
   /**
    * v5 训练命令面三选一：sft / pt / rl。dpo、grpo、gkd 等算法是
    * `swift rl --rl_type <t>` 的变体（见 params.rl_type），不是独立命令。
-   * 'code' 是第四种形态：用户直接写 Python（swift.dev 原生 API），整份
-   * 代码落盘后由解释器执行（mode='code' 创建，见 startCodeTrain）。
+   * 'code' 是已下线形态的历史遗留（旧版 code 创建方式产出的任务）：
+   * 新建页不再提供，列表/详情页仍需识别显示。
    */
   taskType: 'sft' | 'pt' | 'rl' | 'code';
   model: string;
@@ -53,6 +53,8 @@ export interface TrainTaskInfo {
   parentTaskId?: string;
   status: 'running' | 'done' | 'failed' | 'stopped';
   startedAt: string;
+  /** 最近活动时间（日志/新指标/收编/重命名刷新）；缺省 = 从未有活动，列表排序兜底 startedAt */
+  updatedAt?: string;
   step?: number;
   totalSteps?: number;
   metrics: TrainMetric[];
@@ -97,26 +99,6 @@ export async function startTrain(input: {
   return (await res.json()).id;
 }
 
-/**
- * 代码模式创建：整份 Python 落盘 ~/.swift/workspace/train-code/<任务 id>.py
- * 后 spawn 解释器执行。字段校验只有「代码非空」一条——训练内容对错由
- * 解释器与 swift.dev 报错。gpus 进 CUDA_VISIBLE_DEVICES（本机选卡）；
- * 并行规格由代码内的 DistributedConfig 自己声明，没有集群卡数一说。
- */
-export async function startCodeTrain(input: {
-  code: string;
-  name?: string;
-  gpus?: number[];
-}): Promise<string> {
-  const res = await fetch(apiBase() + '/api/train', {
-    method: 'POST',
-    headers: { 'Content-Type': 'application/json' },
-    body: JSON.stringify({ mode: 'code', ...input }),
-  });
-  if (!res.ok) throw new Error((await res.json()).error ?? tStatic('api.startFailed'));
-  return (await res.json()).id;
-}
-
 export async function stopTrain(id: string): Promise<void> {
   const res = await fetch(`${apiBase()}/api/train/${encodeURIComponent(id)}`, { method: 'DELETE' });
   if (!res.ok) throw new Error(tStatic('api.stopFailed', { status: res.status }));
@@ -156,7 +138,7 @@ export async function pruneCheckpoints(id: string, keep = 1): Promise<{ pruned: 
   return (await res.json()) as { pruned: string[]; kept: string[] };
 }
 
-/** 重命名：只改 webui 里的显示名，不触碰任务本体与输出目录 */
+/** 重命名：只改 TrainBench 里的显示名，不触碰任务本体与输出目录 */
 export async function renameTrain(id: string, name: string): Promise<void> {
   const res = await fetch(`${apiBase()}/api/train/${encodeURIComponent(id)}`, {
     method: 'PATCH',

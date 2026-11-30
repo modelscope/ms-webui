@@ -5,12 +5,12 @@ import { toast } from 'sonner';
 import { ConfigFormShell } from '@/components/ConfigFormShell';
 import type { ConfigField } from '@/components/PageAssistant';
 import { Field, FieldStack, SegmentedControl, SelectInput } from '@/components/FormField';
-import { TagInput } from '@/components/SearchSelect';
+import { TagInput, SearchSelect } from '@/components/SearchSelect';
 import { Input } from '@/components/ui/input';
 import { Textarea } from '@/components/ui/textarea';
 import { Button } from '@/components/ui/button';
 import { MODULES } from '@/theme/modules';
-import { listScripts, startScript } from '@/api/scripts';
+import { listScriptCandidates, listScripts, startScript } from '@/api/scripts';
 import { fsTool } from '@/api/tools';
 import { pushRecent } from '@/store/recent';
 import { useT } from '@/i18n';
@@ -42,7 +42,17 @@ export function ScriptsNewPage() {
   const [args, setArgs] = useState<string[]>([]);
   const [name, setName] = useState('');
   const [submitting, setSubmitting] = useState(false);
+  /* 路径框下拉候选：工作空间里的脚本文件（.py/.sh）。加载失败留空，手填不受影响 */
+  const [candidates, setCandidates] = useState<string[]>([]);
   const fileRef = useRef<HTMLInputElement>(null);
+
+  useEffect(() => {
+    listScriptCandidates()
+      .then(setCandidates)
+      .catch(() => {
+        /* 候选是捷径不是白名单：拉不到就纯手填 */
+      });
+  }, []);
 
   useEffect(() => {
     if (!from) return;
@@ -92,10 +102,11 @@ export function ScriptsNewPage() {
             ...files.map((f) => t('sc.cmdFile', { name: f.name, n: f.content.length })),
           ]
         : [t('sc.cmdEmptyPaste', { dir: dir.trim() })];
-      return [...head, `python ${pasteScript}${args.length ? ` ${args.join(' ')}` : ''}`].join('\n');
+      /* 执行形态与执行器 spawn 一致（python -u 无缓冲，输出实时进日志） */
+      return [...head, `python -u ${pasteScript}${args.length ? ` ${args.join(' ')}` : ''}`].join('\n');
     }
     return script.trim()
-      ? `python ${script.trim()}${args.length ? ` ${args.join(' ')}` : ''}`
+      ? `python -u ${script.trim()}${args.length ? ` ${args.join(' ')}` : ''}`
       : t('sc.cmdHint');
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [mode, script, dir, entry, files, args]);
@@ -132,7 +143,14 @@ export function ScriptsNewPage() {
           await fsTool({ op: 'write', path: `${dir.trim()}/${f.name.trim()}`, content: f.content });
         }
       }
-      const id = await startScript(scriptPath, args.length ? args : undefined);
+      /* 显示名随任务落盘（此前只进本地最近访问，列表一直拿不到） */
+      const id = await startScript(
+        scriptPath,
+        args.length ? args : undefined,
+        undefined,
+        undefined,
+        name.trim() || undefined,
+      );
       pushRecent({
         id: `scripts:${id}`,
         label: name.trim() || t('sc.taskLabel', { path: scriptPath }),
@@ -187,11 +205,11 @@ export function ScriptsNewPage() {
               </Field>
               {mode === 'existing' && (
                 <Field label={t('sc.pathLabel')} hint={t('sc.pathHint')}>
-                  <Input
+                  <SearchSelect
                     value={script}
-                    onChange={(e) => setScript(e.target.value)}
+                    onChange={setScript}
+                    options={candidates.map((s) => ({ value: s, label: s.split('/').pop() }))}
                     placeholder={t('sc.pathPh')}
-                    className="h-8 font-mono text-[13px]"
                   />
                 </Field>
               )}

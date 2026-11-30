@@ -1,5 +1,5 @@
 /**
- * 部署任务的 webui 后端客户端。
+ * 部署任务的 TrainBench 后端客户端。
  *
  * 后端是 vite dev server 的任务执行器（见 vite.config.ts）：每个部署是一个
  * attached 的 `swift deploy` 子进程（不用 --detach），停止即 SIGTERM 优雅关停。
@@ -22,6 +22,8 @@ export interface DeployTaskInfo {
   status: 'starting' | 'running' | 'failed' | 'stopped';
   pid?: number;
   startedAt: string;
+  /** 最近活动时间（日志/状态转换/重命名刷新）；缺省 = 从未有活动，列表排序兜底 startedAt */
+  updatedAt?: string;
   /** 指定使用的 GPU 卡号（本机模式，CUDA_VISIBLE_DEVICES）；undefined = 不限制 */
   gpus?: number[];
   /** 集群模式的卡数（远端资源只声明数量）；与 gpus 互斥 */
@@ -89,7 +91,7 @@ export async function stopDeploy(id: string): Promise<void> {
   if (!res.ok) throw new Error(tStatic('api.stopFailed', { status: res.status }));
 }
 
-/** 重命名：只改 webui 里的显示名，不触碰任务本体与模型登记 */
+/** 重命名：只改 TrainBench 里的显示名，不触碰任务本体与模型登记 */
 export async function renameDeploy(id: string, name: string): Promise<void> {
   const res = await fetch(`${apiBase()}/api/deploy/${encodeURIComponent(id)}`, {
     method: 'PATCH',

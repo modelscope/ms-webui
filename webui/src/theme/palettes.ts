@@ -146,25 +146,16 @@ const ICE: Record<ColorMode, Palette> = {
   },
 };
 
-/** 暖黄保留此前纸色和蓝紫强调色，不恢复旧布局或旧阴影。 */
+/** 暖黄：纸色表面与文字整体转暖，主色换琥珀（生成器派生，与 teal/violet/rose 同构）。 */
 const WARM: Record<ColorMode, Palette> = {
-  light: {
-    ...ICE.light,
-    background: '#f8f5f0', foreground: '#2b2438', card: '#fdfbf7', 'card-foreground': '#2b2438',
-    popover: '#fffdfa', 'popover-foreground': '#2b2438',
-    secondary: '#ebe7f1', 'secondary-foreground': '#35305c', muted: '#f0ebe4', 'muted-foreground': '#655f78',
-    accent: '#ddd6ea', 'accent-foreground': '#35305c', border: '#e0d6c9', input: '#e0d6c9',
-    sidebar: '#f0ebe4', 'sidebar-foreground': '#2b2438', 'sidebar-accent': '#ddd6ea',
-    'sidebar-accent-foreground': '#35305c', 'sidebar-border': '#e0d6c9',
-  },
-  dark: {
-    ...ICE.dark,
-    background: '#16141f', foreground: '#ece9f2', card: '#1d1a29', 'card-foreground': '#ece9f2',
-    popover: '#221f31', 'popover-foreground': '#ece9f2', secondary: '#2a2740', 'secondary-foreground': '#ece9f2',
-    muted: '#221f2e', 'muted-foreground': '#a49eb8', accent: '#322d47', 'accent-foreground': '#f4f2f8',
-    border: '#302b42', input: '#3b3554', sidebar: '#1a1728', 'sidebar-foreground': '#ece9f2',
-    'sidebar-accent': '#2b2740', 'sidebar-accent-foreground': '#f4f2f8', 'sidebar-border': '#322d47',
-  },
+  light: presetPalette('light', {
+    background: '#f8f5f0', card: '#fdfbf7', popover: '#fffdfa', sidebar: '#f0ebe4',
+    primary: '#a1683a', foreground: '#372f28', mutedForeground: '#8a7a6b',
+  }),
+  dark: presetPalette('dark', {
+    background: '#1e1813', card: '#2a211a', popover: '#352b22', sidebar: '#251e17',
+    primary: '#e3b26a', foreground: '#f2ece2', mutedForeground: '#b0a390',
+  }),
 };
 
 interface PresetSurfaces {

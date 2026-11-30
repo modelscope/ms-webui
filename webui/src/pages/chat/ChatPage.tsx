@@ -1,10 +1,11 @@
-import { memo, useEffect, useRef, useState, type ReactNode } from 'react';
+import { memo, useEffect, useMemo, useRef, useState, type ReactNode } from 'react';
 import { useNavigate, useSearchParams } from 'react-router-dom';
 import ReactMarkdown from 'react-markdown';
 import { ArrowUp, Bot, ChevronRight, Columns2, FlaskConical, Globe, History, Loader2, Paperclip, Plus, ShieldAlert, SlidersHorizontal, Square, Terminal, Trash2, User, X } from 'lucide-react';
 import { cn } from 'cn';
 import { toast } from 'sonner';
 import { PageHeader } from '@/components/PageHeader';
+import { Column } from '@/components/Column';
 import { normalizeImage } from '@/components/attachments';
 /* 思维链/工具折叠卡与参数格式化：与各助手面板共用同一套（原本地实现迁出） */
 import { ThinkingBlock, ToolFold, fmtCallArgs } from '@/components/ChatBlocks';
@@ -33,11 +34,11 @@ import { MODULES } from '@/theme/modules';
 import { features } from '@/config/features';
 import { deleteChat, pushChat, useChats, type ChatMeta } from '@/store/chats';
 import { pushRecent, removeRecent } from '@/store/recent';
-import { listModels, listMsModels, type ChatMessage, type ModelConfig, type ToolCall } from '@/api/models';
+import { listModels, listMsModels, mergeMsModels, type ChatMessage, type ModelConfig, type ToolCall } from '@/api/models';
 import { RESEARCH_GUIDANCE, WEB_SEARCH_SYSTEM, WORKBENCH_GUIDE } from '@/agent/builtin';
 import { HOME_SYSTEM, type CreatedLink } from '@/agent/taskTools';
 import { writePrefill } from '@/store/prefill';
-import { AUTORESEARCH_GUIDE } from '@/agent/researchTools';
+import { RESEARCH_GUIDE } from '@/agent/researchTools';
 import {
   RESEARCH_STATUS_LABELS,
   getResearch,
@@ -64,6 +65,7 @@ import {
   moveConvBuckets,
 } from '@/api/turns';
 import { useSettings } from '@/settings/SettingsContext';
+import { convTokens, fmtTokens } from '@/lib/tokenStats';
 
 /**
  * 思考档位：与温度同款的三档滑杆（左/中/右），右侧直接显示 无/低/高。
@@ -330,7 +332,7 @@ function Composer({ big, placeholder, state }: { big?: boolean; placeholder?: st
                   />
                 </ParamRow>
                 {/*
-                  会话级免审批总闸：长链 autoresearch（连环只读探查 + 训练启动）
+                  会话级免审批总闸：长链 Research（连环只读探查 + 训练启动）
                   逐条点同意太磨人。开启只作用于本会话后续，刷新/切会话即复位；
                   界面上红色高亮提示它处于开启态。
                 */}
@@ -404,6 +406,7 @@ function ChatColumn({
   model,
   tone,
   messages,
+  tokens,
   streaming,
   links,
   onGo,
@@ -412,6 +415,8 @@ function ChatColumn({
   model: string;
   tone: string;
   messages: ChatMessage[];
+  /* 本列（该模型桶）的累计 token 消耗（估算）；空列不传不渲染 */
+  tokens?: number;
   /* create_* 工具备好的跳转意图：渲染在消息流末尾，点击才落预填并跳转 */
   links?: PendingLink[];
   /* 按钮点击回调（落预填 + 跳转 + 回传引擎 + 消费掉该意图）；无意图时不传 */
@@ -442,6 +447,12 @@ function ChatColumn({
         <Badge className={cn('gap-1.5 text-white', tone)}>
           <Bot /> {model}
         </Badge>
+        {/* 消耗角标：对比模式下多列并排，同行数字即模型间的横向对比 */}
+        {tokens ? (
+          <span className="text-muted-foreground tabular ml-auto text-xs">
+            {fmtTokens(tokens)} tokens
+          </span>
+        ) : null}
       </div>
       <div ref={scrollRef} onScroll={onScroll} className="flex flex-1 flex-col gap-3.5 overflow-auto p-4">
         {messages.length === 0 && (
@@ -463,7 +474,7 @@ function ChatColumn({
               </div>
             );
           }
-          /* 唤醒事件消息（脚本完成 / autoresearch）：进模型历史仍是 user role，
+          /* 唤醒事件消息（脚本完成 / Research）：进模型历史仍是 user role，
              渲染层识别固定前缀画成居中事件卡片——对人是系统通知而非用户发言 */
           if (m.role === 'user' && isWakeEvent(m.content)) {
             return <WakeEventCard key={i} text={m.content} />;
@@ -522,6 +533,12 @@ function ChatColumn({
                     )}
                   </div>
                 )}
+                {!mine && m.notice ? (
+                  /* 非致命提示（截短等）独立成行：只给人看，不进模型请求（防复读放大） */
+                  <div className="text-muted-foreground mt-1 whitespace-pre-wrap text-xs leading-[18px]">
+                    {m.notice}
+                  </div>
+                ) : null}
               </div>
             </div>
           );
@@ -562,11 +579,11 @@ function ChatColumn({
 
 /*
  * 唤醒事件消息的固定前缀：与合成侧成对维护（脚本泵拼「[脚本事件] …」、
- * 研究泵 composeWakeupMessage 拼「[autoresearch 唤醒] …」）。进模型历史仍是
+ * 研究泵 composeWakeupMessage 拼「[Research 唤醒] …」）。进模型历史仍是
  * user role（协议约束），渲染层只借前缀区分展示形态。
  */
 const SCRIPT_EVENT_PREFIX = '[脚本事件]';
-const RESEARCH_EVENT_PREFIX = '[autoresearch 唤醒]';
+const RESEARCH_EVENT_PREFIX = '[Research 唤醒]';
 
 function isWakeEvent(text: string): boolean {
   return text.startsWith(SCRIPT_EVENT_PREFIX) || text.startsWith(RESEARCH_EVENT_PREFIX);
@@ -787,16 +804,20 @@ export function ChatPage() {
   const [msModelIds, setMsModelIds] = useState<Set<string>>(new Set());
   /* 当前会话：'' = 尚未开始（hero 态或刚点「新对话」），首条消息发送时建档 */
   const [activeConv, setActiveConv] = useState('');
-  const chats = useChats();
+  /*
+   * 首页会话列表只列首页的对话：页面助手（PageAssistant）的会话带 page
+   * 归属标记，在各页助手的清单里续聊，不混进这里。
+   */
+  const chats = useChats().filter((c) => !c.page);
 
   /*
-   * autoresearch 绑定：当前会话关联的研究会话。切换会话时发现一次；每轮
+   * Research 绑定：当前会话关联的研究会话。切换会话时发现一次；每轮
    * 发送结束后再补一次（create_research 发生在流式往返里，往返结束才在
    * 服务端落盘可见）。绑定在 → 事件轮询（见 send 下方的唤醒 effect）+ 对话
-   * 区模型选择器旁的研究状态徽标 + autoresearch 指引与工具常驻注入。
+   * 区模型选择器旁的研究状态徽标 + Research 指引与工具常驻注入。
    */
   const [research, setResearch] = useState<ResearchSummary | null>(null);
-  /* 研究面板（对话区内嵌的迭代账本+事件流）：徽标点开/收起；详情态另拉全量 */
+  /* 研究面板（对话区内嵌的研究记录+事件流）：徽标点开/收起；详情态另拉全量 */
   const [researchPanelOpen, setResearchPanelOpen] = useState(false);
   const [researchDetail, setResearchDetail] = useState<ResearchSession | null>(null);
   useEffect(() => {
@@ -928,21 +949,17 @@ export function ChatPage() {
     void (async () => {
       try {
         /*
-         * 已登录时把服务端选出的默认模型（dolphin 的 DeepSeek/Kimi/Qwen 各一）
-         * 前置到下拉首位，默认选中整体最前那条；清单拉取失败不拦对话——
-         * 退回 models.json 条目。未登录只加载 models.json，行为不变。
+         * 已登录时把服务端选出的默认模型（dolphin 的 DeepSeek/Kimi/Qwen 各取
+         * 排最前且可用的一条）前置到下拉首位，默认选中整体最前那条；清单拉取
+         * 失败不拦对话——退回 models.json 条目。未登录只加载 models.json，
+         * 行为不变。手动添加的 MS 推理条目与热度清单重合时不重复显示。
          */
         const [configs, ms] = await Promise.all([
           listModels(),
           token ? listMsModels().catch(() => null) : Promise.resolve(null),
         ]);
-        const msConfigs: ModelConfig[] = (ms?.models ?? []).map((m) => ({
-          id: m.model,
-          baseUrl: 'https://api-inference.modelscope.cn/v1',
-          model: m.model,
-        }));
-        if (ms) setMsModelIds(new Set(msConfigs.map((c) => c.id)));
-        const merged = [...msConfigs, ...configs];
+        if (ms) setMsModelIds(new Set(ms.models.map((m) => m.model)));
+        const merged = mergeMsModels(ms, configs);
         setModelConfigs(merged);
         setSingle((prev) => prev || ms?.default || merged[0]?.id || '');
         setModels((prev) => (prev.length ? prev : merged.slice(0, 2).map((c) => c.id)));
@@ -966,6 +983,19 @@ export function ChatPage() {
 
   const modelOptions = ids.map((m) => ({ value: m, label: m }));
   const columnTurns = (modelId: string): ChatMessage[] => turns[activeConv]?.[modelId] ?? [];
+
+  /*
+   * 当前会话各列的 token 消耗（估算）：逐条缓存兜住流式增量——每帧换引用的
+   * 只有末条消息，历史条目零重算。对比模式下多列并排，头部数字即横向对比。
+   */
+  const activeBuckets = turns[activeConv];
+  const convTokensMap = useMemo(() => {
+    const out: Record<string, number> = {};
+    for (const [m, msgs] of Object.entries(activeBuckets ?? {})) {
+      if (msgs.length) out[m] = convTokens(msgs);
+    }
+    return out;
+  }, [activeBuckets]);
 
   /*
    * 研究静默期的下次自动唤醒（分钟）：stallSince 在场 = 无在飞且非终态（server
@@ -1033,7 +1063,7 @@ export function ChatPage() {
     if (!activeConv) {
       /* hero 态：开关反映「下一个会话」的意图（sessionStorage 空后缀键） */
       try {
-        setNoApprovalState(sessionStorage.getItem('swift-webui-noapproval:') === '1');
+        setNoApprovalState(sessionStorage.getItem('trainbench-noapproval:') === '1');
       } catch {
         setNoApprovalState(false);
       }
@@ -1056,10 +1086,10 @@ export function ChatPage() {
           setNoApprovalState(true);
           return;
         }
-        const hero = sessionStorage.getItem('swift-webui-noapproval:') === '1';
-        sessionStorage.removeItem('swift-webui-noapproval:');
+        const hero = sessionStorage.getItem('trainbench-noapproval:') === '1';
+        sessionStorage.removeItem('trainbench-noapproval:');
         setNoApprovalState(hero);
-        if (hero) sessionStorage.setItem(`swift-webui-noapproval:${activeConv}`, '1');
+        if (hero) sessionStorage.setItem(`trainbench-noapproval:${activeConv}`, '1');
       } catch {
         if (!cancelled) setNoApprovalState(false);
       }
@@ -1071,8 +1101,8 @@ export function ChatPage() {
   const setNoApproval = (v: boolean) => {
     setNoApprovalState(v);
     try {
-      if (v) sessionStorage.setItem(`swift-webui-noapproval:${activeConv}`, '1');
-      else sessionStorage.removeItem(`swift-webui-noapproval:${activeConv}`);
+      if (v) sessionStorage.setItem(`trainbench-noapproval:${activeConv}`, '1');
+      else sessionStorage.removeItem(`trainbench-noapproval:${activeConv}`);
     } catch {
       /* 隐私模式等 sessionStorage 不可用：退化为纯组件态（刷新即关） */
     }
@@ -1178,7 +1208,7 @@ export function ChatPage() {
 
   /*
    * 发送：给每个目标列追加 user 消息（文字 + 图片附件）并各自流式拉回复。
-   * preset 是 autoresearch 唤醒通道的合成消息——文字与目标列固定（会话绑定的
+   * preset 是 Research 唤醒通道的合成消息——文字与目标列固定（会话绑定的
    * 研究模型），不吃输入框的草稿与附件；返回是否真的发出（唤醒侧据此判定
    * 事件是否已交付，没发出就留在 pending 下一拍重试）。
    */
@@ -1257,7 +1287,7 @@ export function ChatPage() {
     /*
      * 基础 system 从全局设置的提示词库解出（机器侧持久、改完即生效）：默认
      * 形态注入「对话基础」prompt，点「研究」胶囊即切换为研究模式 prompt——
-     * 对话页的两个作用（测训练效果 / auto-research 协助）就差在这一条 system
+     * 对话页的两个作用（测训练效果 / Research 协助）就差在这一条 system
      * 上。被清空 = 不注入（人格留白）。研究模式另附行为引导（文档优先、少翻
      * 本地文件）——代码级注入，不随用户设置里的旧预设文案漂移。
      */
@@ -1290,8 +1320,8 @@ export function ChatPage() {
       ...(persona ? [persona] : []),
       ...(web ? [WEB_SEARCH_SYSTEM] : []),
       ...(code ? [RESEARCH_GUIDANCE] : []),
-      /* autoresearch 指引：研究模式（访谈阶段）或会话已绑定研究会话（循环阶段）时常驻 */
-      ...((code || research) ? [AUTORESEARCH_GUIDE] : []),
+      /* Research 指引：研究模式（访谈阶段）或会话已绑定研究会话（循环阶段）时常驻 */
+      ...((code || research) ? [RESEARCH_GUIDE] : []),
       ...(lessonsSystem ? [lessonsSystem] : []),
       HOME_SYSTEM,
       /* 工作台行动指引：swift 用法/数据集入口/模型选型/算力分片的正确路标 */
@@ -1544,7 +1574,7 @@ export function ChatPage() {
   }, [activeConv]);
 
   /*
-   * 研究面板详情：面板展开时 2s 拉全量会话（含 eventLog）——迭代账本与
+   * 研究面板详情：面板展开时 2s 拉全量会话（含 eventLog）——研究记录与
    * 事件流在对话内即可见，不必跳研究页；收起即停拉。
    */
   useEffect(() => {
@@ -1717,8 +1747,11 @@ export function ChatPage() {
         style={{ height: contentHeight() }}
       >
         <div className="flex flex-col items-center gap-4">
-          {/* 字标（public/ms-webui5.png，Exo2 斜体：正文 18° 右倾，5 加粗 800 + 28° + 深青→深紫渐变） */}
-          <img src="/ms-webui5.png" alt="MS-WebUI 5" className="h-15 w-auto" />
+          {/* 品牌行：翼形 logo + 字标（public/trainbench.png，Exo2 Italic wght 700 位图，蓝→靛→紫→青水平渐变透明底，305px 高 4x 超采样渲染） */}
+          <div className="flex items-center gap-3">
+            <img src="/logo.png" alt="" className="h-15 w-15 translate-y-1" />
+            <img src="/trainbench.png" alt="TrainBench" className="h-15 w-auto" />
+          </div>
           <div className="text-foreground text-[26px] font-semibold">{t('chat.heroTitle')}</div>
         </div>
         {/*
@@ -1775,6 +1808,7 @@ export function ChatPage() {
     <>
       <PageHeader
         module={mod}
+        wide
         title={t(mod.label)}
         desc={t(mod.desc)}
         extra={
@@ -1798,7 +1832,12 @@ export function ChatPage() {
         }
       />
 
-      {/* 74px 是上面那截页头 */}
+      {/*
+        74px 是上面那截页头。整页收进与页头同一条 wide Column：「对话」标题与
+        左侧会话列表、右侧对话区的左缘严格对齐，页头组合的位置也与「新建训练」
+        等表单页一致——页头与正文同列是全站规则（ConfigFormShell 同款）。
+      */}
+      <Column wide>
       <div className="flex" style={{ height: contentHeight(74) }}>
         <ConversationList
           chats={chats}
@@ -1837,7 +1876,7 @@ export function ChatPage() {
             ) : (
               <div className="flex items-center gap-2">
                 <SelectInput value={single} onChange={switchModel} options={modelOptions} className="w-80" />
-                {/* 研究状态徽标兼面板开关：点开在对话区内嵌迭代账本+事件流 */}
+                {/* 研究状态徽标兼面板开关：点开在对话区内嵌研究记录+事件流 */}
                 {research && (
                   <Tooltip>
                     <TooltipTrigger asChild>
@@ -1882,6 +1921,7 @@ export function ChatPage() {
                     model={m}
                     tone={COLUMN_TONES[i % COLUMN_TONES.length]}
                     messages={columnTurns(m)}
+                    tokens={convTokensMap[m]}
                     links={pendingLinks[`${activeConv}::${m}`]}
                     onGo={(item) => goCreatedLink(m, item)}
                     onLater={(item) => laterCreatedLink(m, item)}
@@ -1896,6 +1936,7 @@ export function ChatPage() {
                 model={single || t('chat.noModelSel')}
                 tone="bg-primary"
                 messages={columnTurns(single)}
+                tokens={convTokensMap[single]}
                 links={pendingLinks[`${activeConv}::${single}`]}
                 onGo={(item) => goCreatedLink(single, item)}
                 onLater={(item) => laterCreatedLink(single, item)}
@@ -1905,7 +1946,7 @@ export function ChatPage() {
           </div>
 
           {/*
-           * 研究面板（内嵌账本）：绑定会话的研究状态在对话内直接看——迭代表
+           * 研究面板（内嵌研究记录）：绑定会话的研究状态在对话内直接看——记录表
            * + 事件流 + 评测计划 + 停止。与研究页共用同一套面板组件；这里不
            * 承担跨会话清单，那还在研究页。高度封顶滚动，不挤压聊天区。
            */}
@@ -2056,6 +2097,7 @@ export function ChatPage() {
           </div>
         </div>
       </div>
+      </Column>
     </>
   );
 }

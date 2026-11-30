@@ -1,11 +1,11 @@
 #!/bin/bash
-# One-time host provisioning for the managed ms-webui deployment.
+# One-time host provisioning for the managed TrainBench deployment.
 # Target: a GPU-less Linux host (training drives a remote twinkle-server, so CPU torch suffices).
 # Layout produced:
-#   /opt/ms-webui/          webui source tree (rsync'd by CI; see deploy.sh)
+#   /opt/trainbench/          TrainBench source tree (rsync'd by CI; see deploy.sh)
 #   /opt/swift-venv/         python 3.12 venv with the swift v5 stack (editable installs)
 #   /opt/src/ms-swift[/twinkle]   source checkouts the venv installs point at
-#   systemd unit ms-webui.service (see ms-webui.service in this directory)
+#   systemd unit trainbench.service (see trainbench.service in this directory)
 #
 # Re-run safety: steps are idempotent (installs guarded, venv/clone reuse existing paths).
 set -euxo pipefail
@@ -37,8 +37,8 @@ pip install --no-cache-dir tinker==0.16.1
 python -c "import swift, twinkle, torch; print('stack ok')"
 
 # Service (installs the unit shipped next to this script)
-mkdir -p /opt/ms-webui
-cp "$(dirname "$0")/ms-webui.service" /etc/systemd/system/ms-webui.service
+mkdir -p /opt/trainbench
+cp "$(dirname "$0")/trainbench.service" /etc/systemd/system/trainbench.service
 systemctl daemon-reload
-systemctl enable ms-webui
+systemctl enable TrainBench
 echo SETUP_DONE

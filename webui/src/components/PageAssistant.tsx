@@ -1,7 +1,7 @@
 import { useEffect, useMemo, useRef, useState } from 'react';
 import { useNavigate } from 'react-router-dom';
 import { Bot, Paperclip, X } from 'lucide-react';
-import { listModels, listMsModels, type ChatMessage, type ModelConfig } from '@/api/models';
+import { listModels, listMsModels, mergeMsModels, type ChatMessage, type ModelConfig } from '@/api/models';
 import { pushChat, useChats } from '@/store/chats';
 import { writePrefill } from '@/store/prefill';
 import { useSettings } from '@/settings/SettingsContext';
@@ -35,11 +35,11 @@ import { MODULES } from '@/theme/modules';
  *   （pageTools），执行体留在页面——引擎挂起上抛（SSE page-tool 事件），
  *   页面执行后回传续轮。ActionCard 逐条确认的哲学不变。
  *
- * 会话与首页 ChatPage 同一套存储（chats 注册表 + convs.json）：助手会话是
- * 单流——历史与模型无关（固定 '*' 桶），模型只是下一回合的执行者；顶部
- * 下拉可选任一会话加载消息本体继续聊——会话在首页与各页之间流动。默认
- * 新会话（无上下文）。新建页配置助手随回合注入 skills 索引与 swift 源码/
- * 环境工具（填 swift CLI 参数的知识面）。
+ * 会话按页面隔离：助手新建的会话在 chats 注册表带 page 归属标记，只在
+ * 本页助手面板的清单里出现（对话页不列）；单流——历史与模型无关（固定
+ * '*' 桶），模型只是下一回合的执行者。默认新会话（无上下文）。新建页
+ * 配置助手随回合注入 skills 索引与 swift 源码/环境工具（填 swift CLI
+ * 参数的知识面）。
  */
 
 /** 助手能读、能改的一个表单字段（key 与 CLI flag / 表单 key 同名） */
@@ -215,13 +215,9 @@ export function PageAssistant({
           listModels(),
           msToken ? listMsModels().catch(() => null) : Promise.resolve(null),
         ]);
-        const msConfigs: ModelConfig[] = (ms?.models ?? []).map((m) => ({
-          id: m.model,
-          baseUrl: 'https://api-inference.modelscope.cn/v1',
-          model: m.model,
-        }));
-        setMsModelIds(new Set(msConfigs.map((c) => c.id)));
-        const merged = [...msConfigs, ...configs];
+        setMsModelIds(new Set((ms?.models ?? []).map((m) => m.model)));
+        /* 手动添加的 MS 推理条目与热度清单去重合并（重合只显示一次） */
+        const merged = mergeMsModels(ms, configs);
         setModelConfigs(merged);
         setModel((prev) => prev || ms?.default || merged[0]?.id || '');
       } catch {
@@ -591,6 +587,18 @@ export function PageAssistant({
     }
     if (rejected.length) notes.push(`以下提议被拒绝（不在字段合法值域）：${rejected.join('；')}。请改用正确的字段与值。`);
     if (actions.length) {
+      /*
+       * 免确认（偏好关闭）与编排 propose 同语义：立即写表单并把卡标成已应
+       * 用——面板在免确认下不给应用按钮，pending 卡会沦为「显示已应用而表
+       * 单没变」的死卡。apply 是同步 setState，随后的 submit_form 段
+       * （triggerSubmit）已等过一帧才读表单，自动写入赶得上本次提交。
+       */
+      const auto = confirmBeforeApplyRef.current === false;
+      if (auto) {
+        for (const a of actions) {
+          (fieldsRef.current ?? []).find((f) => f.key === a.key)?.apply?.(a.to);
+        }
+      }
       setMessages((ms) => [
         ...ms,
         {
@@ -598,12 +606,14 @@ export function PageAssistant({
           role: 'assistant',
           text: t('assistant.proposeChanges'),
           actions,
-          states: actions.map(() => 'pending' as const),
+          states: actions.map(() => (auto ? 'applied' : 'pending') as ActionState),
         },
       ]);
       notes.push(
-        `已列出 ${actions.length} 条修改卡片（${actions.map((a) => `${a.key}=${a.to}`).join('、')}）。` +
-          '用户可逐条点「应用」写入表单；用户批准 submit_form 提交时未决卡片会自动应用。',
+        auto
+          ? `免确认已开启：${actions.length} 条修改已自动写入表单（${actions.map((a) => `${a.key}=${a.to}`).join('、')}）。`
+          : `已列出 ${actions.length} 条修改卡片（${actions.map((a) => `${a.key}=${a.to}`).join('、')}）。` +
+              '用户可逐条点「应用」写入表单；用户批准 submit_form 提交时未决卡片会自动应用。',
       );
     }
     return notes.join(' ');
@@ -775,7 +785,7 @@ export function PageAssistant({
     const isNew = !convId;
     if (isNew) setConvId(conv);
     const title = text.length > 16 ? `${text.slice(0, 16)}…` : text;
-    pushChat(conv, title);
+    pushChat(conv, title, module);
     setDraft('');
     const images = [...attachments];
     setAttachments([]);
@@ -822,9 +832,18 @@ export function PageAssistant({
      */
     ...(model && !modelConfigs.some((m) => m.id === model) ? [{ value: model, label: model }] : []),
   ];
+  /*
+   * 会话清单只列本页归属的：各页助手各自维护自己的对话流，互不可见也
+   * 不进对话页。首页 AI 创建带过来的续聊会话（无页面标记）不在清单里，
+   * 但当前若正挂着它就补一项——切走之后还得能切回来。
+   */
+  const pageChats = chats.filter((c) => c.page === module);
   const convOptions = [
     { value: '', label: t('assistant.newSession') },
-    ...chats.map((c) => ({ value: c.id, label: c.title })),
+    ...pageChats.map((c) => ({ value: c.id, label: c.title })),
+    ...(convId && !pageChats.some((c) => c.id === convId)
+      ? chats.filter((c) => c.id === convId).map((c) => ({ value: c.id, label: c.title }))
+      : []),
   ];
 
   /*

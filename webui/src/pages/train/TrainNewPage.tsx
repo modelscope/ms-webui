@@ -13,7 +13,7 @@ import { Button } from '@/components/ui/button';
 import { MODULES } from '@/theme/modules';
 import { listCatalog, modelOption, datasetOption, listCkptCatalog, ckptOption, useCkptModelField, type CatalogEntry } from '@/api/catalog';
 import { listPlugins } from '@/api/plugins';
-import { listTrains, startCodeTrain, startTrain, type TrainTaskInfo, fetchDatasetPreview, fetchModelStructure, listOrmRules, type DatasetPreviewRow, type ModelStructure } from '@/api/train';
+import { listTrains, startTrain, type TrainTaskInfo, fetchDatasetPreview, fetchModelStructure, listOrmRules, type DatasetPreviewRow, type ModelStructure } from '@/api/train';
 import { listGpus, type GpuInfo } from '@/api/deploy';
 import { DatasetPreviewDialog, StructurePanel } from './TrainPreflight';
 import { parseRlPlacement, RlGpuPlanner, type RlPlacement, type RlPlacementInfo, type RlTeacherOpts } from './RlGpuPlanner';
@@ -21,10 +21,9 @@ import { ParallelPlanner } from './ParallelPlanner';
 import { defaultPlan, deriveGroups, planFlags, type ParallelPlan } from './parallelSpec';
 import { estimateMemorySharded } from './memoryEstimate';
 import { pushRecent } from '@/store/recent';
-import { fsTool } from '@/api/tools';
 import { prefillIntro, usePrefill } from '@/store/prefill';
 import {
-  ALL_PARAMS, CODE_TRAIN_TEMPLATE, EXPO_SERVER_URL, LORA_PARAMS, ONLINE_RL_PARAMS, ONLINE_RL_TYPES,
+  ALL_PARAMS, COMMON_TARGET_MODULES, EXPO_SERVER_URL, LORA_PARAMS, ONLINE_RL_PARAMS, ONLINE_RL_TYPES,
   RL_PARAM_UNION, RL_PARAMS, RL_TYPE_OPTIONS, SCOPED_PARAM_KEYS, TASK_TYPE_DESC, TRAIN_PARAMS, paramFieldsFor,
   type ParamField, type TaskType, type Tuner,
 } from '@/config/trainForm';
@@ -32,39 +31,81 @@ import { useT } from '@/i18n';
 import { useSettings } from '@/settings/SettingsContext';
 
 /*
- * 关注指标候选集（key = 训练日志行里的指标名，展示侧直接用它选曲线）：
- * 各算法控制台头部行会打出的收敛信号。base 三键对每个任务都有；偏好系（dpo
- * 有 reference）另看 margins/accuracies；reference-free 的 cpo/orpo/simpo 看
- * logps/chosen 升、logps/rejected 降；在线系看 reward；ppo 另有 critic 面板。
- * kto/rm/gkd/opsd/mopd 不注册算法 metric，头部行就是 base 三键。后续训练侧
- * 往日志行多打 key=value，这里补一项（或用户自由输入）即可上图。
+ * 关注指标候选集（key = swift 训练侧 metrics.jsonl step record 的指标名，展示
+ * 侧直接用它选曲线）：与 twinkle.metric 各组件 calculate() 的输出同文——swift
+ * dev 循环把 calculate_metric 全量输出并进 record（recipe/utils.py normalize
+ * 后落 metrics.jsonl），TrainBench 优先读它。base 四键来自通用 LossMetric/TrainMetric
+ * （grad_norm/learning rate）与 MTP tracker（mtp_loss，非 MTP 模型不打、交集过滤
+ * 自动跳过）；偏好系（DPOMetric）键随 ref 有无而异——swift 只给 dpo/kto 建 reference
+ * （rlhf/assembly.py _REF_TYPES），dpo 打全 rewards/* + logps/*，cpo/orpo/simpo
+ * reference-free 只有 logps/chosen|rejected（has_rewards 恒 False）；在线系 reward 的
+ * record 键是 train/total_reward（rewards 渠道 'total' 经 train/{key}_reward 模板
+ * 产出；控制台头部的 reward= 只是展示名，jsonl 里没有裸 reward），ppo 另有
+ * value_loss/value_grad_norm/train/explained_variance，grpo/ppo 另有 advantage/absmean
+ * （策略梯度幅值）、advantage/zero_rows（零梯度行占比，broken run 判别）与
+ * GRPOMetric/PPOMetric 的策略诊断五键 train/entropy、train/clip_ratio(_low/high)、
+ * train/approx_kl（PPOMetric 继承 GRPOMetric 同键）；更细的 sampler_*、ratio_oob_*、
+ * token_kl_max 等不在预选，需要时自由输入即可上图。
+ * accuracy 来自 twinkle Accuracy（transformers 组件 _build_metrics 默认挂载，token 级
+ * argmax；megatron 后端不挂）：sft/pt 默认 CE forward 有值，故预选。其余算法不预选：
+ * 偏好系 pairwise 无 per-token labels、distill/kto/rm 的 forward 形态特殊、liger
+ * fused-linear-CE（opt-in 双开关）不物化 logits——这些场景 Accuracy 早退返回空。
+ * 后续训练侧往 record 多打一个数值键，这里补一项（或用户自由输入）即可上图。
  */
 const MODEL_PLACEHOLDER = 'Qwen/Qwen2.5-7B-Instruct';
 /** 并行规格缺省：复用同一个空对象，避免每次 render 打穿结构面板的 memo。 */
 const NO_PARALLEL = {};
 
 const WATCH_METRICS: Record<string, string[]> = {
-  sft: ['loss', 'grad_norm', 'lr', 'accuracy'],
-  pt: ['loss', 'grad_norm', 'lr'],
-  dpo: ['loss', 'grad_norm', 'lr', 'rewards/margins', 'rewards/accuracies', 'logps/chosen', 'logps/rejected'],
+  sft: ['loss', 'grad_norm', 'lr', 'mtp_loss', 'accuracy'],
+  pt: ['loss', 'grad_norm', 'lr', 'mtp_loss', 'accuracy'],
+  dpo: ['loss', 'grad_norm', 'lr', 'rewards/margins', 'rewards/accuracies', 'rewards/chosen', 'rewards/rejected', 'logps/chosen', 'logps/rejected', 'logps/ref_chosen', 'logps/ref_rejected'],
   cpo: ['loss', 'grad_norm', 'lr', 'logps/chosen', 'logps/rejected'],
   orpo: ['loss', 'grad_norm', 'lr', 'logps/chosen', 'logps/rejected'],
   simpo: ['loss', 'grad_norm', 'lr', 'logps/chosen', 'logps/rejected'],
   kto: ['loss', 'grad_norm', 'lr'],
   rm: ['loss', 'grad_norm', 'lr'],
-  grpo: ['loss', 'grad_norm', 'lr', 'reward'],
-  ppo: ['loss', 'grad_norm', 'lr', 'reward', 'value_loss', 'explained_variance'],
-  rft: ['loss', 'grad_norm', 'lr', 'reward'],
-  gkd: ['loss', 'grad_norm', 'lr', 'accuracy'],
+  grpo: ['loss', 'grad_norm', 'lr', 'train/total_reward', 'advantage/absmean', 'advantage/zero_rows', 'train/entropy', 'train/clip_ratio', 'train/clip_ratio_low', 'train/clip_ratio_high', 'train/approx_kl'],
+  ppo: ['loss', 'grad_norm', 'lr', 'value_loss', 'value_grad_norm', 'train/total_reward', 'train/explained_variance', 'train/entropy', 'train/clip_ratio', 'train/clip_ratio_low', 'train/clip_ratio_high', 'train/approx_kl'],
+  rft: ['loss', 'grad_norm', 'lr', 'train/total_reward'],
+  gkd: ['loss', 'grad_norm', 'lr'],
   opsd: ['loss', 'grad_norm', 'lr'],
   mopd: ['loss', 'grad_norm', 'lr'],
 };
 
+/*
+ * 附加参数（「将要执行」文本框）里与组规划相关的键白名单。表单对这些键的
+ * 暴露随算法而异（beta/ref_model 只在偏好系、calculate_KL 是纯长尾），CLI 用户
+ * 经 --flag 直写时 rl_config 会真实改变 *_group_requests 的建组判据——组展示
+ * 与分段串必须同源，否则弹窗少显一段、卡数分配与实际运行不符。白名单外
+ * 不合并：组规划只消费这些键，其余附加参数与分组无关。
+ */
+const PLANNER_EXTRA_KEYS = ['ref_model', 'beta', 'calculate_KL', 'teacher_model', 'auxiliary_placement', 'orm', 'prm'];
+
+/** 解析附加参数里的白名单 KV（--key value；值省略视为布尔 flag）。 */
+function parseExtraKv(extraArgs: string): Record<string, string> {
+  const tokens = extraArgs.trim().split(/\s+/).filter(Boolean);
+  const out: Record<string, string> = {};
+  for (let i = 0; i < tokens.length; i++) {
+    const tok = tokens[i];
+    if (!tok.startsWith('--')) continue;
+    const key = tok.slice(2);
+    if (!PLANNER_EXTRA_KEYS.includes(key)) continue;
+    const next = tokens[i + 1];
+    if (next !== undefined && !next.startsWith('--')) {
+      out[key] = next;
+      i++;
+    } else {
+      out[key] = 'true';
+    }
+  }
+  return out;
+}
+
 /**
- * 新建训练。两种形态：命令行表单（POST /api/train，核心字段结构化、其余
- * 旋钮以 params KV 携带）与代码（mode='code'，整份 Python 落盘执行）。
- * 表单没暴露的参数在「将要执行」的附加参数框直写。产物固定落
- * ~/.swift/train/<任务 id>/output/。
+ * 新建训练。命令行表单（POST /api/train，核心字段结构化、其余旋钮以
+ * params KV 携带）。表单没暴露的参数在「将要执行」的附加参数框直写。
+ * 产物固定落 ~/.swift/train/<任务 id>/output/。
  */
 export function TrainNewPage() {
   const navigate = useNavigate();
@@ -72,13 +113,11 @@ export function TrainNewPage() {
   const { t } = useT();
   const prefill = usePrefill('train');
   /*
-   * 启动模式（重命名 launch 避开本页的 mode 形态开关）：展览模式下训练锁
-   * remote——展览机多人共用，不允许在机器上起训练进程。
+   * 启动模式：展览模式下训练锁 remote——展览机多人共用，不允许在机器上起
+   * 训练进程。
    */
   const { mode: launch, settings } = useSettings();
   const token = settings.msToken;
-  /** 创建形态：命令行表单 / 直接写 Python（swift.dev 原生 API，整份落盘执行） */
-  const [mode, setMode] = useState<'cli' | 'code'>('cli');
   const [model, setModel] = useState('');
   const [modelEditing, setModelEditing] = useState(false);
   const [taskType, setTaskType] = useState<TaskType>('sft');
@@ -106,12 +145,6 @@ export function TrainNewPage() {
   const [plan, setPlan] = useState<ParallelPlan>(defaultPlan());
   /* 奖励规则名注册表（判别 orm/prm 条目是规则名还是模型 id，决定是否占组） */
   const [ormRules, setOrmRules] = useState<{ orm: string[]; prm: string[] }>({ orm: [], prm: [] });
-  /*
-   * 代码形态自己的状态：编辑器内容（默认模板）与选卡。集群卡数对代码没有
-   * 落点——并行规格由代码内的 DistributedConfig 声明，只有本机选卡。
-   */
-  const [code, setCode] = useState(CODE_TRAIN_TEMPLATE);
-  const [codeGpuSel, setCodeGpuSel] = useState<GpuSelection>(EMPTY_GPU_SELECTION);
   const [submitting, setSubmitting] = useState(false);
   /** 候选清单：模型/数据集（catalog）、插件（plugins.json 登记名） */
   const [modelOptions, setModelOptions] = useState<SearchOption[]>([]);
@@ -255,21 +288,8 @@ export function TrainNewPage() {
       .then((tasks) => {
         const src = tasks.find((x) => x.id === from) as TrainTaskInfo | undefined;
         if (!src) return;
-        /* 代码任务没有表单字段可回填：切到代码 tab，落盘文件读回来当模板 */
-        if (src.taskType === 'code') {
-          setMode('code');
-          setCodeGpuSel(
-            src.gpus?.length
-              ? { ...EMPTY_GPU_SELECTION, mode: 'local', cards: src.gpus }
-              : EMPTY_GPU_SELECTION,
-          );
-          fsTool({ op: 'read', path: `train-code/${src.id}.py` })
-            .then((r) => setCode(String(r.content ?? '')))
-            .catch(() => {
-              /* 文件读不到（工作空间被清理过）：保持默认模板 */
-            });
-          return;
-        }
+        /* 代码任务（已下线形态的历史遗留）没有 CLI 表单字段可回填：保持空表单 */
+        if (src.taskType === 'code') return;
         setModel(src.model);
         setTaskType(src.taskType);
         if (src.params.rl_type) setRlType(String(src.params.rl_type));
@@ -305,20 +325,12 @@ export function TrainNewPage() {
   }, [searchParams]);
 
   /*
-   * 首页 AI 创建工具带来的预填：mount 时读取（读取即清），字段缺失静默忽略。
-   * 代码字段（f.code）存在时直接切到代码 tab；否则回命令行表单。
+   * 首页 AI 创建工具带来的预填：mount 时读取（读取即清），字段缺失静默忽略，
+   * 回命令行表单。
    */
   useEffect(() => {
     if (!prefill) return;
     const f = prefill.fields;
-    if (typeof f.code === 'string' && f.code.trim()) {
-      setMode('code');
-      setCode(f.code);
-      if (Array.isArray(f.gpus) && f.gpus.length) {
-        setCodeGpuSel({ ...EMPTY_GPU_SELECTION, mode: 'local', cards: f.gpus.map(Number).filter(Number.isInteger) });
-      }
-      return;
-    }
     if (typeof f.model === 'string' && f.model.trim()) setModel(f.model.trim());
     if (f.taskType === 'pt' || f.taskType === 'rl') setTaskType(f.taskType);
     if (typeof f.rlType === 'string' && f.rlType) setRlType(f.rlType);
@@ -415,17 +427,30 @@ export function TrainNewPage() {
   /* 在线 RL（rollout 走独立采样器的 6 个算法）需要 actor/sampler 双组配卡；
    * 离线族与 sft/pt 仍是单组：进程数 = 卡池全部 */
   const isOnlineRl = taskType === 'rl' && ONLINE_RL_TYPES.includes(rlType);
-  /* distill 族（gkd/opsd/mopd）的教师组走 teacher_parallel_spec；教师数取
-   * teacher_model 的个数（list 在表单里以空格 join 存 params） */
-  const distillRl = isOnlineRl && ['gkd', 'opsd', 'mopd'].includes(rlType);
-  /* gkd/opsd 恰 0/1 个教师（多教师被 CLI single_teacher_id 拒绝），配卡校验
-   * 按 clamp 后的单教师走；mopd 取实际个数（spread 段数与之一一对应） */
-  const teacherCount = distillRl && typeof params.teacher_model === 'string'
-    ? params.teacher_model.trim().split(/\s+/).filter(Boolean).length > 0
-      ? (rlType === 'mopd' ? params.teacher_model.trim().split(/\s+/).filter(Boolean).length : 1)
-      : 0
+  /* distill 族（gkd/opsd/mopd）与 grpo 的 RLSD/SDAR 教师组走 teacher_parallel_spec。
+   * teacher_model 经表单（gkd/mopd 字段）或附加参数白名单进入，教师判定与
+   * deriveGroups 同源（selfDistill 派生 + mopd 按 auxiliary_placement 定 spread） */
+  const plannerExtra = parseExtraKv(extraArgs);
+  const teacherList = (() => {
+    const v = params.teacher_model ?? plannerExtra.teacher_model;
+    return typeof v === 'string' && v.trim() ? v.trim().split(/\s+/).filter(Boolean) : [];
+  })();
+  const selfDistill = teacherList.length === 1 && teacherList[0] === model.trim() && tuner !== 'full';
+  /* CLI 的 spread/pack 真值是 auxiliary_placement 参数（缺省 pack）：spread 时 K 教师
+   * 各占一段（段数与教师数一一对应）、pack 时恰 1 组（多段被 CLI 拒绝，配卡校验
+   * 按 clamp 后的 1 走）；gkd/opsd 恰 0/1 个教师（多教师被 single_teacher_id 拒绝） */
+  const mopdSpread = rlType === 'mopd'
+    && String(params.auxiliary_placement ?? plannerExtra.auxiliary_placement ?? '').trim().toLowerCase() === 'spread';
+  const teacherCount = isOnlineRl && teacherList.length > 0 && !selfDistill
+    ? (rlType === 'mopd' ? (mopdSpread ? teacherList.length : 1) : 1)
     : 0;
-  const teacherOpts: RlTeacherOpts = distillRl ? { teacherCount, teacherRequired: true } : {};
+  /* 教师段数约束只对蒸馏族生效：parseRlPlacement 的校验模型是「辅助段全是教师段」，
+   * 仅蒸馏族（辅助段=教师段）满足；grpo 的辅助段=ref+teacher 混合（RLSD/SDAR 教师
+   * 恒 1 组、组数由 deriveGroups 决定），若同样传约束会把 ref 段误当教师段，
+   * k=1 时 ref+teacher 两个辅助段直接触发 errTeacherSingle（浏览器实测坐实） */
+  const teacherOpts: RlTeacherOpts = isOnlineRl && teacherCount > 0 && ['gkd', 'opsd', 'mopd'].includes(rlType)
+    ? { teacherCount, teacherRequired: true }
+    : {};
   const rlInfo = parseRlPlacement(rlPlacement, totalGpus, teacherOpts, t);
   /* 分段串失配/为空时的兜底形态（训练组吃余量、其余每段 1 卡）：组清单恒取完整结构，
    * 否则弹窗与段数校验会随降级清单漂移；失配由下方重置效应修复 */
@@ -438,12 +463,15 @@ export function TrainNewPage() {
     totalCards: totalGpus,
   };
   /* 组清单（算法/字段推导，对齐各 recipe 的 group_requests）与并行计划 → CLI flag：
-   * 「显卡与分片分组」弹窗（确认后落盘）、命令预览、提交三处同源；非在线 RL 退化为单训练组 */
+   * 「显卡与分片分组」弹窗（确认后落盘）、命令预览、提交三处同源；非在线 RL 退化为单训练组。
+   * params 并入附加参数白名单 KV：CLI 用户经 --flag 直写的 beta/ref_model/teacher_model/
+   * calculate_KL 等会真实改变 *_group_requests 建组判据，展示与命令同源 */
   const groups = deriveGroups({
     taskType,
     rlType: isOnlineRl ? rlType : undefined,
     tuner,
-    params,
+    params: { ...params, ...plannerExtra },
+    model: model.trim(),
     nproc: totalGpus,
     rlInfo: isOnlineRl ? (rlInfo.valid ? rlInfo : fallbackInfo) : undefined,
     ormRules: ormRules.orm,
@@ -472,19 +500,6 @@ export function TrainNewPage() {
   }, []);
   /* 进程数（--nproc_per_node）：在线 RL 取训练组卡数，其余取卡池全部；>1 时才给 flag */
   const nproc = isOnlineRl && rlInfo.valid ? rlInfo.actorCards : totalGpus;
-
-  /* 代码形态的「将要执行」：落盘文件名启动时才定 id，预览用占位路径 */
-  const codePreview = useMemo(
-    () =>
-      [
-        t('tn.cmdCommentCode'),
-        ...(codeGpuSel.mode === 'local' && codeGpuSel.cards.length
-          ? [`CUDA_VISIBLE_DEVICES=${codeGpuSel.cards.join(',')} \\`]
-          : []),
-        t('tn.cmdPythonPath'),
-      ].join(' \\\n'),
-    [codeGpuSel, t],
-  );
 
   /*
    * 当前形态生效的参数键集（paramFieldsFor 与页面渲染条件同源）：params KV
@@ -546,36 +561,6 @@ export function TrainNewPage() {
    * 必须有奖励通道是 CLI validate 的硬规则，前移到提交门省一次 spawn）。
    */
   const submit = async (): Promise<string | null> => {
-    /*
-     * 代码形态：唯一校验是非空——内容对错由解释器与 swift.dev 报错。
-     * 用户在页面点「启动」即执行（与命令行训练同级信任），无额外审批。
-     */
-    if (mode === 'code') {
-      if (!code.trim()) {
-        toast.error(t('tn.errCodeEmpty'));
-        return t('tn.errCodeEmpty');
-      }
-      setSubmitting(true);
-      try {
-        const id = await startCodeTrain({
-          code,
-          ...(codeGpuSel.mode === 'local' && codeGpuSel.cards.length ? { gpus: codeGpuSel.cards } : {}),
-        });
-        pushRecent({
-          id: `train:${id}`,
-          label: t('tn.codeTrainLabel'),
-          path: `/train/${id}/metrics`,
-        });
-        toast.success(t('tn.started'));
-        navigate('/train');
-      } catch (e) {
-        toast.error(String(e));
-        return String(e);
-      } finally {
-        setSubmitting(false);
-      }
-      return null;
-    }
     if (!model.trim()) {
       toast.error(t('tn.errModel'));
       return t('tn.errModel');
@@ -597,16 +582,23 @@ export function TrainNewPage() {
     /*
      * GRPO 无奖励通道：CLI validate 必拒（ValueError: needs at least one
      * reward channel），前移到提交门——否则 spawn 后才 traceback，AI 侧
-     * 还拿不到失败原因只能瞎猜。
+     * 还拿不到失败原因只能瞎猜。奖励通道也可经附加参数直写（--orm/--prm），
+     * 校验吃合并视图与组规划同源。
      */
     if (
       taskType === 'rl' &&
       rlType === 'grpo' &&
-      !String(params.orm ?? '').trim() &&
-      !String(params.prm ?? '').trim()
+      !String(params.orm ?? plannerExtra.orm ?? '').trim() &&
+      !String(params.prm ?? plannerExtra.prm ?? '').trim()
     ) {
       toast.error(t('tn.errNoReward'));
       return t('tn.errNoReward');
+    }
+    /* RFT 不消费 prm 通道：CLI fail-loud（ValueError: RFT does not consume a
+     * --prm channel），前移到提交门与组展示（不建 prm 组）对齐 */
+    if (taskType === 'rl' && rlType === 'rft' && String(params.prm ?? plannerExtra.prm ?? '').trim()) {
+      toast.error(t('tn.errRftPrm'));
+      return t('tn.errRftPrm');
     }
     /* 展览模式的独占校验：remote 凭据来自登录会话，没登录就没有可用的 server token */
     if (launch === 'expo' && !token) {
@@ -793,6 +785,26 @@ export function TrainNewPage() {
 
   const paramInput = (f: ParamField) => {
     const value = params[f.key];
+    if (f.key === 'target_modules') {
+      /*
+       * 目标模块点选：候选 = 常见模块名预设 + 「模型结构」探测出的本模型
+       * 真实模块名（loraModules，模型切换后旧结果作废）。值仍空格分隔进
+       * --target_modules，手输任意模块名兼容——候选是捷径不是白名单。
+       */
+      const values = typeof value === 'string' ? value.split(/\s+/).filter(Boolean) : [];
+      const probed = Object.keys(structure?.loraModules ?? {});
+      const options = [...new Set([...COMMON_TARGET_MODULES, ...probed])].map((m) => ({ value: m, label: m }));
+      return (
+        <Field label={t(f.label)} hint={f.hint && t(f.hint)}>
+          <TagInput
+            values={values}
+            onChange={(vs) => setParam(f.key, vs.join(' '))}
+            options={options}
+            placeholder={f.placeholderKey ? t(f.placeholderKey) : f.placeholder}
+          />
+        </Field>
+      );
+    }
     if (f.kind === 'bool') {
       return (
         <Field label={t(f.label)} hint={f.hint && t(f.hint)}>
@@ -919,61 +931,32 @@ export function TrainNewPage() {
     );
   };
 
-  /* 形态切换分区：两种形态共用的首分区（一枚开关） */
-  const modeSection = {
-    title: t('tn.secCreate'),
+  /*
+   * 运行位置：server 两字段只服务 remote 形态、ray_exp_name 只服务 ray
+   * 形态，本地（默认）下都隐藏。展览模式锁 remote——mode 选择框与
+   * ray_exp_name 都不渲染（无本地/集群可选），server 字段恒显。
+   * 整组上提到训练配置最上面：先定在哪跑，再填跑什么。
+   */
+  const runLocationSection = {
+    title: t('tf.groupRun'),
     content: (
       <FieldStack>
-        <Field label={t('tn.formLabel')} hint={t('tn.formHint')}>
-          <SegmentedControl
-            value={mode}
-            onChange={(v) => setMode(v as 'cli' | 'code')}
-            options={[
-              { value: 'cli', label: t('tn.modeCli') },
-              { value: 'code', label: t('tn.modeCode') },
-            ]}
-          />
-        </Field>
+        {launch === 'expo' && (
+          <p className="text-muted-foreground/90 text-[12px] leading-5">
+            {t('tn.expoRemoteNote')}
+          </p>
+        )}
+        {paramGrid(
+          (TRAIN_PARAMS.find((g) => g.group === 'tf.groupRun')?.fields ?? []).filter((f) =>
+            launch === 'expo'
+              ? f.key !== 'mode' && f.key !== 'ray_exp_name'
+              : f.key === 'mode'
+                || (f.key === 'ray_exp_name' ? params.mode === 'ray' : params.mode === 'remote'),
+          ),
+        )}
       </FieldStack>
     ),
   };
-
-  /*
-   * 代码形态的分区：编辑器 + 本机选卡。不做插件选择器——代码模式的插件
-   * 由代码里的 external_plugins 声明，页面上选了也没有注入落点（死参数）。
-   */
-  const codeSections = [
-    modeSection,
-    {
-      title: t('tn.secCode'),
-      content: (
-        <FieldStack>
-          <Field
-            label="Python"
-            hint={t('tn.codeHint')}
-          >
-            <textarea
-              value={code}
-              rows={22}
-              spellCheck={false}
-              onChange={(e) => setCode(e.target.value)}
-              className="border-border bg-background text-foreground w-full resize-y rounded-md border px-3 py-2.5 font-mono text-xs leading-5 outline-none focus-visible:border-ring/40"
-            />
-          </Field>
-        </FieldStack>
-      ),
-    },
-    {
-      title: t('tn.secGpu'),
-      content: (
-        <FieldStack>
-          <Field label={t('tn.gpuLabel')} hint={t('tn.codeGpuHint')}>
-            <GpuPicker value={codeGpuSel} onChange={setCodeGpuSel} allowCluster={false} />
-          </Field>
-        </FieldStack>
-      ),
-    },
-  ];
 
   /* 命令行形态的分区（原有表单面） */
   /*
@@ -982,28 +965,26 @@ export function TrainNewPage() {
    */
   const watchMetricsSection = {
     title: t('tn.secMetrics'),
+    hint: t('tn.watchHint'),
     content: (
       <FieldStack>
-        <Field
-          label={t('tn.watchLabel')}
-          hint={t('tn.watchHint')}
-        >
-          <TagInput
-            values={watchMetrics}
-            onChange={setWatchMetrics}
-            options={(WATCH_METRICS[taskType === 'rl' ? rlType : taskType] ?? WATCH_METRICS.sft).map((k) => ({
-              value: k,
-              label: k,
-            }))}
-            placeholder={t('tn.watchPh')}
-            emptyHint={t('tn.watchEmpty')}
-          />
-        </Field>
+        <TagInput
+          values={watchMetrics}
+          onChange={setWatchMetrics}
+          options={(WATCH_METRICS[taskType === 'rl' ? rlType : taskType] ?? WATCH_METRICS.sft).map((k) => ({
+            value: k,
+            label: k,
+          }))}
+          placeholder={t('tn.watchPh')}
+          emptyHint={t('tn.watchEmpty')}
+        />
       </FieldStack>
     ),
   };
 
   const cliSections = [
+    /* 运行位置：训练配置最上面的模块（先定在哪跑，再填跑什么） */
+    runLocationSection,
     {
       title: t('tn.secType'),
       content: (
@@ -1110,7 +1091,7 @@ export function TrainNewPage() {
               </Field>
             </>
           )}
-          {mode === 'cli' && datasets.length > 0 && (
+          {datasets.length > 0 && (
             <DatasetPreviewDialog
               dataset={datasets[0]}
               rows={previewRows}
@@ -1138,13 +1119,13 @@ export function TrainNewPage() {
       content: (
         <FieldStack>
           <Field label="tuner" hint={t('tn.tunerHint')}>
-            <SegmentedControl
+            <SelectInput
               value={tuner}
               onChange={(v) => setTuner(v as Tuner)}
               options={[
                 { value: 'lora', label: 'LoRA' },
                 { value: 'full', label: t('tn.optFull') },
-                { value: 'trainable_tokens', label: 'Tokens' },
+                { value: 'trainable_tokens', label: t('tn.optTokens') },
               ]}
             />
           </Field>
@@ -1160,35 +1141,11 @@ export function TrainNewPage() {
         </FieldStack>
       ),
     },
-    ...TRAIN_PARAMS.map((g) => {
-      /*
-       * 运行位置：server 两字段只服务 remote 形态、ray_exp_name 只服务 ray
-       * 形态，本地（默认）下都隐藏。展览模式锁 remote——mode 选择框与
-       * ray_exp_name 都不渲染（无本地/集群可选），server 字段恒显。
-       */
-      if (g.group === 'tf.groupRun') {
-        const fields = g.fields.filter((f) =>
-          launch === 'expo'
-            ? f.key !== 'mode' && f.key !== 'ray_exp_name'
-            : f.key === 'mode'
-              || (f.key === 'ray_exp_name' ? params.mode === 'ray' : params.mode === 'remote'),
-        );
-        return {
-          title: t(g.group),
-          content: (
-            <FieldStack>
-              {launch === 'expo' && (
-                <p className="text-muted-foreground/90 text-[12px] leading-5">
-                  {t('tn.expoRemoteNote')}
-                </p>
-              )}
-              {paramGrid(fields)}
-            </FieldStack>
-          ),
-        };
-      }
-      return { title: t(g.group), content: <FieldStack>{paramGrid(g.fields)}</FieldStack> };
-    }),
+    /* 运行位置组已上提到 cliSections 首位，这里只渲染其余参数组 */
+    ...TRAIN_PARAMS.filter((g) => g.group !== 'tf.groupRun').map((g) => ({
+      title: t(g.group),
+      content: <FieldStack>{paramGrid(g.fields)}</FieldStack>,
+    })),
     {
       title: t('tn.secPlugins'),
       content: (
@@ -1219,50 +1176,44 @@ export function TrainNewPage() {
       ? [
           {
             title: t('tn.secGpu'),
+            hint: t('tn.gpuPickHint'),
             content: (
               <FieldStack>
-                <Field
-                  label={t('tn.gpuLabel')}
-                  hint={t('tn.gpuPickHint')}
-                >
-                  <GpuPicker value={gpuSel} onChange={setGpuSel} />
-                </Field>
+                <GpuPicker value={gpuSel} onChange={setGpuSel} />
                 {isOnlineRl && (
                   <RlGpuPlanner totalGpus={totalGpus} value={rlPlacement} onChange={setRlPlacement} teacherOpts={teacherOpts} expectedSegments={expectedSegments} />
                 )}
-                {mode === 'cli' && (
-                  <ParallelPlanner
-                    model={model}
-                    structure={structure}
-                    structureLoading={structureLoading}
-                    structureError={structureError}
-                    onFetchStructure={loadStructure}
-                    groups={groups}
-                    plan={plan}
-                    onPlanChange={setPlan}
-                    cards={gpuSel.mode === 'local' ? gpuSel.cards : []}
-                    totalCards={Math.max(1, isOnlineRl && rlInfo.valid ? rlInfo.totalCards : totalGpus)}
-                    cardsPool={isOnlineRl ? totalGpus : undefined}
-                    placement={isOnlineRl ? rlPlacement : undefined}
-                    onPlacementCommit={isOnlineRl ? (seg) => setRlPlacement((prev) => ({ ...prev, groups: seg })) : undefined}
-                    memory={{
-                      tuner,
-                      loraRank,
-                      batch: mBatch,
-                      seqLen: mSeqLen,
-                      gradCheckpoint: mGradCkpt,
-                      cardBytes: estCardBytes,
-                      cardLabel: estCardLabel,
-                      /* spec → 显存口径：fsdp>1 ≈ ZeRO3；cp 并入激活缩减 */
-                      estimate: (spec, zero) => structure
-                        ? estimateMemorySharded(
-                            { structure, tuner, loraRank, batch: mBatch, seqLen: mSeqLen, gradCheckpoint: mGradCkpt, dtypeBytes: 2, optimizerBytes: 8 },
-                            { dp: spec.dp, tp: spec.tp, pp: spec.pp, zero: (spec.fsdp > 1 ? 3 : zero) as 0 | 1 | 2 | 3 },
-                          )
-                        : null,
-                    }}
-                  />
-                )}
+                <ParallelPlanner
+                  model={model}
+                  structure={structure}
+                  structureLoading={structureLoading}
+                  structureError={structureError}
+                  onFetchStructure={loadStructure}
+                  groups={groups}
+                  plan={plan}
+                  onPlanChange={setPlan}
+                  cards={gpuSel.mode === 'local' ? gpuSel.cards : []}
+                  totalCards={Math.max(1, isOnlineRl && rlInfo.valid ? rlInfo.totalCards : totalGpus)}
+                  cardsPool={isOnlineRl ? totalGpus : undefined}
+                  placement={isOnlineRl ? rlPlacement : undefined}
+                  onPlacementCommit={isOnlineRl ? (seg) => setRlPlacement((prev) => ({ ...prev, groups: seg })) : undefined}
+                  memory={{
+                    tuner,
+                    loraRank,
+                    batch: mBatch,
+                    seqLen: mSeqLen,
+                    gradCheckpoint: mGradCkpt,
+                    cardBytes: estCardBytes,
+                    cardLabel: estCardLabel,
+                    /* spec → 显存口径：fsdp>1 ≈ ZeRO3；cp 并入激活缩减 */
+                    estimate: (spec, zero) => structure
+                      ? estimateMemorySharded(
+                          { structure, tuner, loraRank, batch: mBatch, seqLen: mSeqLen, gradCheckpoint: mGradCkpt, dtypeBytes: 2, optimizerBytes: 8 },
+                          { dp: spec.dp, tp: spec.tp, pp: spec.pp, zero: (spec.fsdp > 1 ? 3 : zero) as 0 | 1 | 2 | 3 },
+                        )
+                      : null,
+                  }}
+                />
               </FieldStack>
             ),
           },
@@ -1274,13 +1225,9 @@ export function TrainNewPage() {
     <ConfigFormShell
       module={MODULES.train}
       title={t('tn.newTrain')}
-      desc={
-        mode === 'code'
-          ? t('tn.descCode')
-          : t('tn.descCli', { taskType })
-      }
-      preview={mode === 'code' ? codePreview : preview}
-      side={mode === 'cli' ? (
+      desc={t('tn.descCli', { taskType })}
+      preview={preview}
+      side={
         <StructurePanel
           model={model}
           editing={modelEditing}
@@ -1290,21 +1237,17 @@ export function TrainNewPage() {
           backend={plan.backend}
           parallel={plan.specs.model ?? NO_PARALLEL}
         />
-      ) : undefined}
-      fields={mode === 'code' ? [] : fields}
-      extraArgs={mode === 'code' ? undefined : extraArgs}
-      onExtraArgsChange={setExtraArgs}
-      warning={
-        mode === 'code'
-          ? t('tn.tipCode')
-          : t('tn.tipCli')
       }
+      fields={fields}
+      extraArgs={extraArgs}
+      onExtraArgsChange={setExtraArgs}
+      warning={t('tn.tipCli')}
       actions={
         <Button onClick={() => void submit()} disabled={submitting}>
           <Zap /> {submitting ? t('tn.launching') : t('tn.launchBtn')}
         </Button>
       }
-      sections={mode === 'code' ? codeSections : [modeSection, ...cliSections]}
+      sections={cliSections}
       onSubmit={() => submit()}
       assistantAutoOpen={Boolean(prefill?.context)}
       assistantIntro={prefill?.context ? prefillIntro('训练', prefill) : undefined}
