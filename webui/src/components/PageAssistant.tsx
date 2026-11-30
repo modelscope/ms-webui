@@ -613,7 +613,7 @@ export function PageAssistant({
         auto
           ? `免确认已开启：${actions.length} 条修改已自动写入表单（${actions.map((a) => `${a.key}=${a.to}`).join('、')}）。`
           : `已列出 ${actions.length} 条修改卡片（${actions.map((a) => `${a.key}=${a.to}`).join('、')}）。` +
-              '用户可逐条点「应用」写入表单；用户批准 submit_form 提交时未决卡片会自动应用。',
+              '用户可逐条点"应用"写入表单；用户批准 submit_form 提交时未决卡片会自动应用。',
       );
     }
     return notes.join(' ');
@@ -693,7 +693,7 @@ export function PageAssistant({
       if (fields) {
         specs.push({
           name: 'set_form_fields',
-          description: `批量修改${label}表单字段。每条修改会以卡片列出，用户逐条点「应用」才落表单。可写字段（恒全集，不随表单当前形态裁剪）：${
+          description: `批量修改${label}表单字段。每条修改会以卡片列出，用户逐条点"应用"才落表单。可写字段（恒全集，不随表单当前形态裁剪）：${
             fields
               .map((f) => f.key + (f.options ? `（${f.options.join(' / ')}）` : '') + (f.scopeNote ? `［需${f.scopeNote}］` : ''))
               .join(', ') || '（无）'

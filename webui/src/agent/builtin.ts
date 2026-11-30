@@ -87,7 +87,7 @@ export function workspaceTools(conv?: string, modelId?: string): AgentTool[] {
           name: 'read_file',
           description:
             '读取文本文件的指定行范围（offset/limit，1-based 起始行 + 行数，默认前 200 行）。' +
-            '定位工作流：先 grep 拿「文件:行号」再用 offset 读命中处片段，不要整读大文件。' +
+            '定位工作流：先 grep 拿"文件:行号"再用 offset 读命中处片段，不要整读大文件。' +
             '默认在工作空间里（相对 ~/.swift/workspace）；root="external" 读用户登记的外部数据目录' +
             '（绝对路径，只读——探查原始数据用；GB 级大文件也走行范围读）',
           parameters: {
@@ -126,7 +126,7 @@ export function workspaceTools(conv?: string, modelId?: string): AgentTool[] {
         } catch (e) {
           /* 报错顺手指路：技能文档不在工作空间里，模型最常犯的就是拿它查技能 */
           return `${String(e instanceof Error ? e.message : e)}\n提示：技能文档（如 swift-usage/cli-reference.md）用 read_skill 工具读取；` +
-            `${root === 'external' ? '外部路径需要用户先在「偏好设置 → 外部数据目录」里登记。' : '原始数据等外部路径走 root="external"（需用户已登记）。'}`;
+            `${root === 'external' ? '外部路径需要用户先在"偏好设置 → 外部数据目录"里登记。' : '原始数据等外部路径走 root="external"（需用户已登记）。'}`;
         }
       },
     ),
@@ -182,7 +182,7 @@ export function workspaceTools(conv?: string, modelId?: string): AgentTool[] {
         function: {
           name: 'grep',
           description:
-            '用正则搜索文件内容，返回「相对路径:行号:该行内容」列表。定位信息的首选工具：' +
+            '用正则搜索文件内容，返回"相对路径:行号:该行内容"列表。定位信息的首选工具：' +
             '找到行号后用 read_file 的 offset/limit 读上下文片段。默认搜整个工作空间；' +
             'root="external" 搜用户登记的外部数据目录（path 给相对该根的路径）；root="swift" 搜安装的 swift 源码',
           parameters: {
@@ -516,12 +516,12 @@ export const WORKBENCH_GUIDE = [
   '- 模型必须由用户指定（hub id 或本地路径）：缺了就把 list_catalog 的候选摆给用户挑，不要猜。',
   '- 算力规划用 env_info 查本地 GPU 清单与 swift 环境：本地训练的卡数决定 nproc_per_node（create_train 的 gpus 传卡号列表）；远端/集群资源只声明卡数（gpu_count），不传本机卡号。',
   '- 环境事实一次拿全：GPU/卡数、swift 与 evalscope 的版本可用性、python 解释器，全在 env_info 的返回里——不要为这些写 probe 脚本或连环 shell 探测（每条都要审批还烧轮次）；模型/数据集直接填 hub id（或本地路径），下载按 ModelScope 缓存去重、已存在即跳过，无须查本地缓存；模板渲染、数据字段这类 swift 行为问题用 read_swift_source 仲裁。把精力放在数据集选择、模型选择、训练构型、实验设计、算法与指 标设计上。',
-  '- 需要用户的原始数据时，先问清数据格式与存放路径：路径在工作空间外就请用户在「偏好设置 → 外部数据目录」里登记（只读），然后用 dataset_profile/read_file/list_dir 的 root="external" 探查；大文件的分析用 shell 的 head/wc/jq（不受工作空间限制）。',
+  '- 需要用户的原始数据时，先问清数据格式与存放路径：路径在工作空间外就请用户在"偏好设置 → 外部数据目录"里登记（只读），然后用 dataset_profile/read_file/list_dir 的 root="external" 探查；大文件的分析用 shell 的 head/wc/jq（不受工作空间限制）。',
   '- 前处理、数据分析这类长脚本：write_file 写进工作空间后用 run_script 后台执行（shell 有 30 秒超时）。脚本完成后会自动通知回本对话——启动后回合可以自然收尾等通知，中途诊断（怀疑跑偏/失败归因）才用 read_script_log，不要反复轮询进度；修改已有文件用 edit_file  精确替换，不要 sed。',
   '- 数据探查第一步用 dataset_profile（一次拿行数/列名/抽样/字段分布，支持外部数据根）；它覆盖不了的更复杂统计（关系配对、交叉校验）才合并成一个综合脚本 run_script 跑完，输出只留汇总统计与少量样例（几十行）；不要连环小步 shell 逐步摸——每轮工具结果都进历史且逐轮重发，连环探查的 token 成本是轮数 × 上下文大小双倍放大。探查脚本的 print 自觉控制在汇总级，全量明细落文件、按需取片段。',
-  '- 找信息先定位再取片段：grep（正则搜内容拿「文件:行号」）→ read_file 的 offset/limit 只读命中处几十行；不要整读文件、也不要用 shell 管道拼 head/tail/grep。大文件（原始数据、全量明细）永远走「grep 定位 + 行范围读」，整读是最后手段。',
+  '- 找信息先定位再取片段：grep（正则搜内容拿"文件:行号"）→ read_file 的 offset/limit 只读命中处几十行；不要整读文件、也不要用 shell 管道拼 head/tail/grep。大文件（原始数据、全量明细）永远走"grep 定位 + 行范围读"，整读是最后手段。',
   '- 写插件（自定义数据集、reward、tool 等 .py）落到 workspace/plugins/<名字>.py：插件页与训练等表单立即可见可选；自定义数据集的完整做法见 swift-usage 的 custom-data.md（read_skill 读取）。',
-  '- 本工作台的交互形态：create_train 等工具是「跳转目标页并预填表单」，提交由用户在页面上点启动完成；跳转后页面助手会带着这段对话续聊，不必重复背景。',
+  '- 本工作台的交互形态：create_train 等工具是"跳转目标页并预填表单"，提交由用户在页面上点启动完成；跳转后页面助手会带着这段对话续聊，不必重复背景。',
 ].join('\n');
 
 /**
@@ -723,7 +723,7 @@ export function envInfoTool(): AgentTool {
           }
           const subsets = env.benchmarks[name];
           if (!subsets) {
-            return `基准「${name}」不在注册表里；先无参调 env_info 拿基准名清单，用其中的精确名重查`;
+            return `基准"${name}"不在注册表里；先无参调 env_info 拿基准名清单，用其中的精确名重查`;
           }
           return subsets.length
             ? [

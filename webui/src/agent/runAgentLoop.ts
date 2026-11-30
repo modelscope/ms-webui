@@ -181,7 +181,7 @@ export async function runAgentLoop(opts: AgentLoopOptions): Promise<void> {
       lastHadTools = toolCalls.length > 0;
       if (finishReason === 'length' && !toolCalls.length && !acc) {
         events.onError(
-          `⚠ 本轮思维链耗尽了回复长度${budget}，没有产出正文（思考过程保留在上方折叠块）。把输入框上方的「回复长度」调大后重发即可。`,
+          `⚠ 本轮思维链耗尽了回复长度${budget}，没有产出正文（思考过程保留在上方折叠块）。把输入框上方的"回复长度"调大后重发即可。`,
         );
         break;
       }

@@ -64,7 +64,7 @@ export async function executeToolCall(
     const tail = (call.arguments ?? '').slice(-120);
     return [
       '参数不是合法 JSON（常见成因：回复长度（max_tokens）不够，参数写一半被截断）。',
-      '对策：把内容拆短分次写入（先写前半，再用 edit_file 或追加方式续写），或提示用户在输入框配置里调大「回复长度」。',
+      '对策：把内容拆短分次写入（先写前半，再用 edit_file 或追加方式续写），或提示用户在输入框配置里调大"回复长度"。',
       `收到的参数尾部: …${tail}`,
     ].join('\n');
   }
@@ -78,7 +78,7 @@ export async function executeToolCall(
     return [
       `未知工具: ${call.name}（本轮没有挂载它）。`,
       `本轮可用工具：${tools.map((t) => t.schema.function.name).join('、') || '（无）'}。`,
-      '名字不在上面就是笔误或来自文档示例，换用列表里的工具；若缺文件/shell/脚本类工具：页面会话需输入框上方「代码」胶囊开启后重发，服务端研究回合已挂全套工具、不存在此问题。',
+      '名字不在上面就是笔误或来自文档示例，换用列表里的工具；若缺文件/shell/脚本类工具：页面会话需输入框上方"代码"胶囊开启后重发，服务端研究回合已挂全套工具、不存在此问题。',
     ].join('\n');
 
   try {

@@ -1033,7 +1033,7 @@ export function ChatPage() {
       activeConv,
       modelId,
       item.callId,
-      '用户暂未跳转（「前往查看」按钮保留在对话里）；可继续在本对话里调整参数，用户也可能稍后自行前往页面创建。',
+      '用户暂未跳转（"前往查看"按钮保留在对话里）；可继续在本对话里调整参数，用户也可能稍后自行前往页面创建。',
     );
   };
 
@@ -1772,32 +1772,6 @@ export function ChatPage() {
             </div>
           )}
           <Composer big placeholder={t(DEFAULT_PROMPT_KEY)} state={composer} />
-        </div>
-        {/*
-          固定的一句定位语：双框架共用的工作台。产品名本身就是入口——链到
-          modelscope 组织下的两个仓库；这套 UI 是共用工作站，单一 GitHub 按钮
-          只能指向一个产品，所以入口收敛在这行字里而不是 titlebar。
-        */}
-        <div className="text-muted-foreground text-xs">
-          {t('chat.positioningPre')}
-          <a
-            className="underline underline-offset-2 hover:text-foreground"
-            href="https://github.com/modelscope/ms-swift"
-            target="_blank"
-            rel="noreferrer"
-          >
-            swift
-          </a>
-          {t('chat.positioningMid')}
-          <a
-            className="underline underline-offset-2 hover:text-foreground"
-            href="https://github.com/modelscope/twinkle"
-            target="_blank"
-            rel="noreferrer"
-          >
-            twinkle
-          </a>
-          {t('chat.positioningPost')}
         </div>
       </div>
     );

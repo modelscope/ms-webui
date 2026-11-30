@@ -133,7 +133,7 @@ export const TIPS: Tip[] = [
 
   /* ---- 工程类 ---- */
   {
-    text: 'checkpoint 的保存间隔，按「你能接受重跑多久」来定，不是按整数好看来定。',
+    text: 'checkpoint 的保存间隔，按"你能接受重跑多久"来定，不是按整数好看来定。',
     en: 'Set the checkpoint interval by how much rerun you can tolerate, not by what looks like a round number.',
   },
   {

@@ -19,7 +19,7 @@ import { listScripts, renameScript, stopScript } from '../api/scripts';
 /** 首页场景的 system 注入：引导先收集参数再调工具 */
 export const HOME_SYSTEM =
   '你可以通过工具操作这个 swift 工作台：创建训练/评测/导出/部署任务、批量启动消融实验、列出现有任务、停止任务。' +
-  'create_* 是填参类：页面会话里调用后回复区会出现「前往查看」按钮，由用户自己决定点它跳到目标页启动还是继续对话调整——不要代替用户跳转，把按钮的事告诉用户即可。' +
+  'create_* 是填参类：页面会话里调用后回复区会出现"前往查看"按钮，由用户自己决定点它跳到目标页启动还是继续对话调整——不要代替用户跳转，把按钮的事告诉用户即可。' +
   '注意：服务端后台唤醒回合（无页面在听）里调用 create_* 不会出现按钮，回执会说明这一点——把整理好的参数转告用户即可，不要声称按钮已出现。' +
   '要一次跑多个训练（消融实验，共享基础配置只变差异点）用 start_train_batch：一次审批后全部立即启动。' +
   '调用前先把必要参数收集齐（模型、数据集等），缺的就先问用户，不要拿猜测值填。' +
@@ -124,7 +124,7 @@ export function homeTools({ userRequest, onPendingCreate, conv, model }: HomeToo
     'create_train',
     'train',
     '训练',
-    '新建训练任务：准备新建训练页的预填表单（模型/数据集/训练方式等），回复区出现「前往查看」按钮，用户点击后跳转，提交由用户完成。' +
+    '新建训练任务：准备新建训练页的预填表单（模型/数据集/训练方式等），回复区出现"前往查看"按钮，用户点击后跳转，提交由用户完成。' +
       '训练旋钮（学习率、epoch 等）放 params，key 即 CLI flag 名。' +
       '数据集含 self-cognition 时 params 必须带 model_name（模型自称的名字，问用户想要什么身份）与 model_author（开发者/作者名），' +
       '不传则训练数据里的 {{NAME}}/{{AUTHOR}} 占位符不会替换，训不出自我认知。' +
@@ -248,7 +248,7 @@ export function homeTools({ userRequest, onPendingCreate, conv, model }: HomeToo
         })
         .join('\n');
       const ok = await ctx.requestApproval(
-        `启动 ${exps.length} 个训练（消融实验${group ? `「${group}」` : ''}）`,
+        `启动 ${exps.length} 个训练（消融实验${group ? `"${group}"` : ''}）`,
         summary,
       );
       if (!ok) return `用户拒绝了批量启动。可改用 create_train 逐个准备配置，由用户自己在页面上启动。`;
@@ -275,7 +275,7 @@ export function homeTools({ userRequest, onPendingCreate, conv, model }: HomeToo
       return [
         `批量启动完成：${exps.length - failed}/${exps.length} 个实验在跑。`,
         ...results,
-        failed ? '失败的那个可在对话里重试，或用 create_train 准备单份配置后由用户启动。' : '训练进度可在「训练」页查看。',
+        failed ? '失败的那个可在对话里重试，或用 create_train 准备单份配置后由用户启动。' : '训练进度可在"训练"页查看。',
       ].join('\n');
     },
   );
@@ -284,7 +284,7 @@ export function homeTools({ userRequest, onPendingCreate, conv, model }: HomeToo
     'create_eval',
     'eval',
     '评测',
-    '新建评测任务：跳转新建评测页并预填表单，提交由用户完成。被测模型必须是「模型」页已配置的条目 id',
+    '新建评测任务：跳转新建评测页并预填表单，提交由用户完成。被测模型必须是"模型"页已配置的条目 id',
     {
       type: 'object',
       properties: {
@@ -674,7 +674,7 @@ export function moduleTaskTools(module: 'train' | 'eval' | 'export' | 'deploy' |
         else if (module === 'export') await renameExport(id, name);
         else if (module === 'deploy') await renameDeploy(id, name);
         else await renameScript(id, name);
-        return `已把 ${label}任务 ${id} 改名为「${name}」。`;
+        return `已把 ${label}任务 ${id} 改名为"${name}"。`;
       } catch (e) {
         return `重命名失败: ${String(e)}`;
       }

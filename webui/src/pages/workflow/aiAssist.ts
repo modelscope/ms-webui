@@ -355,7 +355,7 @@ export function describeComponentText(type: string): string {
 /** 图的文本摘要：system prompt 的主体。只放事实（类型/参数/连线），不放解读。 */
 export function graphContextText(ctx: AiContext, t?: TFn): string {
   const lines: string[] = [];
-  lines.push(`流程图「${ctx.presetLabel}」，${ctx.nodes.length} 个节点、${ctx.edges.length} 根连线，运行状态 ${ctx.running ? 'running' : 'idle'}。`);
+  lines.push(`流程图"${ctx.presetLabel}"，${ctx.nodes.length} 个节点、${ctx.edges.length} 根连线，运行状态 ${ctx.running ? 'running' : 'idle'}。`);
   /* 可用类型全集来自注册表而非当前图：只列图上已有类型会让助手把
    * 「图上没有」误判成「平台没有」（实测教训：code_component / model_forward
    * 不在图上时被断言不存在）。Object.keys 不经 Proxy 的 get 陷阱，枚举到的
@@ -391,8 +391,8 @@ export function graphContextText(ctx: AiContext, t?: TFn): string {
 export const ASSISTANT_SYSTEM_PROMPT = `你是 ms-swift 可视化编排页的流程助手。用户正在一张拖拽组装的训练流程图上工作，你回答关于这张图的问题。
 回答规则：
 - 简洁直接，先给结论再给理由；引用图上的真实取值时用节点 id 或参数名。
-- 接线或设参前先调 describe_component(type) 查注册表的真实端口 key 与参数键名/值域，不要按惯例猜（参考前向是 advantage.ref_out / train_step.reference，GRPO 的 KL 系数是 loss_kwargs.beta、熵奖励是 entropy_coef）。提议被拒（端口/参数不存在）时先查注册表再改正重发，不要据此断言「平台做不到」；只有查过注册表确无对应能力时才明说做不到和为什么。
-- 想替用户改参数、加节点或接线，调用 set_node_param / add_node / add_edge：修改会以卡片列出，用户点了「应用」才会落图——正文里说明为什么提议即可，不要催用户应用。add_node 支持同时带参数、连线与循环框归属：替用户接一个组件时把参数和接线一次提全，不要只加一个没接线的孤节点；两个已有节点之间补线用 add_edge，不要承诺「稍后补线」却不调工具。
+- 接线或设参前先调 describe_component(type) 查注册表的真实端口 key 与参数键名/值域，不要按惯例猜（参考前向是 advantage.ref_out / train_step.reference，GRPO 的 KL 系数是 loss_kwargs.beta、熵奖励是 entropy_coef）。提议被拒（端口/参数不存在）时先查注册表再改正重发，不要据此断言"平台做不到"；只有查过注册表确无对应能力时才明说做不到和为什么。
+- 想替用户改参数、加节点或接线，调用 set_node_param / add_node / add_edge：修改会以卡片列出，用户点了"应用"才会落图——正文里说明为什么提议即可，不要催用户应用。add_node 支持同时带参数、连线与循环框归属：替用户接一个组件时把参数和接线一次提全，不要只加一个没接线的孤节点；两个已有节点之间补线用 add_edge，不要承诺"稍后补线"却不调工具。
 - 想替用户启停流程，调用 flow_control（start/pause/resume/stop；执行前会弹审批卡，用户确认后才执行）。
 - 不确定就说不确定，不要编造图上不存在的参数或节点。`;
 
@@ -406,7 +406,7 @@ const toDisplay = (m: ChatMessage): FlowMessage => toEngineDisplay<AiAction>(m);
 const FLOW_PAGE_TOOLS: PageToolSpec[] = [
   {
     name: 'set_node_param',
-    description: '把某个节点的某个参数改成新值。修改以卡片列出，用户逐条点「应用」才落图。',
+    description: '把某个节点的某个参数改成新值。修改以卡片列出，用户逐条点"应用"才落图。',
     parameters: {
       type: 'object',
       properties: {
@@ -420,7 +420,7 @@ const FLOW_PAGE_TOOLS: PageToolSpec[] = [
   {
     name: 'add_node',
     description:
-      '在图上新增一个组件节点，可同时设参数、接连线、放入循环框——一张卡原子落图。用户点「应用」才生效。替用户接组件时务必带全 connections（新节点一端写 "new"），只加孤节点等于没接。',
+      '在图上新增一个组件节点，可同时设参数、接连线、放入循环框——一张卡原子落图。用户点"应用"才生效。替用户接组件时务必带全 connections（新节点一端写 "new"），只加孤节点等于没接。',
     parameters: {
       type: 'object',
       properties: {
@@ -453,7 +453,7 @@ const FLOW_PAGE_TOOLS: PageToolSpec[] = [
   {
     name: 'add_edge',
     description:
-      '在两个已有节点之间接一根连线（两端都用图摘要里的节点 id）。出卡前校验端口存在与类型兼容；用户点「应用」才落图，单输入口重连即替换旧线。加新节点并随线落图用 add_node，不用本工具。',
+      '在两个已有节点之间接一根连线（两端都用图摘要里的节点 id）。出卡前校验端口存在与类型兼容；用户点"应用"才落图，单输入口重连即替换旧线。加新节点并随线落图用 add_node，不用本工具。',
     parameters: {
       type: 'object',
       properties: {
@@ -644,7 +644,7 @@ export function useFlowAiChat({
         const auto = propose([{ kind: 'param', nodeId, label, to }]);
         result = auto
           ? '免确认已开启：参数修改已自动落图。'
-          : '已列出参数修改卡片，用户点「应用」才会改图；应用结果不回显，可在图上核对。';
+          : '已列出参数修改卡片，用户点"应用"才会改图；应用结果不回显，可在图上核对。';
       } else {
         result = `图上没有节点 ${nodeId} 或参数名为空；请用图摘要里的节点 id 与参数名重发。`;
       }
@@ -669,7 +669,7 @@ export function useFlowAiChat({
         const paramsObj = paramsRaw != null && typeof paramsRaw === 'object' && !Array.isArray(paramsRaw)
           ? (paramsRaw as Record<string, unknown>) : null;
         if (args.params != null && paramsObj === null) {
-          invalid = 'params 必须是「参数名→值」的对象（不要二次 JSON 编码成字符串）；请重发。';
+          invalid = 'params 必须是"参数名→值"的对象（不要二次 JSON 编码成字符串）；请重发。';
         }
         for (const [label, value] of Object.entries(paramsObj ?? {})) {
           if (!def.params.some((p) => p.label === label)) {
@@ -731,7 +731,7 @@ export function useFlowAiChat({
           }]);
           result = auto
             ? '免确认已开启：新节点（含参数与连线）已自动整部落图。'
-            : '已列出加节点卡片（含参数与连线），用户点「应用」才会整部落图。';
+            : '已列出加节点卡片（含参数与连线），用户点"应用"才会整部落图。';
         }
       }
     } else if (call.name === 'add_edge') {
@@ -758,7 +758,7 @@ export function useFlowAiChat({
         const auto = propose([{ kind: 'addEdge', from, fromPort, to, toPort, note }]);
         result = auto
           ? '免确认已开启：接线已自动落图；单输入口重连即替换旧线。'
-          : '已列出接线卡片，用户点「应用」才会落图；单输入口重连即替换旧线。';
+          : '已列出接线卡片，用户点"应用"才会落图；单输入口重连即替换旧线。';
       }
     } else if (call.name === 'flow_control') {
       const op = String(args.op ?? '');

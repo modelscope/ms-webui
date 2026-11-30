@@ -114,7 +114,7 @@ export function prefillIntro(moduleLabel: string, payload: PrefillPayload): stri
     }
   }
   return [
-    `我从首页对话里带来了你的需求：「${payload.context?.userRequest ?? ''}」`,
+    `我从首页对话里带来了你的需求："${payload.context?.userRequest ?? ''}"`,
     '',
     '已按需求预填了这些参数：',
     ...(lines.length ? lines : ['- （模型没有给出具体字段，表单是空的）']),

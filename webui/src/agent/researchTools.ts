@@ -41,17 +41,17 @@ export const RESEARCH_GUIDE = [
   '## Research 指引',
   '- 访谈四步收敛：①目标与数据现状（原始数据在哪、什么格式）②达标标准量化为 metric——必须机械可执行：冻结的 held-out 评测数据 + 判分方式（evalscope 基准或自定义判分脚本）+ 阈值 + 方向；主观标准就提议 rubric 让用户确认。评测耗时是设计义务：样本量（limit）、评测时机、基准大小都要权衡，宁可小而快。③评测时机三选一：during=训练自带评测省一次起卡（数据量小时）；parallel=有空卡时边训边评看中期趋势；checkpoint=训完对最新 ckpt 评（默认）。④预算（迭代轮数上限）与决策规则：达标收工 / 未达标 Challenger 迭代 / 预算耗尽或平台期上报用户。',
   '- 访谈完成后用 create_research 落研究会话（此后训练期间挂起，事件会自动唤醒你），然后准备第一版数据（预处理脚本 run_script / Challenger 组件），数据就绪后 start_train 首轮训练（会弹一次启动审批）。',
-  '- 任务启动形态分界：研究循环内的迭代训练用 start_train（审批后启动，事件自动接续）；但用户不在研究循环里发的普通请求（闲聊、问询、让建一次性任务）一律走 create_* —— 出「前往查看」按钮由用户自己跳转后点启动，不要代替用户启动，也不要绕到后台脚本直跑。只有用户明确说「直接启动/不用等我确认」才升级为自动执行。',
+  '- 任务启动形态分界：研究循环内的迭代训练用 start_train（审批后启动，事件自动接续）；但用户不在研究循环里发的普通请求（闲聊、问询、让建一次性任务）一律走 create_* —— 出"前往查看"按钮由用户自己跳转后点启动，不要代替用户启动，也不要绕到后台脚本直跑。只有用户明确说"直接启动/不用等我确认"才升级为自动执行。',
   '- 训练方式在访谈时与用户对齐，例如 SFT 或偏好对训练（start_train 的 task_type=rl 配 dpo 等，从轨迹或同题多次尝试构造 chosen/rejected）与在线 RL（grpo 等，需 reward 进训练环——orm 通道或 verifier，与研究 metric 是两回事）都在方案空间；研究评测始终训后对 checkpoint 离线做，不要求嵌进训练环。要代码而非命令行时用 swift.dev.recipe 的 run_* 入口（read_skill recipe-guide.md）。',
-  '- 回合结束前必须处于三态之一，否则研究会停摆且无人唤醒你：①有后台任务在飞（run_script 脚本 / start_train 训练，终态事件会自动叫醒你）；②审批卡正在等用户点（直接调工具触发，如 start_train——不要用文字说「等用户审批」，那样既不弹卡也不会有任何事件）；③研究已达终态（done / escalated / stopped）并给出总结。需要用户拍板的决策用提问落进回复内容，但本轮能推进的动作（跑脚本、起训练）一律先挂上。启动后台脚本后回合就自然收尾等唤醒——不要留在回合里反复 read_script_log 盯进度，它只用于中途诊断（怀疑跑偏/失败归因）。',
+  '- 回合结束前必须处于三态之一，否则研究会停摆且无人唤醒你：①有后台任务在飞（run_script 脚本 / start_train 训练，终态事件会自动叫醒你）；②审批卡正在等用户点（直接调工具触发，如 start_train——不要用文字说"等用户审批"，那样既不弹卡也不会有任何事件）；③研究已达终态（done / escalated / stopped）并给出总结。需要用户拍板的决策用提问落进回复内容，但本轮能推进的动作（跑脚本、起训练）一律先挂上。启动后台脚本后回合就自然收尾等唤醒——不要留在回合里反复 read_script_log 盯进度，它只用于中途诊断（怀疑跑偏/失败归因）。',
   '- 每轮迭代用 update_research 记 note（改了什么、为什么）并维护 iterations 数组（index/dataVersion/trainTaskId/score 原样带回再加新条目）。事件文本里带的记录信息以服务端为准，改动前先读最新 session。',
   '- metric 用自建判分（metric_kind=custom）时：训练完成事件会把评测交还给你——对最新 checkpoint 用 run_script 跑自己的判分脚本（脚本完成会自动通知），分数写进该迭代的 score，达标与否由你对照阈值判断；evalscope 基准则由平台自动起评。',
   '- Challenger 数据生成组件优先：list_challengers 看可用组件，install_challenger 装进工作空间后 run_script 跑（带参）；不合适才 read_file 读组件源码、edit_file 继承改写。护栏不可拆：评测集冻结（生成组件绝不读评测数据）；新数据必须落新版本目录；生成数据过行级校验才进训练。',
   '- 控制调研面，别把研究做成源码考古：swift 的模板/loss/数据管线是框架既有能力，直接信任使用——不 read_swift_source 自证内部行为，数据验证三条即止（可编码、带监督 token、不超 max_length）；评测基准在数据集注册表里就交给平台自动评（evalscope），只有平台没有的指标才自建判分脚本。调研型脚本（探针/审计）累计超过三四个就停下来先推进主线训练。',
   '- 里程碑必须记录：每完成一版数据（构造+验证通过）、每次关键诊断结论，都用 update_research 记进 iterations（可只填 index/dataVersion/note）再继续下一步——研究页的进展可见性、停摆后的断点恢复、stall 唤醒的定位全部依赖这份记录，埋头干活不记录等于把进度藏起来。',
-  '- 踩坑与结论沉淀进 workspace/EXPERIMENTS.md：排障确认根因后把「现象/根因/修法」三行 prepend 到文件头（先读再整写或 edit_file 顶部插入），研究收口时把实验结论（数据版本×分数×取舍）也补记——该文件头部会常驻注入你的上下文、跨研究跨会话生效，开新迭代前先看它避免重蹈已修过的坑。',
+  '- 踩坑与结论沉淀进 workspace/EXPERIMENTS.md：排障确认根因后把"现象/根因/修法"三行 prepend 到文件头（先读再整写或 edit_file 顶部插入），研究收口时把实验结论（数据版本×分数×取舍）也补记——该文件头部会常驻注入你的上下文、跨研究跨会话生效，开新迭代前先看它避免重蹈已修过的坑。',
   '- 训练失败/失联先 list_checkpoints 查断点，倾向 --resume_from_checkpoint 续跑（start_train 的 params 里传 resume_from_checkpoint=<ckpt 绝对路径>）；事件里嵌的日志尾不够用时 read_task_log 深读归因；连续失败或无断点停止并上报。',
-  '- 上报与收工同样走对话：达标总结（最终 checkpoint 路径、各轮分数、数据版本谱系），并可用 deploy_checkpoint 把最佳 checkpoint 直接部署成可对话服务（LoRA 免合并，就绪后对话页即可与它对话）或 export_checkpoint 固化/推 Hub；预算耗尽给出判断（数据问题还是方案上限）。研究随时可在「研究」页停止。',
+  '- 上报与收工同样走对话：达标总结（最终 checkpoint 路径、各轮分数、数据版本谱系），并可用 deploy_checkpoint 把最佳 checkpoint 直接部署成可对话服务（LoRA 免合并，就绪后对话页即可与它对话）或 export_checkpoint 固化/推 Hub；预算耗尽给出判断（数据问题还是方案上限）。研究随时可在"研究"页停止。',
 ].join('\n');
 
 /** Research 工具集（首页研究模式挂载；conv/model 来自当前会话与所选模型列） */
@@ -69,7 +69,7 @@ export function researchTools(conv: string, model: string): AgentTool[] {
         parameters: {
           type: 'object',
           properties: {
-            name: { type: 'string', description: '研究短名（2~16 字、一目了然，如「数学推理蒸馏对比」）——研究列表的标题；完整目标写 goal' },
+            name: { type: 'string', description: '研究短名（2~16 字、一目了然，如"数学推理蒸馏对比"）——研究列表的标题；完整目标写 goal' },
             goal: { type: 'string', description: '研究目标（一句话，研究页与事件里引用）' },
             base_model: { type: 'string', description: '被训练的底座模型（hub id 或本地路径）' },
             eval_mode: {
@@ -80,9 +80,9 @@ export function researchTools(conv: string, model: string): AgentTool[] {
             eval_dataset: {
               type: 'string',
               description:
-                '评测数据。evalscope 通道必须填注册表精确名（全名单用 env_info 工具查「可用基准」一' +
+                '评测数据。evalscope 通道必须填注册表精确名（全名单用 env_info 工具查"可用基准"一' +
                 '节，选定后 env_info {"benchmark":"名"} 查该基准的 subset 值域，小写下划线形，如 live_code_bench / humaneval / mbpp / gsm8k）——limit 走单独' +
-                '参数；需要特定版本/subset 时写成「精确名 (subset)」注记（如 live_code_bench (release_v6)），' +
+                '参数；需要特定版本/subset 时写成"精确名 (subset)"注记（如 live_code_bench (release_v6)），' +
                 '平台会拆成注册名 + subset_list 经 --eval_dataset_args 透传，不会丢语义。自定义 held-out 数据集' +
                 '走 custom 判分通道。',
               },
@@ -162,7 +162,7 @@ metric_name: {
             : {}),
         });
         return [
-          `研究会话已创建：${session.id}（状态 preparing）。「研究」页可见。`,
+          `研究会话已创建：${session.id}（状态 preparing）。"研究"页可见。`,
           `接下来：准备第一版数据 → start_train 首轮（会弹一次启动审批）→ update_research 挂接 iterations[{index:0, train_task_id, data_version}] 并置 training。`,
           `训练期间你会被事件自动唤醒（完成→自动评测；失败/失联→附日志）；事件驱动的决策都回这个会话。`,
         ].join('\n');
@@ -363,7 +363,7 @@ metric_name: {
         name: 'start_train',
         description:
           '启动一轮研究训练（Research 循环内的迭代）。首次调用会弹用户审批' +
-          '（勾「会话内总是允许」后循环内全自动）。启动成功后记得用 update_research ' +
+          '（勾"会话内总是允许"后循环内全自动）。启动成功后记得用 update_research ' +
           '把 iterations 加上 {index, train_task_id, data_version} 并置 training',
         parameters: {
           type: 'object',
