@@ -1,21 +1,6 @@
 import type { GraphEdge, GraphFrame, GraphNode } from './nodeTypes';
 import type { MessageKey } from '@/i18n';
 
-import registryData from './registry.json';
-
-/** Where a preset's checkpoint stage lands: the checkpoint component's declared defaults in
- *  registry.json (exported from swift/dev/webui/registry.py). One spelling -- none is copied here.
- *  The order is the save surface's, not the registry's declaration order: CheckpointTask builds
- *  os.path.join(output_dir, name), while registry.py declares `name` before `output_dir`. */
-const CHECKPOINT_PARAMS = (
-  registryData.components as Record<string, { params: Array<{ name: string; default: unknown }> }>
-).checkpoint.params;
-const CHECKPOINT_PATH = ['output_dir', 'name']
-  .map((key) => String(CHECKPOINT_PARAMS.find((param) => param.name === key)?.default ?? ''))
-  .join('/');
-/** Every preset's merge node reads the adapter the preset's own checkpoint stage writes. */
-const MERGE_ADAPTERS = JSON.stringify({ adapters: [CHECKPOINT_PATH] });
-
 /**
  * 示例图（v5 契约版）：轨迹是唯一样本载荷——driver/generate 的数据口是
  * trajectory；评分列写回轨迹（score 出 trajectory，下游不再有独立 reward 线）；训练目标
@@ -101,7 +86,7 @@ const GRPO: Preset = {
     N('g_adv', 'advantage', X[3], 260, [P('estimator', 'grpo'), P('num_generations', '4')]),
     N('g_train', 'train_step', X[4], 0, [P('tokenizer', TOKENIZER), P('template_config', TEMPLATE), P('lr', '1e-4'), P('gradient_accumulation_steps', '1'), P('micro_batch_size', '4')], { then: 'left' }),
     N('g_ckpt', 'checkpoint', X[5], 0, [P('profile', 'model')]),
-    N('g_merge', 'merge', X[6], 0, [P('merge_config', MERGE_ADAPTERS)]),
+    N('g_merge', 'merge', X[6], 0),
     /* infer 与 dataset 同处底部空带：data→infer 的长边沿底部走，不穿主链 */
     N('g_infer', 'infer', X[7], Y[2], [P('infer_config', '{"sampler": "vllm"}')]),
     N('g_sync', 'weight_sync', X[3], 760, undefined, { after: 'right', then: 'left' }),
@@ -196,7 +181,7 @@ const GRPO_COLOCATE: Preset = {
     N('c_adv', 'advantage', X[3], 260, [P('estimator', 'grpo'), P('num_generations', '4')]),
     N('c_train', 'train_step', X[4], 0, [P('tokenizer', TOKENIZER), P('template_config', TEMPLATE), P('lr', '1e-4'), P('gradient_accumulation_steps', '1'), P('micro_batch_size', '4')], { then: 'left' }),
     N('c_ckpt', 'checkpoint', X[5], 0, [P('profile', 'model')]),
-    N('c_merge', 'merge', X[6], 0, [P('merge_config', MERGE_ADAPTERS)]),
+    N('c_merge', 'merge', X[6], 0),
     N('c_scor', 'scorer', X[2], -280, [P('kind', 'accuracy')]),
     N('c_loss', 'loss', X[4], 500, [P('kind', 'grpo')]),
     N('c_sync', 'weight_sync', X[5], 760, undefined, { after: 'right', then: 'left' }),
@@ -260,7 +245,7 @@ const PPO: Preset = {
      * 列间空隙，value→vtrain 的 model 边是顶部水平线，都不穿主链卡 */
     N('p_vtrain', 'train_step', X[4], -620, [P('tokenizer', TOKENIZER), P('template_config', TEMPLATE), P('lr', '1e-5'), P('gradient_accumulation_steps', '1'), P('micro_batch_size', '4')]),
     N('p_ckpt', 'checkpoint', X[5], -60, [P('profile', 'model')]),
-    N('p_merge', 'merge', X[6], -60, [P('merge_config', MERGE_ADAPTERS)]),
+    N('p_merge', 'merge', X[6], -60),
     N('p_wavg', 'weight_average', X[5], 760, [P('mode', 'ema'), P('alpha', '0.9')]),
     N('p_sync', 'weight_sync', X[3], 1000, undefined, { after: 'right', then: 'left' }),
     N('p_scor', 'scorer', X[1], -560, [P('kind', 'accuracy')]),
@@ -332,7 +317,7 @@ const RFT: Preset = {
     N('r_sel', 'select', X[3], 260, [P('select', 'best_of_n'), P('top_k', '1')]),
     N('r_train', 'train_step', X[4], 0, [P('tokenizer', TOKENIZER), P('template_config', TEMPLATE), P('lr', '1e-4'), P('gradient_accumulation_steps', '1'), P('micro_batch_size', '4')], { then: 'left' }),
     N('r_ckpt', 'checkpoint', X[5], 0, [P('profile', 'model')]),
-    N('r_merge', 'merge', X[6], 0, [P('merge_config', MERGE_ADAPTERS)]),
+    N('r_merge', 'merge', X[6], 0),
     N('r_scor', 'scorer', X[2], -280, [P('kind', 'accuracy')]),
     N('r_loss', 'loss', X[4], 500, [P('kind', 'cross_entropy')]),
     N('r_sync', 'weight_sync', X[5], 760, undefined, { after: 'right', then: 'left' }),
@@ -382,7 +367,7 @@ const OPSD: Preset = {
     N('o_tsig1', 'model_forward', X[2], -280, [P('tokenizer', TOKENIZER), P('template_config', TEMPLATE), P('outputs', '["logps"]')]),
     N('o_train', 'train_step', X[4], 0, [P('tokenizer', TOKENIZER), P('template_config', TEMPLATE), P('lr', '1e-4'), P('gradient_accumulation_steps', '1'), P('micro_batch_size', '4')], { then: 'left' }),
     N('o_ckpt', 'checkpoint', X[5], 0, [P('profile', 'model')]),
-    N('o_merge', 'merge', X[6], 0, [P('merge_config', MERGE_ADAPTERS)]),
+    N('o_merge', 'merge', X[6], 0),
     N('o_loss', 'loss', X[4], 500, [P('kind', 'opsd')]),
     N('o_sampler', 'sampler', 0, Y[0], [P('model', TOKENIZER), P('engine', 'vllm'), P('engine_args', ENGINE_ARGS), P('template_config', TEMPLATE)]),
     /* 冻结教师放左上：model 边沿顶部空带水平进前向卡，不穿主链 */
@@ -426,7 +411,7 @@ const SFT: Preset = {
     N('s_train', 'train_step', X[1], 0, [P('tokenizer', TOKENIZER), P('template_config', TEMPLATE), P('lr', '1e-4'), P('gradient_accumulation_steps', '1'), P('micro_batch_size', '4')], { then: 'left' }),
     N('s_loss', 'loss', X[1], 500, [P('kind', 'cross_entropy')]),
     N('s_ckpt', 'checkpoint', X[2], 0, [P('profile', 'model')]),
-    N('s_merge', 'merge', X[3], 0, [P('merge_config', MERGE_ADAPTERS)]),
+    N('s_merge', 'merge', X[3], 0),
     N('s_policy', 'model', 0, Y[0], [P('model', TOKENIZER), P('train_type', 'lora')]),
   ],
   edges: [
@@ -477,7 +462,7 @@ const DPO: Preset = {
     N('d_train', 'train_step', X[1], 0, [P('tokenizer', TOKENIZER), P('template_config', TEMPLATE), P('lr', '5e-6'), P('gradient_accumulation_steps', '1'), P('micro_batch_size', '4')], { then: 'left' }),
     N('d_loss', 'loss', X[1], 500, [P('kind', 'dpo')]),
     N('d_ckpt', 'checkpoint', X[2], 0, [P('profile', 'model')]),
-    N('d_merge', 'merge', X[3], 0, [P('merge_config', MERGE_ADAPTERS)]),
+    N('d_merge', 'merge', X[3], 0),
     N('d_policy', 'model', 0, Y[0], [P('model', TOKENIZER), P('train_type', 'lora')]),
     N('d_ref', 'model', 0, 860, [P('model', TOKENIZER), P('freeze', 'true')]),
   ],

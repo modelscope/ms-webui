@@ -2526,7 +2526,8 @@
       "required_when": [],
       "owner_kind": "MODEL",
       "execution": "driver",
-      "surface": "resource"
+      "surface": "resource",
+      "group_width": ""
     },
     "dataset": {
       "type": "dataset",
@@ -2596,7 +2597,8 @@
       "required_when": [],
       "owner_kind": "",
       "execution": "driver",
-      "surface": "resource"
+      "surface": "resource",
+      "group_width": ""
     },
     "sampler": {
       "type": "sampler",
@@ -2778,7 +2780,8 @@
       "required_when": [],
       "owner_kind": "SAMPLER",
       "execution": "driver",
-      "surface": "resource"
+      "surface": "resource",
+      "group_width": ""
     },
     "rollout": {
       "type": "rollout",
@@ -2966,7 +2969,8 @@
       "required_when": [],
       "owner_kind": "",
       "execution": "driver",
-      "surface": "resource"
+      "surface": "resource",
+      "group_width": ""
     },
     "group_rule": {
       "type": "group_rule",
@@ -3039,7 +3043,8 @@
       "required_when": [],
       "owner_kind": "",
       "execution": "driver",
-      "surface": "algorithm"
+      "surface": "algorithm",
+      "group_width": ""
     },
     "loss": {
       "type": "loss",
@@ -3160,7 +3165,8 @@
       "required_when": [],
       "owner_kind": "",
       "execution": "driver",
-      "surface": "algorithm"
+      "surface": "algorithm",
+      "group_width": ""
     },
     "scorer": {
       "type": "scorer",
@@ -3248,7 +3254,8 @@
       "required_when": [],
       "owner_kind": "",
       "execution": "driver",
-      "surface": "algorithm"
+      "surface": "algorithm",
+      "group_width": ""
     },
     "toolset": {
       "type": "toolset",
@@ -3300,7 +3307,8 @@
       "required_when": [],
       "owner_kind": "",
       "execution": "driver",
-      "surface": "resource"
+      "surface": "resource",
+      "group_width": ""
     },
     "sandbox_env": {
       "type": "sandbox_env",
@@ -3393,7 +3401,8 @@
       "required_when": [],
       "owner_kind": "ENV",
       "execution": "driver",
-      "surface": "resource"
+      "surface": "resource",
+      "group_width": ""
     },
     "api_endpoint": {
       "type": "api_endpoint",
@@ -3499,7 +3508,8 @@
       "required_when": [],
       "owner_kind": "ENDPOINT",
       "execution": "driver",
-      "surface": "resource"
+      "surface": "resource",
+      "group_width": ""
     },
     "code_component": {
       "type": "code_component",
@@ -3632,7 +3642,8 @@
       "required_when": [],
       "owner_kind": "",
       "execution": "driver",
-      "surface": "algorithm"
+      "surface": "algorithm",
+      "group_width": ""
     },
     "dataloader": {
       "type": "dataloader",
@@ -3803,7 +3814,7 @@
           "name": "drop_last",
           "label": "丢弃尾批",
           "default": false,
-          "doc": "",
+          "doc": "仅 source=rows 生效；prompts 面保留不完整尾批，不丢提示",
           "options": [],
           "group": "",
           "type": "bool",
@@ -3825,7 +3836,8 @@
       "required_when": [],
       "owner_kind": "",
       "execution": "driver",
-      "surface": "runtime"
+      "surface": "runtime",
+      "group_width": ""
     },
     "streaming_driver": {
       "type": "streaming_driver",
@@ -4094,7 +4106,7 @@
           "name": "rl_config",
           "label": "RL 配置",
           "default": {},
-          "doc": "",
+          "doc": "只读 num_generations 与 max_completion_length（补全上限）；其余字段属于训练侧损失，这里拒绝",
           "options": [],
           "group": "",
           "type": "dict",
@@ -4459,7 +4471,8 @@
       "required_when": [],
       "owner_kind": "",
       "execution": "driver",
-      "surface": "algorithm"
+      "surface": "algorithm",
+      "group_width": ""
     },
     "generate": {
       "type": "generate",
@@ -4638,7 +4651,8 @@
       "required_when": [],
       "owner_kind": "",
       "execution": "remote",
-      "surface": "algorithm"
+      "surface": "algorithm",
+      "group_width": "num_generations"
     },
     "score": {
       "type": "score",
@@ -4741,7 +4755,8 @@
       "required_when": [],
       "owner_kind": "",
       "execution": "driver",
-      "surface": "algorithm"
+      "surface": "algorithm",
+      "group_width": ""
     },
     "model_forward": {
       "type": "model_forward",
@@ -4942,7 +4957,8 @@
       "required_when": [],
       "owner_kind": "",
       "execution": "remote",
-      "surface": "algorithm"
+      "surface": "algorithm",
+      "group_width": ""
     },
     "privileged_view": {
       "type": "privileged_view",
@@ -5052,7 +5068,8 @@
       "required_when": [],
       "owner_kind": "",
       "execution": "remote",
-      "surface": "algorithm"
+      "surface": "algorithm",
+      "group_width": ""
     },
     "advantage": {
       "type": "advantage",
@@ -5912,7 +5929,8 @@
       "required_when": [],
       "owner_kind": "",
       "execution": "driver",
-      "surface": "algorithm"
+      "surface": "algorithm",
+      "group_width": ""
     },
     "weight_sync": {
       "type": "weight_sync",
@@ -6055,7 +6073,7 @@
           "name": "sync_config",
           "label": "原生同步配置",
           "default": {},
-          "doc": "",
+          "doc": "同步引擎构造器的真实字段（sync_backend、rpc_timeout 等）；未知名构造期拒绝",
           "options": [],
           "group": "",
           "type": "dict",
@@ -6079,7 +6097,8 @@
       "required_when": [],
       "owner_kind": "",
       "execution": "driver",
-      "surface": "runtime"
+      "surface": "runtime",
+      "group_width": ""
     },
     "weight_average": {
       "type": "weight_average",
@@ -6204,7 +6223,8 @@
       "required_when": [],
       "owner_kind": "",
       "execution": "driver",
-      "surface": "runtime"
+      "surface": "runtime",
+      "group_width": ""
     },
     "checkpoint": {
       "type": "checkpoint",
@@ -6387,18 +6407,19 @@
       ],
       "owner_kind": "",
       "execution": "driver",
-      "surface": "runtime"
+      "surface": "runtime",
+      "group_width": ""
     },
     "merge": {
       "type": "merge",
       "label": "权重合并",
       "lifecycle": "Task",
-      "math_doc": "复用实体 Merger，输出真实模型产物。",
+      "math_doc": "复用实体 Merger：把 adapter checkpoint 折进其底座模型（同 swift export --merge_lora），输出真实模型产物。",
       "ports_in": [
         {
           "key": "artifact",
           "kind": "ARTIFACT",
-          "role": "原权重",
+          "role": "待合并的 adapter checkpoint（--adapters）",
           "profiles": [
             "model"
           ],
@@ -6479,7 +6500,8 @@
       "required_when": [],
       "owner_kind": "",
       "execution": "driver",
-      "surface": "artifact"
+      "surface": "artifact",
+      "group_width": ""
     },
     "quantize": {
       "type": "quantize",
@@ -6586,7 +6608,8 @@
       "required_when": [],
       "owner_kind": "",
       "execution": "driver",
-      "surface": "artifact"
+      "surface": "artifact",
+      "group_width": ""
     },
     "infer": {
       "type": "infer",
@@ -6712,7 +6735,8 @@
       "required_when": [],
       "owner_kind": "",
       "execution": "driver",
-      "surface": "artifact"
+      "surface": "artifact",
+      "group_width": ""
     },
     "eval": {
       "type": "eval",
@@ -6870,7 +6894,8 @@
       "required_when": [],
       "owner_kind": "",
       "execution": "driver",
-      "surface": "artifact"
+      "surface": "artifact",
+      "group_width": ""
     },
     "deploy": {
       "type": "deploy",
@@ -6943,7 +6968,8 @@
       "required_when": [],
       "owner_kind": "ENDPOINT",
       "execution": "driver",
-      "surface": "artifact"
+      "surface": "artifact",
+      "group_width": ""
     },
     "hub_push": {
       "type": "hub_push",
@@ -7110,7 +7136,8 @@
       "required_when": [],
       "owner_kind": "",
       "execution": "driver",
-      "surface": "artifact"
+      "surface": "artifact",
+      "group_width": ""
     }
   },
   "version": 6
