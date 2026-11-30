@@ -21,7 +21,8 @@ import { ResearchDetailPage } from '@/pages/research/ResearchDetailPage';
 import { ScriptsListPage } from '@/pages/scripts/ScriptsListPage';
 import { ScriptsNewPage } from '@/pages/scripts/ScriptsNewPage';
 import { ScriptsDetailPage } from '@/pages/scripts/ScriptsDetailPage';
-import { PluginsPage } from '@/pages/plugins/PluginsPage';
+import { PluginsListPage } from '@/pages/plugins/PluginsListPage';
+import { PluginsNewPage } from '@/pages/plugins/PluginsNewPage';
 import { SettingsPage } from '@/pages/settings/SettingsPage';
 import { ModelsPage } from '@/pages/models/ModelsPage';
 
@@ -84,7 +85,9 @@ export const router = createBrowserRouter([
       { path: 'scripts/:id/log', element: <ScriptsDetailPage /> },
       { path: 'scripts/:id', element: <Navigate to="log" replace /> },
 
-      { path: 'plugins', element: <PluginsPage /> },
+      { path: 'plugins', element: <PluginsListPage /> },
+      { path: 'plugins/new', element: <PluginsNewPage /> },
+      { path: 'plugins/:id/edit', element: <PluginsNewPage /> },
 
       { path: 'models', element: <ModelsPage /> },
 

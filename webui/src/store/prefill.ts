@@ -29,7 +29,7 @@ export interface PrefillPayload {
   context?: PrefillContext;
 }
 
-const keyOf = (module: PrefillModule) => `swift-webui-prefill.${module}`;
+const keyOf = (module: PrefillModule) => `trainbench-prefill.${module}`;
 
 /*
  * 模块级载荷缓存：writePrefill 同步写入，takePrefill 优先命中。

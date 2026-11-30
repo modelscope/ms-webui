@@ -10,8 +10,10 @@ import { Field, FieldStack, SelectInput } from '@/components/FormField';
 import { Input } from '@/components/ui/input';
 import { Switch } from '@/components/ui/switch';
 import { Button } from '@/components/ui/button';
+import { Tooltip, TooltipContent, TooltipTrigger } from '@/components/ui/tooltip';
+import { useSettings } from '@/settings/SettingsContext';
 import { MODULES } from '@/theme/modules';
-import { listCatalog, modelOption, listCkptCatalog, ckptOption, useCkptModelField, type CatalogEntry } from '@/api/catalog';
+import { listCatalog, modelOption, listCkptCatalog, ckptOption, ckptPick, type CatalogEntry, type CkptEntry } from '@/api/catalog';
 import { listPlugins } from '@/api/plugins';
 import { listExports, startExport, type ExportTaskInfo } from '@/api/export';
 import { pushRecent } from '@/store/recent';
@@ -30,12 +32,13 @@ function quantBits(method: Exclude<QuantMethod, 'none'>): number {
  * `swift export` 子进程，LoRA 合并 / 量化 / 推送 Hub 可组合（CLI 支持链式：
  * 先合并再量化再推送）。产物固定落 ~/.swift/export/<任务 id>/output/。
  *
- * 源是两条路径：底座模型（--model）+ LoRA adapter（--adapters，训练产出
- * 的 checkpoint 目录）——webui 不枚举 checkpoint（训练目录不在管辖内），
- * 用户手填，与部署页的模型输入同风格。
+ * 源是单模型输入：hub 模型或训练产物 checkpoint——命中本机 ckpt 时自动分流
+ * （full 直接用；LoRA 经 lineage.json 自动配出训练底座，断点路径写进
+ * adapters），与部署页的模型输入同风格。
  */
 export function ExportNewPage() {
   const { t } = useT();
+  const { mode } = useSettings();
   const navigate = useNavigate();
   const [searchParams] = useSearchParams();
   const prefill = usePrefill('export');
@@ -51,11 +54,34 @@ export function ExportNewPage() {
   const [extraArgs, setExtraArgs] = useState('');
   const [submitting, setSubmitting] = useState(false);
   const [modelOptions, setModelOptions] = useState<SearchOption[]>([]);
-  /* Local training checkpoints: a picked one lands on model/adapters through this hook. */
-  const ckptField = useCkptModelField(setModel, setAdapters);
+  /* 本机训练 ckpt：path -> 条目（选中时联动填 model/adapters） */
+  const [ckptMap, setCkptMap] = useState<Record<string, CkptEntry>>({});
+  /* 选中 ckpt 的回显名（「底座:断点名」，与部署页同病同修）：model 字段落到
+   * 的是底座名，回显 value 分不出选的是哪个断点——SearchSelect 的 display 覆盖 */
+  const [pickedCkpt, setPickedCkpt] = useState('');
   const [pluginOptions, setPluginOptions] = useState<SearchOption[]>([]);
 
   const quantOn = quant !== 'none';
+  /* 合并只在真的挂着 adapter（选中 LoRA ckpt 联动写入）时生效：全量模型时开关自动失效 */
+  const merging = mergeLora && Boolean(adapters.trim());
+
+  /*
+   * 模型选中入口（表单与「将要执行」共用）：单模型输入——命中本机训练 ckpt 时
+   * 自动分流，用户不感知：full 断点 model 直接填路径；LoRA 断点经 lineage.json
+   * 自动配出训练底座（model）并把断点路径写进 adapters（无输入框，仅命令预览
+   * 体现）。后改 model 不自动清 adapters。
+   */
+  const pickModel = (v: string) => {
+    const hit = ckptPick(ckptMap, v);
+    if (hit) {
+      setModel(hit.model);
+      setPickedCkpt(ckptOption(ckptMap[v]).label ?? '');
+      if (hit.adapters) setAdapters(hit.adapters);
+      return;
+    }
+    setPickedCkpt('');
+    setModel(v);
+  };
 
   useEffect(() => {
     /*
@@ -68,7 +94,7 @@ export function ExportNewPage() {
       listCkptCatalog(),
     ]).then(([models, ckpts]) => {
       setModelOptions([...ckpts.map(ckptOption), ...models.map(modelOption)]);
-      ckptField.setCheckpoints(ckpts);
+      setCkptMap(Object.fromEntries(ckpts.map((c) => [c.path, c])));
     });
     listPlugins()
       .then((ps) => setPluginOptions(ps.map((p) => ({ value: p.source, label: p.id, hint: p.note }))))
@@ -79,7 +105,7 @@ export function ExportNewPage() {
 
   /*
    * 「以此为模板新建」入口：?from=<任务 id> 预填该导出的源与操作组合。
-   * 任务不存在（webui 重启后内存表清空）时静默退化为普通新建。
+   * 任务不存在（TrainBench 重启后内存表清空）时静默退化为普通新建。
    */
   useEffect(() => {
     const from = searchParams.get('from');
@@ -138,7 +164,7 @@ export function ExportNewPage() {
         : []),
       'USE_SWIFT_V5=1 swift export \\',
       `    --model ${model || t('exp.cmdModel')}`,
-      ...(mergeLora ? [`    --adapters ${adapters || t('exp.cmdAdapters')} \\`, '    --merge_lora true \\'] : []),
+      ...(merging ? [`    --adapters ${adapters || t('exp.cmdAdapters')} \\`, '    --merge_lora true \\'] : []),
       ...(quantOn
         ? [
             `    --quant_method ${quant} --quant_bits ${quantBits(quant)} \\`,
@@ -153,12 +179,11 @@ export function ExportNewPage() {
       t('exp.cmdOutput'),
     ];
     return lines.join('\n');
-  }, [model, adapters, mergeLora, quant, calibDataset, push, hubModelId, quantOn, gpuSel, plugins, extraArgs, t]);
+  }, [model, adapters, mergeLora, merging, quant, calibDataset, push, hubModelId, quantOn, gpuSel, plugins, extraArgs, t]);
 
   const validate = (): string | null => {
     if (!model.trim()) return t('exp.errModel');
-    if (!mergeLora && !quantOn && !push) return t('exp.errNoOp');
-    if (mergeLora && !adapters.trim()) return t('exp.errAdapters');
+    if (!merging && !quantOn && !push) return t('exp.errNoOp');
     if ((quant === 'awq' || quant === 'gptq') && !calibDataset.trim()) return t('exp.errCalib', { quant });
     if (push && !hubModelId.trim()) return t('exp.errHub');
     return null;
@@ -174,8 +199,8 @@ export function ExportNewPage() {
     try {
       const id = await startExport({
         model: model.trim(),
-        ...(mergeLora ? { adapters: adapters.trim() } : {}),
-        mergeLora,
+        ...(merging ? { adapters: adapters.trim() } : {}),
+        mergeLora: merging,
         ...(quantOn ? { quantMethod: quant } : {}),
         ...((quant === 'awq' || quant === 'gptq') && calibDataset.trim()
           ? { calibDataset: calibDataset.trim() }
@@ -200,11 +225,10 @@ export function ExportNewPage() {
     }
   };
 
-  /* 交给 AI 助手的字段 */
+  /* 交给 AI 助手的字段（单模型语义：adapter 经 ckpt 联动自动配，不再单独暴露） */
   const fields: ConfigField[] = [
-    { key: 'model', label: t('exp.baseModel'), value: model, apply: ckptField.onChange },
-    { key: 'adapters', label: 'LoRA adapter', value: adapters, apply: setAdapters },
-    { key: 'merge_lora', label: t('exp.mergeLora'), value: mergeLora ? 'on' : 'off', apply: (v) => setMergeLora(v === 'on') },
+    { key: 'model', label: t('exp.baseModel'), value: model, apply: pickModel },
+    { key: 'merge_lora', label: t('exp.mergeLora'), value: merging ? 'on' : 'off', apply: (v) => setMergeLora(v === 'on') },
     { key: 'quant_method', label: t('exp.quantMethod'), value: quant, apply: (v) => setQuant(v as QuantMethod) },
     {
       key: 'push_to_hub',
@@ -232,30 +256,40 @@ export function ExportNewPage() {
       onExtraArgsChange={setExtraArgs}
       warning={t('exp.warn')}
       actions={
-        <Button onClick={() => void submit()} disabled={submitting}>
-          <Package /> {submitting ? t('tn.launching') : t('exp.launchBtn')}
-        </Button>
+        /*
+         * space(展览)模式创建置灰:导出会在运行机跑合并/量化(重负载),
+         * 服务端已一律 403(vite.config.ts expo 防线);入口保留、悬停说明。
+         * TooltipTrigger 包一层 span——disabled 按钮不冒泡 hover 事件。
+         */
+        mode === 'expo' ? (
+          <Tooltip>
+            <TooltipTrigger asChild>
+              <span className="inline-flex cursor-not-allowed">
+                <Button onClick={() => void submit()} disabled>
+                  <Package /> {t('exp.launchBtn')}
+                </Button>
+              </span>
+            </TooltipTrigger>
+            <TooltipContent>{t('exp.expoDisabled')}</TooltipContent>
+          </Tooltip>
+        ) : (
+          <Button onClick={() => void submit()} disabled={submitting}>
+            <Package /> {submitting ? t('tn.launching') : t('exp.launchBtn')}
+          </Button>
+        )
       }
       sections={[
         {
           title: t('exp.secSource'),
           content: (
             <FieldStack>
-              <Field label={t('exp.baseModel')} hint={t('tn.modelHint')}>
+              <Field label={t('exp.baseModel')} hint={t('exp.modelHint')}>
                 <SearchSelect
                   value={model}
-                  onChange={ckptField.onChange}
+                  onChange={pickModel}
                   options={modelOptions}
                   placeholder="Qwen/Qwen2.5-0.5B-Instruct"
-                  display={ckptField.display}
-                />
-              </Field>
-              <Field label="LoRA adapter" hint={t('exp.adapterHint')}>
-                <Input
-                  value={adapters}
-                  onChange={(e) => setAdapters(e.target.value)}
-                  placeholder="/path/to/output/vx-xxx/checkpoint-xxx"
-                  className="h-8 text-[13px]"
+                  display={pickedCkpt || undefined}
                 />
               </Field>
               <Field
@@ -277,7 +311,8 @@ export function ExportNewPage() {
           content: (
             <FieldStack>
               <Field label={t('exp.mergeLabel')} hint={t('exp.mergeHint')}>
-                <Switch checked={mergeLora} onCheckedChange={setMergeLora} />
+                {/* 无 adapter（全量模型）时置灰：checked 显示实际生效值，与部署页同款 */}
+                <Switch checked={merging} onCheckedChange={setMergeLora} disabled={!adapters.trim()} />
               </Field>
               <Field label={t('exp.quantMethod')} hint={t('exp.quantHint')}>
                 <SelectInput
@@ -306,14 +341,10 @@ export function ExportNewPage() {
         },
         {
           title: t('tn.secGpu'),
+          hint: t('exp.gpuHint'),
           content: (
             <FieldStack>
-              <Field
-                label={t('tn.gpuLabel')}
-                hint={t('exp.gpuHint')}
-              >
-                <GpuPicker value={gpuSel} onChange={setGpuSel} />
-              </Field>
+              <GpuPicker value={gpuSel} onChange={setGpuSel} />
             </FieldStack>
           ),
         },

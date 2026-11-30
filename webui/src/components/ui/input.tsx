@@ -1,9 +1,15 @@
 import * as React from "react"
 import { cn } from "cn"
 
-function Input({ className, type, ...props }: React.ComponentProps<"input">) {
-  return (
+/*
+ * forwardRef 是必须的（React 18 函数组件收不到 ref）：SearchSelect 把输入框
+ * ref 传进来取 getBoundingClientRect 定位 Portal 弹层，ref 断了下拉面板永不
+ * 渲染。React 19 起函数组件可直接收 ref，届时可去包壳直写。
+ */
+const Input = React.forwardRef<HTMLInputElement, React.ComponentProps<"input">>(
+  ({ className, type, ...props }, ref) => (
     <input
+      ref={ref}
       type={type}
       data-slot="input"
       className={cn(
@@ -15,6 +21,7 @@ function Input({ className, type, ...props }: React.ComponentProps<"input">) {
       {...props}
     />
   )
-}
+)
+Input.displayName = "Input"
 
 export { Input }

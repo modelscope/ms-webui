@@ -1,5 +1,5 @@
 import { createContext, useCallback, useContext, useEffect, useMemo, useRef, useState } from 'react';
-import { PRESET_SYSTEM_PROMPTS, type SystemPromptsState } from '@/store/systemPrompts';
+import { migrateSystemPrompts, PRESET_SYSTEM_PROMPTS, type SystemPromptsState } from '@/store/systemPrompts';
 import { defaultColorSchemes, normalizeColorSchemes, type ColorSchemes } from '@/theme/palettes';
 
 /**
@@ -9,8 +9,8 @@ import { defaultColorSchemes, normalizeColorSchemes, type ColorSchemes } from '@
  * 引入它的理由很具体：tips 条的开关要在设置页里改、在 footbar 上生效，
  * 两个组件隔着整个组件树，靠 props 传不过去。
  *
- * 持久化在机器侧（~/.swift/webui-settings.json，与 models.json 同目录），
- * 经 /api/settings 全量读写：偏好要在 webui 停止、换浏览器之后仍然可用，
+ * 持久化在机器侧（~/.swift/trainbench-settings.json，与 models.json 同目录），
+ * 经 /api/settings 全量读写：偏好要在 TrainBench 停止、换浏览器之后仍然可用，
  * localStorage 给不了这个保证。写是乐观的——本地先改、防抖后 POST，
  * 服务端写失败只影响下次启动回读，不回滚本次会话。
  *
@@ -32,6 +32,8 @@ export interface ChatDefaults {
  * 避免 provider 层之间的模块环 */
 export type UiLocale = 'zh' | 'en';
 export type UiTheme = 'light' | 'dark' | 'system';
+/** hub 来源：模型/数据集下载与技能清单走 ModelScope（ms，默认）还是 HuggingFace（hf） */
+export type HubMode = 'ms' | 'hf';
 
 export interface Settings {
   /** 底部显示轮换 tips */
@@ -42,12 +44,6 @@ export interface Settings {
   theme: UiTheme;
   /** 浅色／深色独立配色；只保存预设和用户的颜色覆盖 */
   colorSchemes: ColorSchemes;
-  /** tips 轮换间隔（秒） */
-  tipsInterval: number;
-  /** tips 只显示自己看得懂的：关掉后不出现涉及具体算法细节的条目 */
-  tipsBeginnerOnly: boolean;
-  /** 节点和整图上的 AI 入口 */
-  aiEnabled: boolean;
   /**
    * AI 改动是否需要人工确认。
    * 默认开，且强烈建议别关——图形是唯一事实来源，
@@ -56,8 +52,6 @@ export interface Settings {
   aiConfirmBeforeApply: boolean;
   /** 助手模型选择（全局记住）：空 = 未选过，回落 MS 默认或清单第一个；各页助手共用 */
   aiModel: string;
-  /** 节点跑完自动弹出输出面板 */
-  autoOpenOutput: boolean;
   /**
    * 任务执行器 spawn 的 python 解释器。null = 服务端默认
    * （SWIFT_PYTHON 环境变量或内置路径）；填了就以它为准。
@@ -65,9 +59,10 @@ export interface Settings {
   pythonPath: string | null;
   /**
    * twinkle-server 端点（remote 训练的全局默认）：网关根地址 + api key。
-   * 训练/研究任务的 server_base_url/server_api_key 参数优先，这里兜底；
-   * 空 = 未配置（remote 任务由 CLI validate 响亮报缺 url）。本地模式存
-   * 本机设置文件；展览模式只留浏览器会话内存。
+   * 训练/研究任务的 server_base_url/server_api_key 参数优先，这里次之；
+   * 空 = 跟随 hub 自动缺省（ms→modelscope.cn/twinkle、hf→modelscope.ai/
+   * twinkle，切 hub 即时生效）。本地模式存本机设置文件；展览模式只留
+   * 浏览器会话内存。
    */
   serverBaseUrl: string | null;
   serverApiKey: string | null;
@@ -78,27 +73,37 @@ export interface Settings {
    * 的鉴权凭据。本地模式存本机设置文件；展览模式只留浏览器会话内存。
    */
   msToken: string;
+  /**
+   * HuggingFace 访问令牌：hub=hf 时下载 gated/私有模型的凭据（HF_TOKEN）。
+   * 设置项留空时回落 shell 里的标准 HF_TOKEN 环境变量。本地模式存本机
+   * 设置文件；展览模式只留浏览器会话内存。
+   */
+  hfToken: string;
   /** system 提示词库与两个绑定（对话基础 / 研究模式） */
   systemPrompts: SystemPromptsState;
+  /**
+   * hub 来源：训练/部署等任务子进程的模型与数据集下载、技能清单归属 hub。
+   * TRAINBENCH_HUB 环境变量优先于此字段（集成部署启动时锁死）；这里只是
+   * 无 env 时的偏好。服务端每次 spawn / 列技能现读，切换即时生效。
+   */
+  hub: HubMode;
 }
 
 const DEFAULTS: Settings = {
   tipsEnabled: true,
-  tipsInterval: 12,
-  tipsBeginnerOnly: false,
   locale: 'zh',
   theme: 'system',
   colorSchemes: defaultColorSchemes(),
-  aiEnabled: true,
   aiConfirmBeforeApply: true,
   aiModel: '',
-  autoOpenOutput: false,
   msToken: '',
+  hfToken: '',
   pythonPath: null,
   serverBaseUrl: null,
   serverApiKey: null,
   chatDefaults: { temperature: 0.7, topP: 0.8, maxTokens: 8192, thinking: 'mid' },
   systemPrompts: PRESET_SYSTEM_PROMPTS,
+  hub: 'ms',
 };
 
 /** 旧 localStorage 键：迁移用（读一次即弃，机器侧成为唯一事实源） */
@@ -113,6 +118,8 @@ function mergeSaved(saved: unknown): Settings {
     s.systemPrompts && Array.isArray(s.systemPrompts.prompts) && s.systemPrompts.prompts.length
       ? { ...DEFAULTS.systemPrompts, ...s.systemPrompts }
       : DEFAULTS.systemPrompts;
+  /* 预设改名迁移：旧副本条目对齐当前出厂形态、绑定归一（systemPrompts.migrateSystemPrompts） */
+  systemPrompts = migrateSystemPrompts(systemPrompts);
   if (!systemPrompts.prompts.some((p) => p.id === systemPrompts.baseId)) {
     systemPrompts = { ...systemPrompts, baseId: systemPrompts.prompts[0].id };
   }
@@ -123,11 +130,13 @@ function mergeSaved(saved: unknown): Settings {
   const locale: UiLocale = s.locale === 'en' ? 'en' : 'zh';
   const theme: UiTheme =
     s.theme === 'light' || s.theme === 'dark' || s.theme === 'system' ? s.theme : 'system';
+  const hub: HubMode = s.hub === 'hf' ? 'hf' : 'ms';
   const msToken = typeof s.msToken === 'string' ? s.msToken : '';
+  const hfToken = typeof s.hfToken === 'string' ? s.hfToken : '';
   const serverBaseUrl = typeof s.serverBaseUrl === 'string' ? s.serverBaseUrl : null;
   const serverApiKey = typeof s.serverApiKey === 'string' ? s.serverApiKey : null;
   const colorSchemes = normalizeColorSchemes(s.colorSchemes);
-  return { ...DEFAULTS, ...s, locale, theme, colorSchemes, msToken, serverBaseUrl, serverApiKey, chatDefaults, systemPrompts };
+  return { ...DEFAULTS, ...s, locale, theme, hub, colorSchemes, msToken, hfToken, serverBaseUrl, serverApiKey, chatDefaults, systemPrompts };
 }
 
 interface SettingsCtx {
@@ -159,7 +168,7 @@ export function SettingsProvider({ children }: { children: React.ReactNode }) {
   const [mode, setMode] = useState<'normal' | 'expo' | null>(null);
 
   /*
-   * boot：拉启动模式（服务端 SWIFT_WEBUI_MODE 的唯一转述）。拉不到当
+   * boot：拉启动模式（服务端 TRAINBENCH_MODE 的唯一转述）。拉不到当
    * normal——连服务端都没响应时谈模式区分没有意义。
    */
   useEffect(() => {

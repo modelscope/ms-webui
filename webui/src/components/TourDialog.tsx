@@ -4,7 +4,7 @@ import { useT } from '@/i18n';
 import { useSettings } from '@/settings/SettingsContext';
 
 /** 「已看过导览」标记（非敏感，落 localStorage；展览模式无导览） */
-const TOUR_KEY = 'swift-webui.tour-done';
+const TOUR_KEY = 'trainbench.tour-done';
 
 /** 每步锚到真实界面元素上（Sidebar 的 data-tour 标记），找不到则居中降级 */
 const STEPS = [

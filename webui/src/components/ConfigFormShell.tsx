@@ -44,7 +44,7 @@ export function ConfigFormShell({
   module: ModuleMeta;
   title: string;
   desc?: string;
-  sections: Array<{ title: string; extra?: ReactNode; content: ReactNode }>;
+  sections: Array<{ title: string; hint?: ReactNode; extra?: ReactNode; content: ReactNode }>;
   preview: string;
   side?: ReactNode;
   warning?: string;
@@ -78,9 +78,9 @@ export function ConfigFormShell({
   const { t } = useT();
   const [assistantOpen, setAssistantOpen] = useState(false);
 
-  /* AI 预填跳转而来：mount 即打开助手（尊重 AI 功能开关与字段可用性） */
+  /* AI 预填跳转而来：mount 即打开助手（尊重字段可用性） */
   useEffect(() => {
-    if (assistantAutoOpen && settings.aiEnabled && fields.length > 0) setAssistantOpen(true);
+    if (assistantAutoOpen && fields.length > 0) setAssistantOpen(true);
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, []);
 
@@ -103,7 +103,7 @@ export function ConfigFormShell({
         extra={
           <>
             {/* 助手摆在两个提交按钮前面：它是提交之前的事，而且得比「提交运行」低一级 */}
-            {settings.aiEnabled && fields.length > 0 && (
+            {fields.length > 0 && (
               <Hint title={t('shell.askConfig')}>
                 <Button
                   variant={assistantOpen ? 'secondary' : 'ghost'}
@@ -130,7 +130,7 @@ export function ConfigFormShell({
               </div>
             )}
             {sections.map((s) => (
-              <Panel key={s.title} title={s.title} extra={s.extra}>
+              <Panel key={s.title} title={s.title} hint={s.hint} extra={s.extra}>
                 {s.content}
               </Panel>
             ))}

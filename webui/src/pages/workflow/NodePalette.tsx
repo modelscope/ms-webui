@@ -62,9 +62,16 @@ export function NodePalette({ onAdd }: { onAdd: (typeKey: string) => void }) {
 
 function PaletteItem({ def, onAdd }: { def: NodeTypeDef; onAdd: (k: string) => void }) {
   const { t } = useT();
-  /** 端口类型比个数有用：知道要接什么才知道往哪拖 */
-  const io = (ps: NodeTypeDef['inputs']) =>
-    ps.length ? ps.map((p) => t(PORT_TYPES[p.type].label)).join(' + ') : '—';
+  /** 每口一行「类型：作用」——类型说接什么，registry 的 role 说这根线在算法里干什么；
+   *  块内 grid 两列：端口名取最宽值对齐，解释列跟着对齐 */
+  const portLines = (ps: NodeTypeDef['inputs']) => (
+    <div className="grid grid-cols-[max-content_1fr] gap-x-2 gap-y-0.5">
+      {ps.flatMap((p) => [
+        <span key={p.key} className="flex-none">{t(PORT_TYPES[p.type].label)}</span>,
+        <span key={`${p.key}-role`} className="opacity-75">{p.role || '—'}</span>,
+      ])}
+    </div>
+  );
 
   return (
     <Hint
@@ -72,8 +79,20 @@ function PaletteItem({ def, onAdd }: { def: NodeTypeDef; onAdd: (k: string) => v
       title={
         <div className="text-xs leading-[18px]">
           {def.hint && <div className="mb-0.5">{t(def.hint)}</div>}
-          <div className="opacity-70">
-            {t('wf.paletteIo', { in: io(def.inputs), out: io(def.outputs) })}
+          <div className="mt-1 space-y-1.5">
+            {/* 空「入/出」侧整块省略：纯出口组件（数据集）显示「入 —」是噪音 */}
+            {def.inputs.length > 0 && (
+              <div>
+                <div className="font-medium">{t('wf.paletteIoIn')}</div>
+                {portLines(def.inputs)}
+              </div>
+            )}
+            {def.outputs.length > 0 && (
+              <div>
+                <div className="font-medium">{t('wf.paletteIoOut')}</div>
+                {portLines(def.outputs)}
+              </div>
+            )}
           </div>
         </div>
       }

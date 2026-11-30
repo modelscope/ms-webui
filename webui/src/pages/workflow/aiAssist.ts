@@ -23,6 +23,17 @@ import type { RegistryComponent, RegistryParam, RegistryPort } from './registryN
 export { paramsOf } from './nodeTypes';
 
 /**
+ * 画布上的自定义名（node.name）优先。给 AI 的上下文用「别名（类型名）」形态：
+ * 别名是用户眼里的它，类型名是模型认识的结构，两边都对得上。
+ */
+function displayLabelOf(node: GraphNode | undefined, t: TFn): string {
+  const typeLabel = nodeLabel(NODE_TYPES[node?.type ?? ''], t);
+  const custom = node?.name?.trim();
+  if (!custom || custom === typeLabel) return typeLabel;
+  return typeLabel ? `${custom}（${typeLabel}）` : custom;
+}
+
+/**
  * 编排页的 AI 协助层。
  *
  * 这里放三样东西：AI 能提出的动作类型（AiAction）、离线剧本（无可用模型
@@ -105,14 +116,14 @@ export function nodeIntro(node: GraphNode, ctx: AiContext, t: TFn): FlowMessage 
   const def = NODE_TYPES[node.type];
   const upstream = ctx.edges
     .filter((e) => e.to === node.id)
-    .map((e) => nodeLabel(NODE_TYPES[ctx.nodes.find((n) => n.id === e.from)?.type ?? ''], t))
+    .map((e) => displayLabelOf(ctx.nodes.find((n) => n.id === e.from), t))
     .filter(Boolean);
   const downstream = ctx.edges
     .filter((e) => e.from === node.id)
-    .map((e) => nodeLabel(NODE_TYPES[ctx.nodes.find((n) => n.id === e.to)?.type ?? ''], t))
+    .map((e) => displayLabelOf(ctx.nodes.find((n) => n.id === e.to), t))
     .filter(Boolean);
 
-  const lines = [t('wf.aiNodeIntroTitle', { label: nodeLabel(def, t), hint: def.hint ? t(def.hint) : '' })];
+  const lines = [t('wf.aiNodeIntroTitle', { label: displayLabelOf(node, t), hint: def.hint ? t(def.hint) : '' })];
   lines.push(
     upstream.length
       ? t('wf.aiUpstream', { list: [...new Set(upstream)].join(t('wf.listSep')) })
@@ -221,7 +232,7 @@ export function askAi(question: string, ctx: AiContext, t: TFn): FlowMessage {
     const ps = paramsOf(node);
     return reply(
       t('wf.aiNodeFallback', {
-        label: nodeLabel(def, t),
+        label: displayLabelOf(node, t),
         params: ps.map((p) => `· ${p.label} = ${p.value}`).join('\n'),
         hint: def.hint ? t(def.hint) : '—',
       }),
@@ -253,7 +264,7 @@ export function describeAction(a: AiAction, nodes: GraphNode[], t: TFn): { label
 function actionLabel(a: AiAction, nodes: GraphNode[], t: TFn): string {
   if (a.kind === 'param') {
     const n = nodes.find((x) => x.id === a.nodeId);
-    const label = n ? nodeLabel(NODE_TYPES[n.type], t) : a.nodeId;
+    const label = n ? displayLabelOf(n, t) : a.nodeId;
     const cur = n ? paramValue(n, a.label) : undefined;
     return t('wf.aiActParam', {
       label,
@@ -366,7 +377,10 @@ export function graphContextText(ctx: AiContext, t?: TFn): string {
     const params = paramsOf(n)
       .map((p) => `${p.label}=${p.value}`)
       .join(', ');
-    lines.push(`- 节点 ${n.id}（${def?.label ?? n.type}）${params ? `：${params}` : ''}`);
+    /* 自定义名在前、类型名在后：模型引用节点时两边都对得上 */
+    const custom = n.name?.trim();
+    const label = custom ? `${custom}（${def?.label ?? n.type}）` : def?.label ?? n.type;
+    lines.push(`- 节点 ${n.id}（${label}）${params ? `：${params}` : ''}`);
   }
   for (const e of ctx.edges) {
     lines.push(`- 连线 ${e.from}:${e.fromPort} -> ${e.to}:${e.toPort}`);
@@ -552,6 +566,25 @@ export function useFlowAiChat({
       },
     ]);
     return auto;
+  };
+
+  /* 离线剧本回复的出卡口：带提议时同样遵守免确认语义——非控制类提议在
+   * auto（偏好关闭且页面给了应用回调）时真落图并把卡标成已应用；控制类
+   * （启停）是重操作，不因免确认自动执行（与引擎 flow_control 审批同语
+   * 义），保持 pending 由用户点。副作用在 setState 外完成：updater 会被
+   * StrictMode 双调，落图动作不能放进 updater 里。 */
+  const pushScripted = (scripted: FlowMessage) => {
+    if (!scripted.actions?.length) {
+      setMessages((ms) => [...ms, scripted]);
+      return;
+    }
+    const auto = confirmRef.current === false && !!actionRef.current;
+    const states = scripted.actions.map((a) => {
+      if (!auto || a.kind === 'control') return 'pending' as ActionState;
+      actionRef.current!(a);
+      return 'applied' as ActionState;
+    });
+    setMessages((ms) => [...ms, { ...scripted, states }]);
   };
 
   /*
@@ -880,14 +913,15 @@ export function useFlowAiChat({
     const conv = convId || `wf${Date.now().toString(36)}`;
     if (conv !== convId) setConvId(conv);
     const title = text.length > 16 ? `${text.slice(0, 16)}…` : text;
-    pushChat(conv, title);
+    /* 会话归属编排页：只在画布助手/节点检查器的清单里可见，不进对话页 */
+    pushChat(conv, title, 'workflow');
     setMessages((ms) => [...ms, userMessage(text)]);
     /*
      * 无可用模型：回落离线剧本（不提交引擎、不落盘）——画布不空转是编排页
      * 的既有兜底，引擎化的前提是有模型。
      */
     if (!model) {
-      setMessages((ms) => [...ms, askAi(text, ctxRef.current(), t)]);
+      pushScripted(askAi(text, ctxRef.current(), t));
       return;
     }
     setStreaming(true);

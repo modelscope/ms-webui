@@ -246,8 +246,18 @@
     padding: 0;
   }
 
+  /*
+   * 外壳自管滚动（滚动收敛在 main 内），文档层不允许出现第二条滚动链：
+   * 任何 absolute 元素逃出裁剪链把 html 撑高时（如 sr-only legend 无
+   * positioned 祖先），滚轮会滚走整个 AppLayout，露出 body 底色成「蓝屏」。
+   */
+  html,
   body {
-    @apply bg-titlebar text-foreground font-sans antialiased;
+    overflow: hidden;
+  }
+
+  body {
+    @apply bg-background text-foreground font-sans antialiased;
   }
 
   /* 数字等宽对齐，避免指标更新时宽度抖动。 */

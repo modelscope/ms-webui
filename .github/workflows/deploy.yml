@@ -1,6 +1,6 @@
 name: Deploy to host
 
-# Push-to-deploy for the hosted ms-webui (expo mode). The webui is one program —
+# Push-to-deploy for the hosted TrainBench (expo mode). TrainBench is one program —
 # frontend + task executors in a vite server — so deployment means shipping the source
 # tree to a persistent host and restarting the systemd unit there; a static host
 # (GitHub Pages) cannot run it. Host provisioning is done once via deploy/server-setup.sh.
@@ -35,11 +35,11 @@ jobs:
 
       - name: Rsync source to the host
         run: |
-          ssh "${{ secrets.DEPLOY_USER }}@${{ secrets.DEPLOY_HOST }}" 'mkdir -p /opt/ms-webui/webui /opt/ms-webui/deploy'
+          ssh "${{ secrets.DEPLOY_USER }}@${{ secrets.DEPLOY_HOST }}" 'mkdir -p /opt/trainbench/webui /opt/trainbench/deploy'
           rsync -az --delete \
             --exclude node_modules --exclude dist --exclude .temp \
-            webui/ "${{ secrets.DEPLOY_USER }}@${{ secrets.DEPLOY_HOST }}:/opt/ms-webui/webui/"
-          rsync -az deploy/ "${{ secrets.DEPLOY_USER }}@${{ secrets.DEPLOY_HOST }}:/opt/ms-webui/deploy/"
+            webui/ "${{ secrets.DEPLOY_USER }}@${{ secrets.DEPLOY_HOST }}:/opt/trainbench/webui/"
+          rsync -az deploy/ "${{ secrets.DEPLOY_USER }}@${{ secrets.DEPLOY_HOST }}:/opt/trainbench/deploy/"
 
       - name: Install deps and restart the service
-        run: ssh "${{ secrets.DEPLOY_USER }}@${{ secrets.DEPLOY_HOST }}" 'bash /opt/ms-webui/deploy/deploy.sh'
+        run: ssh "${{ secrets.DEPLOY_USER }}@${{ secrets.DEPLOY_HOST }}" 'bash /opt/trainbench/deploy/deploy.sh'

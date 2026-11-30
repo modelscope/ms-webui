@@ -1,5 +1,5 @@
 /**
- * 编排页常驻会话的 webui 后端客户端。
+ * 编排页常驻会话的 TrainBench 后端客户端。
  *
  * 后端是 vite dev server 的会话管理器（见 vite.config.ts）：一 workflow key
  * 对应一个常驻 `python -m swift.dev.webui.session` 子进程，模型/数据集/
@@ -271,6 +271,8 @@ export interface PreviewLaneSummary {
 export interface PreviewReply {
   ok: boolean;
   error?: string;
+  /** 结构化失败原因：no_output = 该节点没跑过，前端换引导文案而非裸错误 */
+  reason?: string;
   node?: string;
   type?: string;
   lanes?: Record<string, PreviewLaneSummary>;

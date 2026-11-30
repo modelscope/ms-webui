@@ -1,29 +1,32 @@
 #!/usr/bin/env node
 // Bundle skills into public/skills/ before build/publish:
-//   public/skills/swift/       <- the swift repo's skills/ folder (the swift-usage skill)
-//   public/skills/modelscope/  <- the skills/ folders of github.com/modelscope/modelscope-skills
+//   public/skills/swift/        <- the swift repo's skills/ folder (the swift-usage skill)
+//   public/skills/modelscope/   <- the skills/ folders of github.com/modelscope/modelscope-skills
+//   public/skills/huggingface/  <- github.com/huggingface/skills (the hub toggle's hf-side source)
 //
 // Sources: when running inside the swift checkout (web-ui-v5/webui with ../../skills present)
 // the local folder is copied directly — instant and reflects uncommitted edits. Otherwise the
 // swift repo is cloned (shallow, at SWIFT_SKILLS_REF when given) and its skills/ copied; that
-// is the publish path for the standalone webui repo. modelscope-skills is always cloned
-// (MODELSCOPE_SKILLS_REF overrides the default branch). A failed clone fails the script:
-// a release bundle silently missing its skills is worse than no release.
+// is the publish path for the standalone TrainBench repo. modelscope-skills and huggingface skills
+// are always cloned (MODELSCOPE_SKILLS_REF / HF_SKILLS_REF override the default branch). A
+// failed clone fails the script: a release bundle silently missing its skills is worse than
+// no release.
 import { cpSync, existsSync, mkdirSync, rmSync, mkdtempSync } from 'node:fs';
 import { join, dirname, sep } from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { spawnSync } from 'node:child_process';
 import { tmpdir } from 'node:os';
 
-const webuiRoot = dirname(fileURLToPath(import.meta.url));
-const target = join(webuiRoot, '..', 'public', 'skills');
-const localSwiftSkills = join(webuiRoot, '..', '..', '..', 'skills');
+const trainbenchRoot = dirname(fileURLToPath(import.meta.url));
+const target = join(trainbenchRoot, '..', 'public', 'skills');
+const localSwiftSkills = join(trainbenchRoot, '..', '..', '..', 'skills');
 const SWIFT_REPO_URL = process.env.SWIFT_SKILLS_REPO || 'https://github.com/modelscope/ms-swift';
 const MS_SKILLS_URL = process.env.MODELSCOPE_SKILLS_REPO || 'https://github.com/modelscope/modelscope-skills';
+const HF_SKILLS_URL = process.env.HF_SKILLS_REPO || 'https://github.com/huggingface/skills';
 
 /** Shallow-clone `url` (optionally at `ref`) into a fresh temp dir; returns the checkout path. */
 function shallowClone(url, label, ref) {
-  const dir = mkdtempSync(join(tmpdir(), `webui-skills-${label}-`));
+  const dir = mkdtempSync(join(tmpdir(), `TrainBench-skills-${label}-`));
   const args = ['clone', '--depth', '1'];
   if (ref) args.push('--branch', ref);
   args.push(url, dir);
@@ -74,7 +77,20 @@ function fetchModelscopeSkills() {
   copyTree(src, dst);
 }
 
+function fetchHuggingfaceSkills() {
+  const dst = join(target, 'huggingface');
+  const ref = process.env.HF_SKILLS_REF;
+  console.log(`[fetch-skills] huggingface skills: cloning ${HF_SKILLS_URL}${ref ? `@${ref}` : ''}`);
+  const checkout = shallowClone(HF_SKILLS_URL, 'hf-skills', ref);
+  // HF 官方仓的技能可能摆在顶层（每目录一份 SKILL.md）或收在 skills/ 子目录：
+  // 有子目录用之，否则整仓拷——scanSkills 只认含 SKILL.md 的一级子目录，
+  // README/LICENSE/.github 等散件与目录不会混进技能清单。
+  const src = join(checkout, 'skills');
+  copyTree(existsSync(src) ? src : checkout, dst);
+}
+
 rmSync(target, { recursive: true, force: true });
 fetchSwiftSkills();
 fetchModelscopeSkills();
+fetchHuggingfaceSkills();
 console.log(`[fetch-skills] bundled into ${target}`);

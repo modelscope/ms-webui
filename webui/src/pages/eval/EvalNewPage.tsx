@@ -4,13 +4,12 @@ import { FlaskConical } from 'lucide-react';
 import { toast } from 'sonner';
 import { ConfigFormShell } from '@/components/ConfigFormShell';
 import type { ConfigField } from '@/components/PageAssistant';
-import { Field, FieldStack, NumberInput, SegmentedControl, SelectInput } from '@/components/FormField';
-import { SearchSelect, TagInput, type SearchOption } from '@/components/SearchSelect';
+import { Field, FieldStack, NumberInput, SelectInput } from '@/components/FormField';
+import { TagInput, type SearchOption } from '@/components/SearchSelect';
 import { Input } from '@/components/ui/input';
 import { Button } from '@/components/ui/button';
 import { MODULES } from '@/theme/modules';
 import { listModels, type ModelConfig } from '@/api/models';
-import { listCatalog, modelOption, listCkptCatalog, ckptOption, useCkptModelField, type CatalogEntry } from '@/api/catalog';
 import { listPlugins } from '@/api/plugins';
 import {
   listEvalDatasets,
@@ -18,7 +17,6 @@ import {
   startEval,
   type EvalDatasetInfo,
   type EvalItem,
-  type EvalLocalTarget,
 } from '@/api/eval';
 import { pushRecent } from '@/store/recent';
 import { prefillIntro, usePrefill } from '@/store/prefill';
@@ -44,11 +42,15 @@ function fromStoredItem(it: EvalItem): EvalItem {
   };
 }
 
+/* 部署页产出的本机实例在 models.json 里的登记标记；评测的被测模型只认它 */
+const DEPLOYED_NOTE = 'swift 部署';
+
 /**
- * 新建评测。被测模型只能选模型配置（models.json）里的条目——评测走 swift eval
- * 的 api 模式（--eval_url 指向该条目的端点），本地不加载任何模型。评测集来自
- * EvalScope 的数据集注册表（可搜索）；选中即展开首段描述与子集勾选（部分勾选
- * 经 --eval_dataset_args 下传），每集可独立设「只评前 N 条」。
+ * 新建评测。评测依附部署：被测模型只能选部署页产出的本机实例（models.json 里
+ * note=swift 部署 的条目）——评测走 swift eval 的 api 模式（--eval_url 指向该
+ * 实例的端点），本地不加载任何模型。评测集来自 EvalScope 的数据集注册表（可
+ * 搜索）；选中即展开首段描述与子集勾选（部分勾选经 --eval_dataset_args 下传），
+ * 每集可独立设「只评前 N 条」。
  */
 export function EvalNewPage() {
   const { t } = useT();
@@ -66,36 +68,15 @@ export function EvalNewPage() {
   const [extraArgs, setExtraArgs] = useState('');
   const [submitting, setSubmitting] = useState(false);
   const [pluginOptions, setPluginOptions] = useState<SearchOption[]>([]);
-  /*
-   * 本地直评（autoresearch 的训后 checkpoint 评测主用；这里是最小手填入口）：
-   * 底座 + adapters 直接评，不连端点。与 api 模式互斥，评测集选择共用。
-   */
-  const [localMode, setLocalMode] = useState(false);
-  const [baseModel, setBaseModel] = useState('');
-  const [adapters, setAdapters] = useState('');
-  const [gpus, setGpus] = useState('');
-  /* 本地直评底座候选：注册表模型 + 本机训练 ckpt；选中联动与断点名回显由 useCkptModelField 处理 */
-  const [baseOptions, setBaseOptions] = useState<SearchOption[]>([]);
-  const ckptField = useCkptModelField(setBaseModel, setAdapters);
 
   useEffect(() => {
     listModels()
       .then((configs) => {
         setModels(configs);
-        setModelId((prev) => prev || configs[0]?.id || '');
+        /* 默认选中第一个部署实例：评测只认部署条目（note=swift 部署） */
+        setModelId((prev) => prev || configs.find((m) => m.note === DEPLOYED_NOTE)?.id || '');
       })
       .catch((e) => toast.error(String(e)));
-    /*
-     * 本地直评底座候选一次装配：注册表模型与本机 ckpt 两路到齐拼接，ckpt 排前
-     * （空关键词截前 50）；先行各自 set 会互相覆盖。失败退空数组不拦另一路。
-     */
-    void Promise.all([
-      listCatalog().then((c) => c.models).catch(() => [] as CatalogEntry[]),
-      listCkptCatalog(),
-    ]).then(([models, ckpts]) => {
-      setBaseOptions([...ckpts.map(ckptOption), ...models.map(modelOption)]);
-      ckptField.setCheckpoints(ckpts);
-    });
     listEvalDatasets()
       .then(setDatasets)
       .catch((e) => toast.error(String(e)));
@@ -108,7 +89,7 @@ export function EvalNewPage() {
 
   /*
    * 「以此为模板新建」入口：?from=<任务 id> 预填被测模型与评测集（含每集的
-   * limit）。任务不存在（webui 重启后内存表清空）时静默退化为普通新建；
+   * limit）。任务不存在（TrainBench 重启后内存表清空）时静默退化为普通新建；
    * listModels 的默认选中不会覆盖这里设的 modelId（它的 setModelId 只在
    * prev 为空时生效）。
    */
@@ -227,42 +208,10 @@ export function EvalNewPage() {
   };
 
   const model = models.find((m) => m.id === modelId);
-
-  /* 本地直评目标：adapters/gpus 都是空白或逗号分隔的多值 */
-  const localTarget: EvalLocalTarget | undefined = localMode
-    ? {
-        model: baseModel.trim(),
-        ...(adapters.trim()
-          ? { adapters: adapters.split(/[\s,]+/).map((a) => a.trim()).filter(Boolean) }
-          : {}),
-        ...(gpus.trim()
-          ? {
-              gpus: gpus
-                .split(/[\s,]+/)
-                .map(Number)
-                .filter((n) => Number.isInteger(n) && n >= 0),
-            }
-          : {}),
-      }
-    : undefined;
+  /* 被测模型候选 = 部署页产出的本机实例（评测依附部署，见组件头注释） */
+  const deployedModels = models.filter((m) => m.note === DEPLOYED_NOTE);
 
   const preview = useMemo(() => {
-    /* 本地直评：--model 底座 + --adapters checkpoint，无 eval_url */
-    if (localMode) {
-      if (!baseModel.trim() || !items.length) {
-        return t('ev.cmdHintLocal');
-      }
-      const tail =
-        (adapters.trim() ? ` \\\n    --adapters ${adapters.split(/[\s,]+/).filter(Boolean).join(' ')}` : '') +
-        (gpus.trim() ? `  # CUDA_VISIBLE_DEVICES=${gpus}` : '');
-      return [
-        t('ev.cmdLocalNote'),
-        ...items.map(
-          (it) =>
-            `swift eval \\\n    --model ${baseModel.trim()}${tail} \\\n    --eval_dataset ${it.dataset}` + itemTail(it),
-        ),
-      ].join('\n\n');
-    }
     if (!model || !items.length) {
       return t('ev.cmdHintApi');
     }
@@ -280,14 +229,10 @@ export function EvalNewPage() {
           `\n    --eval_dataset ${it.dataset}` + itemTail(it) + tail,
       ),
     ].join('\n\n');
-  }, [localMode, baseModel, adapters, gpus, model, items, datasets, plugins, extraArgs, t]);
+  }, [model, items, datasets, plugins, extraArgs, t]);
 
   const submit = async () => {
-    if (localMode && !baseModel.trim()) {
-      toast.error(t('ev.errBase'));
-      return;
-    }
-    if (!localMode && (!modelId || !model)) {
+    if (!modelId || !model) {
       toast.error(t('ev.errModel'));
       return;
     }
@@ -298,7 +243,7 @@ export function EvalNewPage() {
     setSubmitting(true);
     try {
       const id = await startEval({
-        ...(localMode ? { local: localTarget } : { modelId }),
+        modelId,
         /* subsets 是表单态；后端只认 datasetArgs（部分勾选时才有） */
         items: items.map((it) => {
           const args = argsOf(it);
@@ -313,7 +258,7 @@ export function EvalNewPage() {
       });
       pushRecent({
         id: `eval:${id}`,
-        label: t('ev.taskLabel', { name: localMode ? baseModel.trim() : modelId }),
+        label: t('ev.taskLabel', { name: modelId }),
         path: `/eval/${id}/overview`,
       });
       toast.success(t('ev.started'));
@@ -329,9 +274,9 @@ export function EvalNewPage() {
   const fields: ConfigField[] = [
     {
       key: 'model',
-      label: t('ev.modelUnderTest'),
-      value: localMode ? baseModel : modelId,
-      apply: localMode ? ckptField.onChange : setModelId,
+      label: t('tn.modelLabel'),
+      value: modelId,
+      apply: setModelId,
     },
     {
       key: 'eval_dataset',
@@ -373,67 +318,23 @@ export function EvalNewPage() {
       sections={[
         {
           title: t('ev.modelUnderTest'),
+          /* 问号提示（Panel.hint 渲染成标题旁的 CircleHelp）：评测依附部署的硬约束 */
+          hint: t('ev.deployHint'),
           content: (
             <FieldStack>
-              <Field
-                label={t('ev.method')}
-                hint={t('ev.methodHint')}
-              >
-                <SegmentedControl
-                  value={localMode ? 'local' : 'api'}
-                  onChange={(v) => setLocalMode(v === 'local')}
-                  options={[
-                    { value: 'api', label: t('ev.optApi') },
-                    { value: 'local', label: t('ev.optLocal') },
-                  ]}
-                />
+              <Field label={t('tn.modelLabel')} hint={t('ev.modelHint')}>
+                {deployedModels.length ? (
+                  <SelectInput
+                    value={modelId}
+                    onChange={setModelId}
+                    options={deployedModels.map((m) => ({ value: m.id, label: m.id }))}
+                  />
+                ) : (
+                  <div className="text-muted-foreground text-[13px]">
+                    {t('ev.noModels')}
+                  </div>
+                )}
               </Field>
-              {localMode ? (
-                <>
-                  <Field label={t('exp.baseModel')} hint={t('ev.baseHint')}>
-                    <SearchSelect
-                      value={baseModel}
-                      onChange={ckptField.onChange}
-                      options={baseOptions}
-                      placeholder="Qwen/Qwen2.5-0.5B-Instruct"
-                      display={ckptField.display}
-                    />
-                  </Field>
-                  <Field label={t('ev.adaptersLabel')} hint={t('ev.adaptersHint')}>
-                    <Input
-                      value={adapters}
-                      onChange={(e) => setAdapters(e.target.value)}
-                      placeholder="/root/.../output/v1-20250101-120000"
-                      className="h-8 font-mono text-[13px]"
-                    />
-                  </Field>
-                  <Field label={t('ev.gpusLabel')} hint={t('ev.gpusHint')}>
-                    <Input
-                      value={gpus}
-                      onChange={(e) => setGpus(e.target.value)}
-                      placeholder="0,1"
-                      className="h-8 font-mono text-[13px]"
-                    />
-                  </Field>
-                </>
-              ) : (
-                <Field label={t('tn.modelLabel')} hint={t('ev.modelHint')}>
-                  {models.length ? (
-                    <SelectInput
-                      value={modelId}
-                      onChange={setModelId}
-                      options={models.map((m) => ({
-                        value: m.id,
-                        label: m.note === 'swift 部署' ? `${m.id}${t('ev.deployedSuffix')}` : m.id,
-                      }))}
-                    />
-                  ) : (
-                    <div className="text-muted-foreground text-[13px]">
-                      {t('ev.noModels')}
-                    </div>
-                  )}
-                </Field>
-              )}
               <Field
                 label={t('tn.pluginsLabel')}
                 hint={t('tn.pluginsHint')}

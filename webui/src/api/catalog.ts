@@ -1,7 +1,7 @@
 /**
  * 新建页候选清单（模型/数据集）：真相源是 swift 的两个注册表——
  * MODEL_MAPPING 展开的全部 hub id 与 DATASET_MAPPING 的数据集 id（后端
- * spawn python 探测一次并缓存，swift 新增模型后重启 webui 即自动出现），
+ * spawn python 探测一次并缓存，swift 新增模型后重启 TrainBench 即自动出现），
  * 另并入本机 modelscope 缓存里已下载的模型。清单是「捷径不是白名单」——
  * SearchSelect/TagInput 都接受任意自由输入（本地路径、清单外的 hub id）。
  */
@@ -63,6 +63,19 @@ export function ckptOption(c: CkptEntry): SearchOption {
     label: `${short}:${c.name}`,
     hint: `${c.taskId} · ${tStatic(c.kind === 'lora' ? 'api.ckptLora' : 'api.ckptFull')}`,
   };
+}
+
+/*
+ * 选中值命中本机 ckpt 时的表单落点（deploy/eval/export 三页共用）：
+ * full -> model 填路径；lora -> model 填底座、adapters 填路径。
+ * 未命中返回 null，页面走原逻辑。（train 页已迁 useCkptModelField，
+ * 旧页面仍以本函数消费同一份 CkptEntry 表。）
+ */
+export function ckptPick(map: Record<string, CkptEntry>, value: string): { model: string; adapters?: string } | null {
+  const c = map[value];
+  if (!c) return null;
+  if (c.kind === 'full') return { model: c.path };
+  return { model: c.baseModel ?? '', adapters: c.path };
 }
 
 /*

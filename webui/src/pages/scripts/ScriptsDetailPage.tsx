@@ -3,11 +3,12 @@ import { useNavigate, useParams } from 'react-router-dom';
 import { RotateCw } from 'lucide-react';
 import { ActionButton, TaskDetailShell, MetaCell } from '@/components/TaskDetailShell';
 import { LogViewer } from '@/components/LogViewer';
+import { MODULES } from '@/theme/modules';
 import { PageAssistant } from '@/components/PageAssistant';
 import { useSettings } from '@/settings/SettingsContext';
-import { MODULES } from '@/theme/modules';
 import { mapTaskStatus, type TaskItem } from '@/mock/types';
-import { getScriptLog, listScripts, renameScript, startScript, stopScript, type ScriptTaskInfo } from '@/api/scripts';
+import { getScriptLog, listScripts, renameScript, stopScript, type ScriptTaskInfo } from '@/api/scripts';
+import { renameRecent } from '@/store/recent';
 import { useT } from '@/i18n';
 import { toast } from 'sonner';
 
@@ -23,11 +24,11 @@ function toTaskItem(t: ScriptTaskInfo): TaskItem {
     runner: 'local',
     model: t.script,
     /*
-     * 创建命令：与执行器 spawn 的形态一致（工作空间根 + 解释器现读），
-     * 复制到终端跑的是同一个脚本。args 含空格时逐个加引号还原。
+     * 创建命令：与执行器 spawn 的形态一致（工作空间根 + 解释器现读 + -u
+     * 无缓冲），复制到终端跑的是同一个脚本。args 含空格时逐个加引号还原。
      */
     createCommand: [
-      `$ python ${t.script}`,
+      `$ python -u ${t.script}`,
       ...t.args.map((a) => (/\s/.test(a) ? `    "${a}"` : `    ${a}`)),
     ].join(' \\\n'),
   };
@@ -92,17 +93,13 @@ export function ScriptsDetailPage() {
         tabs={tabs}
         activeTab="log"
         onAssistant={() => setAssistantOpen(true)}
-        /* 重跑：同 script/args 新任务，跳到它的日志页 */
+        /* 重跑：进新建页预填本任务 script/args，改完参数再启动 */
         actions={
           current ? (
             <ActionButton
               icon={<RotateCw />}
               tooltip={t('sc.rerunTip')}
-              onClick={() => {
-                void startScript(current.script, current.args.length ? current.args : undefined)
-                  .then((newId) => navigate(`/scripts/${newId}/log`))
-                  .catch((e) => toast.error(String(e)));
-              }}
+              onClick={() => navigate(`/scripts/new?from=${encodeURIComponent(current.id)}`)}
             >
               {t('sc.rerun')}
             </ActionButton>
@@ -114,6 +111,8 @@ export function ScriptsDetailPage() {
           id
             ? async (_id, name) => {
                 await renameScript(_id, name);
+                /* 侧栏「最近」存的是启动时的标签快照，改名后同步跟手 */
+                renameRecent(`scripts:${_id}`, name);
                 await refresh();
               }
             : undefined

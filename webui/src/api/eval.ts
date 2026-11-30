@@ -1,5 +1,5 @@
 /**
- * 评测任务的 webui 后端客户端。
+ * 评测任务的 TrainBench 后端客户端。
  *
  * 后端是 vite dev server 的任务执行器（见 vite.config.ts）：一个评测任务 =
  * 被测模型（models.json 条目）× 若干评测集，逐集串行跑 swift eval 的 api 模式
@@ -33,7 +33,7 @@ export interface EvalItem {
   datasetArgs?: Record<string, unknown>;
 }
 
-/** 本地直评目标：--model 底座 + --adapters checkpoint，不连端点（autoresearch 主用，评测页可手填） */
+/** 本地直评目标：--model 底座 + --adapters checkpoint，不连端点（Research 主用，评测页可手填） */
 export interface EvalLocalTarget {
   model: string;
   adapters?: string[];
@@ -66,6 +66,8 @@ export interface EvalTaskInfo {
   current: number;
   status: 'starting' | 'running' | 'done' | 'failed' | 'stopped';
   startedAt: string;
+  /** 最近活动时间（日志/重命名刷新）；缺省 = 从未有活动，列表排序兜底 startedAt */
+  updatedAt?: string;
   outputDir: string;
   resultJsonl: string;
   /** 完成后的逐集报告行 */
@@ -116,7 +118,7 @@ export async function stopEval(id: string): Promise<void> {
   if (!res.ok) throw new Error(tStatic('api.stopFailed', { status: res.status }));
 }
 
-/** 重命名：只改 webui 里的显示名，不触碰任务本体与结果文件 */
+/** 重命名：只改 TrainBench 里的显示名，不触碰任务本体与结果文件 */
 export async function renameEval(id: string, name: string): Promise<void> {
   const res = await fetch(`${apiBase()}/api/eval/${encodeURIComponent(id)}`, {
     method: 'PATCH',

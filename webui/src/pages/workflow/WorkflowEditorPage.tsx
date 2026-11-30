@@ -9,7 +9,7 @@ import type { InspectorTab } from './NodeInspector';
 import { FlowAssistant } from './FlowAssistant';
 import type { RunState } from './FlowAssistant';
 import type { AiAction } from './aiAssist';
-import { NODE_TYPES, NODE_W, findPort, findPortOf, nodeDefOf, nodeLabel, paramsOf, serializeNodeParams } from './nodeTypes';
+import { NODE_TYPES, NODE_W, findPort, findPortOf, nodeDefOf, nodeDisplayName, nodeLabel, paramsOf, serializeNodeParams } from './nodeTypes';
 import type { TFn } from './nodeTypes';
 import type { GraphEdge, GraphFrame, GraphNode } from './nodeTypes';
 import { useT } from '@/i18n';
@@ -20,7 +20,7 @@ import { createFlow, getFlow, saveFlow } from '../../api/flows';
 import type { FlowGraph } from '../../api/flows';
 import { upgradeWorkflowGraph } from '../../api/workflow';
 import type { WorkflowNodeDecl, WorkflowUpgradePreview } from '../../api/workflow';
-import { listModels, listMsModels, type ModelConfig } from '../../api/models';
+import { listModels, listMsModels, mergeMsModels, type ModelConfig } from '../../api/models';
 
 import { CodeBlock } from '@/components/CodeBlock';
 import { LogViewer } from '@/components/LogViewer';
@@ -107,6 +107,7 @@ function canvasNodesFromDeclaration(
     return { x: 262, y: 900 + 130 * index };
   };
   return declNodes.map((n, index) => {
+    const prior = original.find((m) => m.id === n.id);
     const { x, y } = positionOf(n.id, index);
     return {
       id: n.id, type: n.type, x, y, status: 'idle' as const,
@@ -118,6 +119,8 @@ function canvasNodesFromDeclaration(
         ptype: NODE_TYPES[n.type]?.params.find((p) => p.label === label)?.ptype,
       })),
       ...(n.code ? { code: n.code } : {}),
+      /* 自定义名只活在画布上（不进声明）：升级重建时从旧节点带回来，别冲掉 */
+      ...(prior?.name ? { name: prior.name } : {}),
     };
   });
 }
@@ -268,13 +271,9 @@ export function WorkflowEditorPage() {
           listModels(),
           msToken ? listMsModels().catch(() => null) : Promise.resolve(null),
         ]);
-        const msConfigs: ModelConfig[] = (ms?.models ?? []).map((m) => ({
-          id: m.model,
-          baseUrl: 'https://api-inference.modelscope.cn/v1',
-          model: m.model,
-        }));
-        setMsModelIds(new Set(msConfigs.map((c) => c.id)));
-        const merged = [...msConfigs, ...configs];
+        setMsModelIds(new Set((ms?.models ?? []).map((m) => m.model)));
+        /* 手动添加的 MS 推理条目与热度清单去重合并（重合只显示一次） */
+        const merged = mergeMsModels(ms, configs);
         setModelConfigs(merged);
         setAiModel((prev) => prev || ms?.default || merged[0]?.id || '');
       } catch {
@@ -419,8 +418,6 @@ export function WorkflowEditorPage() {
     if (flowId) return;
     restoreSession(preset.key);
   }, [flowId, preset.key]);
-  /** 单点运行结束后自动摊开输出面板的目标节点（settings.autoOpenOutput） */
-  const openOnDone = useRef<string | null>(null);
   /** 变一下就让画布重新 fit，切示例时用 */
   const [fitSignal, setFitSignal] = useState(0);
   const seq = useRef(100);
@@ -559,7 +556,6 @@ export function WorkflowEditorPage() {
     setRunId(null);
     setActiveEdges(null);
     setUsedEdges([]);
-    openOnDone.current = null;
     setPreset(p);
     const fresh = clonePreset(p);
     setGraph(fresh);
@@ -621,6 +617,24 @@ export function WorkflowEditorPage() {
           if (![...(def?.inputs ?? []), ...(def?.outputs ?? [])].some((p) => p.type === 'CTRL')) return n;
           const flipped = n.portSides?.after === 'right' && n.portSides?.then === 'left';
           return flipped ? { ...n, portSides: undefined } : { ...n, portSides: { after: 'right', then: 'left' } };
+        }),
+      );
+    });
+
+  /*
+   * 自定义组件名：空值视为清除（回落类型默认名）。只动显示层——
+   * YAML/代码的 step 名仍按 type 派生，改名不产生结构 diff。
+   */
+  const renameNode = (id: string, name: string) =>
+    guard(() => {
+      setNodes((ns) =>
+        ns.map((n) => {
+          if (n.id !== id) return n;
+          const v = name.trim();
+          const next = { ...n };
+          if (v) next.name = v;
+          else delete next.name;
+          return next;
         }),
       );
     });
@@ -845,8 +859,6 @@ export function WorkflowEditorPage() {
       activeRun.current = null;
       /* runId 故意保留：输出页的 preview 继续打这个常驻会话。 */
       setRunState('idle');
-      const outputTarget = openOnDone.current;
-      openOnDone.current = null;
       if (!runEnd || runEnd.state === 'failed') {
         setLogOpen(true);
         toast.error(runEnd?.error ?? t('wf.runFailedToast'));
@@ -854,7 +866,6 @@ export function WorkflowEditorPage() {
         toast.warning(t('wf.stoppedToast'));
       } else {
         toast.success(t('wf.runDoneToast'));
-        if (outputTarget) openInspector(outputTarget, 'output');
       }
     };
     void tick();
@@ -941,7 +952,6 @@ export function WorkflowEditorPage() {
     setNodes((ns) => ns.map((n) => n.status === 'idle' ? n : { ...n, status: 'idle' }));
     setActiveEdges([]);
     setUsedEdges([]);
-    openOnDone.current = target && settings.autoOpenOutput ? target : null;
     setSubmitTarget(target ?? '');
     /* 占位行：会话启动（含冷启动 bootstrap）期间日志面板不空转，首轮轮询
      * 拉回真实日志后自然覆盖 */
@@ -965,7 +975,6 @@ export function WorkflowEditorPage() {
         poll(submission, generation);
       } catch (error) {
         if (pollGeneration.current !== generation) return;
-        openOnDone.current = null;
         setRunState('idle');
         toast.error(String(error));
       } finally {
@@ -1158,7 +1167,7 @@ export function WorkflowEditorPage() {
     }
     const idx = paramsOf(target).findIndex((p) => p.label === a.label);
     if (idx < 0) {
-      toast.warning(t('wf.paramMissing', { label: nodeLabel(NODE_TYPES[target.type], t), param: a.label }));
+      toast.warning(t('wf.paramMissing', { label: nodeDisplayName(target, NODE_TYPES[target.type], t), param: a.label }));
       return;
     }
     setParamAt(a.nodeId, idx, a.to);
@@ -1243,18 +1252,16 @@ export function WorkflowEditorPage() {
           <Button variant="outline" size="sm" className="rounded-full" onClick={saveFlowNow}>
             <Save /> {t('wf.saveFlow')}
           </Button>
-          {settings.aiEnabled && (
-            <Hint title={t('wf.askGraphHint')}>
-              <Button
-                variant={assistantOpen ? 'secondary' : 'ghost'}
-                size="sm"
-                className="rounded-full"
-                onClick={() => setAssistantOpen(true)}
-              >
-                <Bot /> {t('wf.assistant')}
-              </Button>
-            </Hint>
-          )}
+          <Hint title={t('wf.askGraphHint')}>
+            <Button
+              variant={assistantOpen ? 'secondary' : 'ghost'}
+              size="sm"
+              className="rounded-full"
+              onClick={() => setAssistantOpen(true)}
+            >
+              <Bot /> {t('wf.assistant')}
+            </Button>
+          </Hint>
           {/* 运行控制面唯一入口：运行中暂停/停止，暂停中恢复/停止。
               助手抽屉不再重复这套按钮，AI 提议的启停卡也走同一个 control() */}
           {runState === 'running' || runState === 'paused' ? (
@@ -1345,7 +1352,6 @@ export function WorkflowEditorPage() {
             selected={selected}
             fitSignal={fitSignal}
             viewCenterRef={viewCenter}
-            aiEnabled={settings.aiEnabled}
             onSelect={selectNode}
             onMoveNode={(id, x, y) =>
               setNodes((ns) => ns.map((n) => (n.id === id ? { ...n, x, y } : n)))
@@ -1362,6 +1368,7 @@ export function WorkflowEditorPage() {
             onDuplicate={duplicate}
             onDelete={remove}
             onFlipNode={flipNode}
+            onRenameNode={renameNode}
           />
           {inspectorOpen && selectedNode && (
             <NodeInspector
@@ -1372,7 +1379,6 @@ export function WorkflowEditorPage() {
               presetLabel={displayName}
               running={submitting || runState === 'running'}
               submitting={submitTarget === selectedNode.id}
-              aiEnabled={settings.aiEnabled}
               confirmBeforeApply={settings.aiConfirmBeforeApply}
               tab={inspectorTab}
               sessionId={runId ?? undefined}
@@ -1384,6 +1390,7 @@ export function WorkflowEditorPage() {
               onParamChange={setParamAt}
               onAction={applyAction}
               onTabChange={setInspectorTab}
+              onRename={renameNode}
             />
           )}
         </div>

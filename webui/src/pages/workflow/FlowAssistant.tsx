@@ -142,7 +142,11 @@ export function FlowAssistant({
             onChange={switchConv}
             options={[
               { value: '', label: t('assistant.newSession') },
-              ...chats.map((c) => ({ value: c.id, label: c.title })),
+              /* 只列编排页归属的会话（互不串门、不进对话页）；当前挂着但不在
+                 清单里的（首页 AI 创建带来的续聊）补一项，切走后还能切回 */
+              ...chats
+                .filter((c) => c.page === 'workflow' || c.id === convId)
+                .map((c) => ({ value: c.id, label: c.title })),
             ]}
             disabled={streaming}
             className="text-muted-foreground h-7 flex-1 gap-1.5 truncate border-0 px-2 text-xs shadow-none"

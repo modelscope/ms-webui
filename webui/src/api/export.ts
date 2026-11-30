@@ -1,5 +1,5 @@
 /**
- * 导出任务的 webui 后端客户端。
+ * 导出任务的 TrainBench 后端客户端。
  *
  * 后端是 vite dev server 的任务执行器（见 vite.config.ts）：一个导出任务 =
  * 一次 `swift export` 子进程（LoRA 合并 / 量化 / 推送 Hub 的组合），attached
@@ -35,6 +35,8 @@ export interface ExportTaskInfo {
   extraArgs?: string;
   status: 'running' | 'done' | 'failed' | 'stopped';
   startedAt: string;
+  /** 最近活动时间（日志/重命名刷新）；缺省 = 从未有活动，列表排序兜底 startedAt */
+  updatedAt?: string;
   /** 完成后对 outputDir 的浅层扫描（文件名 + 字节数） */
   artifacts?: { name: string; size: number }[];
 }
@@ -79,7 +81,7 @@ export async function stopExport(id: string): Promise<void> {
   if (!res.ok) throw new Error(tStatic('api.stopFailed', { status: res.status }));
 }
 
-/** 重命名：只改 webui 里的显示名，不触碰任务本体与产物 */
+/** 重命名：只改 TrainBench 里的显示名，不触碰任务本体与产物 */
 export async function renameExport(id: string, name: string): Promise<void> {
   const res = await fetch(`${apiBase()}/api/export/${encodeURIComponent(id)}`, {
     method: 'PATCH',

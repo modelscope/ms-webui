@@ -3,9 +3,9 @@ import type { MessageKey } from '@/i18n';
 
 /**
  * 示例图（v5 契约版）：轨迹是唯一样本载荷——driver/generate 的数据口是
- * trajectory；评分列写回轨迹（score 出 trajectory，下游不再有独立 reward 线）；训练目标
+ * traj；评分列写回轨迹（score 出 traj，下游不再有独立 reward 线）；训练目标
  * （advantages/returns/old_* /ref_logps/teacher_*）由 advantage 写回轨迹，
- * advantage.trajectory 直接接管 train_step 的 batch。前向汇成单一 MODEL_OUTPUT 出口
+ * advantage.traj 直接接管 train_step 的 batch。前向汇成单一 MODEL_OUTPUT 出口
  * （out），参考/教师信号接 estimate的 ref_out/teacher_out 或 train_step 的
  * reference/teacher 口。构造身份（tokenizer、优化器）一律是参数，训练目标与
  * 评分函数是独立节点（loss / scorer）。many 口的边带 slot，slot 是消费端参数
@@ -18,7 +18,7 @@ export interface Preset {
   nodes: GraphNode[];
   edges: GraphEdge[];
   frames?: GraphFrame[];
-  /** 画布真实的声明版本（preset 自身即当前版本，留空按 6 记；载入旧图时被覆盖），
+  /** 画布真实的声明版本（preset 自身即 v5，留空按 5 记；载入旧图时被覆盖），
    * 保存/提交写回它而非盖章成 v5——升级退路靠它保住 */
   version?: number;
 }
@@ -64,9 +64,6 @@ const GEN_ARGS = '{"max_tokens": 3072}';
 // vLLM 引擎参数用引擎自己的参数名（gpu_memory_utilization）；拼错的名字
 // 会被 VLLMEngine 当无效参数滤掉，静默落回默认 0.7。
 const ENGINE_ARGS = '{"max_model_len": 4096, "gpu_memory_utilization": 0.3}';
-// agentic 图（challenger 多轮出题/解题）的 episode 会累积 system+工具声明+
-// 多轮调用+工作区快照 followup，1024 会把 episode 截断成 episode_cut_short。
-const ENGINE_ARGS_AGENTIC = '{"max_model_len": 4096, "gpu_memory_utilization": 0.25}';
 
 /**
  * GRPO（LoRA 流式）：主链 dataset→loader→driver→score→advantage→train→ckpt→merge→infer。
@@ -102,10 +99,10 @@ const GRPO: Preset = {
     E('g_loader', 'source', 'g_driver', 'prompts'),
     E('g_sampler', 'sampler', 'g_driver', 'engine', 'engine'),
     E('g_scor', 'scorer', 'g_score', 'scorers', 'math'),
-    E('g_driver', 'trajectory', 'g_score', 'trajectory'),
-    E('g_score', 'trajectory', 'g_adv', 'trajectory'),
+    E('g_driver', 'traj', 'g_score', 'traj'),
+    E('g_score', 'traj', 'g_adv', 'traj'),
     /* 训练目标随轨迹交付：advantage 写完 advantages/old_logps 的轨迹接管训练批 */
-    E('g_adv', 'trajectory', 'g_train', 'batch'),
+    E('g_adv', 'traj', 'g_train', 'batch'),
     E('g_loss', 'loss', 'g_train', 'loss'),
     E('g_policy', 'model', 'g_train', 'model'),
     E('g_train', 'step', 'g_ckpt', 'step'),
@@ -151,7 +148,7 @@ const GRPO_FULL: Preset = {
   ]),
   edges: GRPO.edges.concat([
     E('g_ref', 'model', 'g_refsig', 'model'),
-    E('g_score', 'trajectory', 'g_refsig', 'trajectory'),
+    E('g_score', 'traj', 'g_refsig', 'traj'),
     E('g_refsig', 'out', 'g_adv', 'ref_out'),
     /* 双模型（policy+ref）作用下 checkpoint 显式消歧：接前序输出。
      * weight_sync 的 model 边 GRPO.edges 已有，这里不再重复（重复 edge.id 会被提交校验硬拒） */
@@ -193,9 +190,9 @@ const GRPO_COLOCATE: Preset = {
     E('c_loader', 'batch', 'c_gen', 'prompts'),
     E('c_sampler', 'sampler', 'c_gen', 'engine'),
     E('c_scor', 'scorer', 'c_score', 'scorers', 'math'),
-    E('c_gen', 'trajectory', 'c_score', 'trajectory'),
-    E('c_score', 'trajectory', 'c_adv', 'trajectory'),
-    E('c_adv', 'trajectory', 'c_train', 'batch'),
+    E('c_gen', 'traj', 'c_score', 'traj'),
+    E('c_score', 'traj', 'c_adv', 'traj'),
+    E('c_adv', 'traj', 'c_train', 'batch'),
     E('c_loss', 'loss', 'c_train', 'loss'),
     E('c_policy', 'model', 'c_train', 'model'),
     E('c_train', 'step', 'c_ckpt', 'step'),
@@ -264,16 +261,16 @@ const PPO: Preset = {
     E('p_loader', 'source', 'p_driver', 'prompts'),
     E('p_sampler', 'sampler', 'p_driver', 'engine', 'engine'),
     E('p_scor', 'scorer', 'p_score', 'scorers', 'math'),
-    E('p_driver', 'trajectory', 'p_score', 'trajectory'),
-    E('p_score', 'trajectory', 'p_adv', 'trajectory'),
-    E('p_driver', 'trajectory', 'p_vsig', 'trajectory'),
+    E('p_driver', 'traj', 'p_score', 'traj'),
+    E('p_score', 'traj', 'p_adv', 'traj'),
+    E('p_driver', 'traj', 'p_vsig', 'traj'),
     E('p_value', 'model', 'p_vsig', 'model'),
     E('p_vsig', 'out', 'p_adv', 'value_out'),
     /* 参考 lane：冻结副本前向 logps → GAE 的 ref_out（token KL 必需） */
     E('p_ref', 'model', 'p_refsig', 'model'),
-    E('p_score', 'trajectory', 'p_refsig', 'trajectory'),
+    E('p_score', 'traj', 'p_refsig', 'traj'),
     E('p_refsig', 'out', 'p_adv', 'ref_out'),
-    E('p_adv', 'trajectory', 'p_train', 'batch'),
+    E('p_adv', 'traj', 'p_train', 'batch'),
     E('p_loss', 'loss', 'p_train', 'loss'),
     E('p_policy', 'model', 'p_train', 'model'),
     E('p_train', 'step', 'p_ckpt', 'step'),
@@ -281,7 +278,7 @@ const PPO: Preset = {
     E('p_ckpt', 'artifact', 'p_merge', 'artifact'),
     /* critic 线：value 前向 → advantage 的 value_out；critic 自己的 train_step
      * 消费轨迹上写回的 returns/old_values（train_ready） */
-    E('p_adv', 'trajectory', 'p_vtrain', 'batch'),
+    E('p_adv', 'traj', 'p_vtrain', 'batch'),
     E('p_vloss', 'loss', 'p_vtrain', 'loss'),
     E('p_value', 'model', 'p_vtrain', 'model'),
     /* EMA 参考：训练权重混入冻结副本 */
@@ -329,9 +326,9 @@ const RFT: Preset = {
     E('r_loader', 'batch', 'r_gen', 'prompts'),
     E('r_sampler', 'sampler', 'r_gen', 'engine'),
     E('r_scor', 'scorer', 'r_score', 'scorers', 'math'),
-    E('r_gen', 'trajectory', 'r_score', 'trajectory'),
-    /* 判据是轨迹上的具名评分列：select 从 score 的 trajectory 读，不再有独立 reward 线 */
-    E('r_score', 'trajectory', 'r_sel', 'batch'),
+    E('r_gen', 'traj', 'r_score', 'traj'),
+    /* 判据是轨迹上的具名评分列：select 从 score 的 traj 读，不再有独立 reward 线 */
+    E('r_score', 'traj', 'r_sel', 'batch'),
     E('r_sel', 'batch', 'r_train', 'batch'),
     E('r_loss', 'loss', 'r_train', 'loss'),
     E('r_policy', 'model', 'r_train', 'model'),
@@ -378,10 +375,10 @@ const OPSD: Preset = {
     E('o_data', 'data', 'o_loader', 'data'),
     E('o_loader', 'batch', 'o_gen', 'prompts'),
     E('o_sampler', 'sampler', 'o_gen', 'engine'),
-    E('o_gen', 'trajectory', 'o_tsig1', 'trajectory'),
+    E('o_gen', 'traj', 'o_tsig1', 'traj'),
     E('o_teach1', 'model', 'o_tsig1', 'model'),
     E('o_tsig1', 'out', 'o_train', 'teacher'),
-    E('o_gen', 'trajectory', 'o_train', 'batch'),
+    E('o_gen', 'traj', 'o_train', 'batch'),
     E('o_loss', 'loss', 'o_train', 'loss'),
     E('o_policy', 'model', 'o_train', 'model'),
     E('o_train', 'step', 'o_ckpt', 'step'),
@@ -468,7 +465,7 @@ const DPO: Preset = {
   ],
   edges: [
     E('d_data', 'data', 'd_loader', 'data'),
-    E('d_loader', 'batch', 'd_rsig', 'trajectory'),
+    E('d_loader', 'batch', 'd_rsig', 'traj'),
     E('d_ref', 'model', 'd_rsig', 'model'),
     E('d_rsig', 'out', 'd_train', 'reference'),
     E('d_loader', 'batch', 'd_train', 'batch'),
@@ -484,119 +481,6 @@ const DPO: Preset = {
     id: 'd_loop', label: 'wf.frameTrainLoop', note: 'wf.noteDpo',
     x: 222, y: -300, w: 1560, h: 780,
     memberIds: ['d_loader', 'd_rsig', 'd_train'],
-  }],
-};
-
-/**
- * TCPO（试探图）：政策端点 + 外部 agent（api_endpoint）驱动的对照形态——
- * challenger 出题（backend 是被训策略的采样器）、answers 流进打分→优势→训练；
- * 判官是 score 的评分函数参数（API 判官的连接配置走评分参数）。
- */
-const TCPO: Preset = {
-  key: 'tcpo',
-  label: 'wf.presetTcpo',
-  desc: 'wf.presetTcpoDesc',
-  nodes: [
-    N('t_api', 'api_endpoint', 0, 0, [P('base_url', 'https://api.modelscope.cn/v1'), P('model', 'deepseek-ai/DeepSeek-V3.1')]),
-    // 出题/解题批形走 challenger_config（原生构造参数）：小批快收敛。
-    // num_solver_rollouts=3 + pass_band=[1,2]：被保留的任务求解结果必有
-    // 通过/失败混合（组内奖励有差异，组准入不丢）；max_empty_rounds 让
-    // 空产出快速失败而不是无限搜索；max_turns 透传给内部 MultiTurnRollout。
-    N('t_chal', 'challenger', X[1], 0, [P('seed', '数学谜题'), P('max_tasks', '4'), P('tokenizer', TOKENIZER), P('template_config', TEMPLATE),
-                                        P('challenger_config', '{"num_challenger_rollouts": 2, "num_solver_rollouts": 3, "pass_band": [1, 2], "max_empty_rounds": 12, "max_turns": 8}')], { after: 'right' }),
-    N('t_score', 'score', X[2], 0),
-    N('t_adv', 'advantage', X[3], 260, [P('estimator', 'grpo'), P('num_generations', '3')]),
-    N('t_train', 'train_step', X[4], 0, [P('tokenizer', TOKENIZER), P('template_config', TEMPLATE), P('lr', '1e-4'), P('gradient_accumulation_steps', '1'), P('micro_batch_size', '4')], { then: 'left' }),
-    N('t_ckpt', 'checkpoint', X[5], 0, [P('profile', 'model')]),
-    N('t_sync', 'weight_sync', X[3], 760, undefined, { after: 'right', then: 'left' }),
-    N('t_scor', 'scorer', X[2], -280, [P('kind', 'accuracy')]),
-    N('t_loss', 'loss', X[4], 500, [P('kind', 'grpo')]),
-    N('t_sampler', 'sampler', 0, Y[0], [P('model', TOKENIZER), P('engine', 'vllm'), P('engine_args', ENGINE_ARGS_AGENTIC), P('template_config', TEMPLATE)]),
-    N('t_policy', 'model', 0, Y[1], [P('model', TOKENIZER), P('train_type', 'lora')]),
-    // 相对 workspace 落在会话目录下（sandbox_config 的 LocalEnv 原生字段）：
-    // 持久工作区启用文件工具，出题 episode 才有可被 check 脚本读回的产出。
-    N('t_env', 'sandbox_env', X[1], 940, [P('sandbox_config', '{"workspace": "workspace"}')]),
-  ],
-  edges: [
-    E('t_api', 'endpoint', 't_chal', 'api'),
-    E('t_sampler', 'sampler', 't_chal', 'backend'),
-    E('t_env', 'env', 't_chal', 'env'),
-    E('t_scor', 'scorer', 't_score', 'scorers', 'math'),
-    E('t_chal', 'answers', 't_score', 'trajectory'),
-    E('t_score', 'trajectory', 't_adv', 'trajectory'),
-    E('t_adv', 'trajectory', 't_train', 'batch'),
-    E('t_loss', 'loss', 't_train', 'loss'),
-    E('t_policy', 'model', 't_train', 'model'),
-    E('t_train', 'step', 't_ckpt', 'step'),
-    E('t_chal', 'source', 't_sync', 'source'),
-    E('t_sampler', 'sampler', 't_sync', 'targets', 'targets'),
-    E('t_policy', 'model', 't_sync', 'model'),
-    E('t_train', 'then', 't_sync', 'after'),
-    E('t_sync', 'then', 't_chal', 'after'),
-  ],
-  frames: [{
-    id: 't_loop', label: 'wf.frameStreamLoop', note: 'wf.noteTcpo',
-    x: 222, y: -40, w: 1560, h: 900,
-    memberIds: ['t_chal', 't_score', 't_adv', 't_train', 't_sync'],
-  }],
-};
-
-/**
- * PSC（提议者-求解者自博弈）：一个 challenger 双路出流——questions 训提议者、
- * answers 由求解者模型驱动的多轮机制产生（solver 线走 rollout 资源）；出题
- * backend 是提议者的采样引擎，判官走评分参数。求解者是 s_sam2 按 model 参数
- * 自建的固定基座策略（采样器没有模型输入口，本预设只训提议者），图上不再
- * 放一个接不上的 solver 模型节点。
- */
-const PSC: Preset = {
-  key: 'psc',
-  label: 'wf.presetPsc',
-  desc: 'wf.presetPscDesc',
-  nodes: [
-    N('s_api', 'api_endpoint', 0, -280, [P('base_url', 'https://api.modelscope.cn/v1'), P('model', 'deepseek-ai/DeepSeek-V3.1')]),
-    // 出题/解题批形与 tcpo 同构（challenger_config 原生构造参数）；questions
-    // 口是出题组（2 条/组），rloo 的 num_generations 与组宽对齐。
-    N('s_chal', 'challenger', X[1], 0, [P('seed', '谜题生成'), P('max_tasks', '4'), P('tokenizer', TOKENIZER), P('template_config', TEMPLATE),
-                                         P('challenger_config', '{"num_challenger_rollouts": 2, "num_solver_rollouts": 3, "pass_band": [1, 2], "max_empty_rounds": 12, "max_turns": 8}')], { after: 'right' }),
-    N('s_score', 'score', X[2], 0),
-    N('s_adv', 'advantage', X[3], 260, [P('estimator', 'rloo'), P('num_generations', '2')]),
-    N('s_train', 'train_step', X[4], 0, [P('tokenizer', TOKENIZER), P('template_config', TEMPLATE), P('lr', '1e-4'), P('gradient_accumulation_steps', '1'), P('micro_batch_size', '4')], { then: 'left' }),
-    N('s_ckpt', 'checkpoint', X[5], 0, [P('profile', 'model')]),
-    N('s_sync', 'weight_sync', X[3], 760, undefined, { after: 'right', then: 'left' }),
-    N('s_scor', 'scorer', X[2], -280, [P('kind', 'accuracy')]),
-    N('s_loss', 'loss', X[4], 500, [P('kind', 'grpo')]),
-    N('s_sampler', 'sampler', -262, Y[0], [P('model', TOKENIZER), P('engine', 'vllm'), P('engine_args', ENGINE_ARGS_AGENTIC), P('template_config', TEMPLATE)]),
-    N('s_sam2', 'sampler', -262, -560, [P('model', TOKENIZER), P('engine', 'vllm'), P('engine_args', ENGINE_ARGS_AGENTIC), P('template_config', TEMPLATE)]),
-    N('s_prop', 'model', 0, 940, [P('model', TOKENIZER), P('train_type', 'lora')]),
-    // 相对 workspace 落在会话目录下（sandbox_config 的 LocalEnv 原生字段）。
-    N('s_env', 'sandbox_env', X[1], Y[0], [P('sandbox_config', '{"workspace": "workspace"}')]),
-    N('s_sroll', 'rollout', X[1], -560, [P('tokenizer', TOKENIZER), P('template_config', TEMPLATE), P('max_turns', '4')]),
-  ],
-  edges: [
-    E('s_api', 'endpoint', 's_chal', 'api'),
-    E('s_sampler', 'sampler', 's_chal', 'backend'),
-    E('s_env', 'env', 's_chal', 'env'),
-    E('s_sam2', 'sampler', 's_sroll', 'sampler'),
-    E('s_sroll', 'rollout', 's_chal', 'solver_rollout'),
-    E('s_scor', 'scorer', 's_score', 'scorers', 'math'),
-    E('s_chal', 'questions', 's_score', 'trajectory'),
-    E('s_score', 'trajectory', 's_adv', 'trajectory'),
-    E('s_adv', 'trajectory', 's_train', 'batch'),
-    E('s_loss', 'loss', 's_train', 'loss'),
-    E('s_prop', 'model', 's_train', 'model'),
-    E('s_train', 'step', 's_ckpt', 'step'),
-    E('s_train', 'model', 's_ckpt', 'model'),
-    E('s_chal', 'source', 's_sync', 'source'),
-    E('s_sampler', 'sampler', 's_sync', 'targets', 'targets'),
-    /* 双模型（proposer+solver）下显式消歧：同步被训的 proposer，接它的原始模型节点 */
-    E('s_prop', 'model', 's_sync', 'model'),
-    E('s_train', 'then', 's_sync', 'after'),
-    E('s_sync', 'then', 's_chal', 'after'),
-  ],
-  frames: [{
-    id: 's_frame', label: 'wf.frameProposerLoop', note: 'wf.noteProposer',
-    x: 222, y: -40, w: 1560, h: 1100,
-    memberIds: ['s_chal', 's_score', 's_adv', 's_train', 's_sync'],
   }],
 };
 
@@ -636,9 +520,9 @@ const RSI: Preset = {
     E('i_env', 'env', 'i_roll', 'env'),
     E('i_roll', 'rollout', 'i_gen', 'episode'),
     E('i_scor', 'scorer', 'i_score', 'scorers', 'math'),
-    E('i_gen', 'trajectory', 'i_score', 'trajectory'),
-    E('i_score', 'trajectory', 'i_adv', 'trajectory'),
-    E('i_adv', 'trajectory', 'i_train', 'batch'),
+    E('i_gen', 'traj', 'i_score', 'traj'),
+    E('i_score', 'traj', 'i_adv', 'traj'),
+    E('i_adv', 'traj', 'i_train', 'batch'),
     E('i_loss', 'loss', 'i_train', 'loss'),
     E('i_policy', 'model', 'i_train', 'model'),
     E('i_train', 'step', 'i_ckpt', 'step'),
@@ -665,7 +549,7 @@ export const clonePreset = (p: Preset): Preset => ({
 });
 
 export const PRESETS: Preset[] = [
-  GRPO, GRPO_FULL, GRPO_COLOCATE, PPO, RFT, OPSD, SFT, SFT_FULL, DPO, RSI, TCPO, PSC,
+  GRPO, GRPO_FULL, GRPO_COLOCATE, PPO, RFT, OPSD, SFT, SFT_FULL, DPO, RSI,
 ];
 
 export const DEFAULT_PRESET = GRPO;

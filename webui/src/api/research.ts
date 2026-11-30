@@ -1,5 +1,5 @@
 /**
- * autoresearch 研究会话的 webui 后端客户端。
+ * Research 研究会话的 TrainBench 后端客户端。
  *
  * 后端是 vite 中间件（~/.swift/research.json 持久化 + watcher 状态跃迁 +
  * 事件队列）。事件「取走即删」：对话页轮询 consume=1，拿到即注入合成消息
@@ -64,6 +64,8 @@ export interface ResearchSession {
   id: string;
   convId: string;
   modelId: string;
+  /** 研究短名（AI 在 create_research 时取）；缺省回落 goal 展示 */
+  name?: string;
   goal: string;
   baseModel: string;
   dataDir: string;
@@ -89,6 +91,8 @@ export interface ResearchSession {
   stallSince?: number;
   lastStallAt?: number;
   createdAt: string;
+  /** 最近活动时间（server 在事件/记账/维护时刷新）；列表按它倒序，缺省兜底 createdAt */
+  updatedAt?: string;
 }
 
 /** 列表形态（不带 events / eventLog） */
@@ -137,6 +141,8 @@ export async function updateResearch(
      * 训练/脚本完成事件就投到哪——用户换会话续研究时自愈绑定漂移 */
     convId?: string;
     modelId?: string;
+    /* 研究短名：UI 改名弹窗与 update_research 工具共用；空串清除（展示回落 goal） */
+    name?: string;
     goal?: string;
     baseModel?: string;
     dataDir?: string;

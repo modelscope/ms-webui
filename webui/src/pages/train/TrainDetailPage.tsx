@@ -4,6 +4,7 @@ import { toast } from 'sonner';
 import { TaskDetailShell, MetaCell, Panel, StatCell } from '@/components/TaskDetailShell';
 import { LogViewer } from '@/components/LogViewer';
 import { LineChart } from '@/components/charts/LineChart';
+import { contentHeight } from '@/layout/metrics';
 import { MODULES } from '@/theme/modules';
 import { PageAssistant } from '@/components/PageAssistant';
 import { useSettings } from '@/settings/SettingsContext';
@@ -163,7 +164,9 @@ export function TrainDetailPage({ tab }: { tab: 'metrics' | 'log' }) {
 
   const metricsTab = (
     <>
-      {/* 四枚指标：软底方块，不套 Card（lr 在 v5 控制台行里现在会打印；没有时诚实显 —） */}
+      {/* 四枚指标：软底方块，不套 Card（lr 在 v5 控制台行里现在会打印；没有时诚实显 —）。
+          列表「指标曲线」入口 #metrics 锚点的落点在 TaskDetailShell 面板容器层
+          （id={tab.key}，全模块通用），这里不再自设 id。 */}
       <div className="mb-3.5 flex flex-wrap gap-3">
         <StatCell label={t('tdl.step')} value={info?.step ?? 0} suffix={`/ ${info?.totalSteps ?? 0}`} />
         <StatCell label={t('tdl.lastLoss')} value={last?.loss !== undefined ? last.loss.toFixed(4) : '—'} />
@@ -222,7 +225,12 @@ export function TrainDetailPage({ tab }: { tab: 'metrics' | 'log' }) {
 
   const tabs = [
     { key: 'metrics', label: t('tdl.metricsTab'), content: metricsTab },
-    { key: 'log', label: t('task.logs'), content: <LogViewer lines={log} /> },
+    /*
+     * height 放宽到整屏（默认 contentHeight(192) 会让「头部 + 日志」刚好贴满
+     * 一屏、页面没有滚动空间，#log 锚点定位无从谈起）：放开后页头可以滚出
+     * 视口，scroll-mt 让 tab 条留在视口里。
+     */
+    { key: 'log', label: t('task.logs'), content: <LogViewer lines={log} height={contentHeight(0)} /> },
   ];
 
   return (

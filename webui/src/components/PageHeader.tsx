@@ -22,7 +22,8 @@ export function PageHeader({
 }: {
   /** 目前没被用到，保留是为了将来按模块调页头配色；设置页这类无模块页面可不传 */
   module?: ModuleMeta;
-  title: string;
+  /* 详情页可传 ReactNode（标题内嵌改名铅笔与点击行为），列表页仍传纯文案 */
+  title: string | ReactNode;
   desc?: ReactNode;
   extra?: ReactNode;
   back?: ReactNode;

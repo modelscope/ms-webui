@@ -106,7 +106,7 @@ export function DeployDetailPage({ tab }: { tab: 'overview' | 'log' }) {
 
   const task = tasks.find((x) => x.id === id);
   const info = infos.find((x) => x.id === id);
-  const base = task?.endpoint ?? 'http://127.0.0.1:8000/v1';
+  const base = task?.endpoint ?? 'http://127.0.0.1:9000/v1';
   const modelName = task?.label ?? 'model';
 
   const curl = `curl ${base}/chat/completions \\

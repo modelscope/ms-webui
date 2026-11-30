@@ -11,7 +11,7 @@ import { useT } from '@/i18n';
  * （逐个复制服务地址），每次都弹一条全局提示会很吵。
  *
  * 用 navigator.clipboard 而不是老的 execCommand：它只在 https 或 localhost 下可用，
- * WebUI 是本机起的，localhost 满足条件。失败时静默，不至于把页面搞崩。
+ * TrainBench 是本机起的，localhost 满足条件。失败时静默，不至于把页面搞崩。
  *
  * 单独导出是因为复制这个动作有两种长相：跟在文本后面（CopyText），
  * 和单独浮在代码块右上角（CodeBlock）。行为只应该有一份实现。

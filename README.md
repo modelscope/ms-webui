@@ -1,7 +1,7 @@
-<h1 align="center">ms-webui: Web workbench for one-stack LLM training and auto research</h1>
+<h1 align="center">TrainBench: Web workbench for one-stack LLM training and auto research</h1>
 
 <p align="center">
-    <img src="webui/public/ms-webui5.png" width="360"/>
+    <img src="webui/public/trainbench.png" width="360"/>
 </p>
 <p align="center">
 <br>
@@ -11,18 +11,18 @@
 <p align="center">
 <img src="https://img.shields.io/badge/node-%E2%89%A518-5be.svg">
 <img src="https://img.shields.io/badge/react-18-61dafb.svg">
-<a href="https://www.npmjs.com/package/@modelscope/ms-webui"><img src="https://img.shields.io/npm/v/@modelscope/ms-webui"></a>
+<a href="https://www.npmjs.com/package/@modelscope/trainbench"><img src="https://img.shields.io/npm/v/@modelscope/trainbench"></a>
 <img src="https://img.shields.io/badge/license-Apache--2.0-blue.svg">
-<a href="https://github.com/modelscope/ms-webui/pulls"><img src="https://img.shields.io/badge/PR-welcome-55EB99.svg"></a>
+<a href="https://github.com/modelscope/trainbench/pulls"><img src="https://img.shields.io/badge/PR-welcome-55EB99.svg"></a>
 </p>
 
 <p align="center">
         <a href="http://64.177.55.167:5180">Live Demo</a> &nbsp（expo mode: remote multi-LoRA training, no local GPU）&nbsp
 </p>
 
-## ✨ What is ms-webui?
+## ✨ What is TrainBench?
 
-ms-webui is the web interface of [ms-swift](https://github.com/modelscope/ms-swift) 5.x
+TrainBench is the web interface of [ms-swift](https://github.com/modelscope/ms-swift) 5.x
 and [twinkle](https://github.com/modelscope/twinkle).
 It covers the full model workflow in one place: creating and monitoring training,
 evaluation, export and deployment tasks, chatting with models through an agent
@@ -32,16 +32,16 @@ program: the dev server hosts the task executors, model configuration and the
 chat proxy, and all state lives on disk, so running jobs are not affected when
 the page is closed.
 
-🧩 <b>Full Task Lifecycle</b>: train / eval / export / deploy / script tasks, each with creation forms, live logs, metrics curves and history.<br>
-🤖 <b>Agent Chat</b>: tool calling with per-session approval control, side-by-side multi-model comparison, streaming responses.<br>
-🔬 <b>Research Sessions</b>: the agent iterates over a research goal across turns, with every conclusion recorded and traceable in a session ledger.<br>
+🧩 <b>Full Task Lifecycle</b>: train / eval / export / deploy / script / workflow tasks, each with creation forms, live logs and history; training tasks additionally provide real-time metric curves (loss, lr, ...) and a cross-run comparison page.<br>
+🤖 <b>Agent Chat</b>: tool calling with per-session approval control, side-by-side multi-model comparison with per-model token usage counters, streaming responses.<br>
+🔬 <b>Research Sessions</b>: the agent iterates over a research goal across turns, with every iteration's tool calls and conclusions recorded in per-session research records plus a structured event stream.<br>
 🕸️ <b>Workflow Editor</b>: compose training, eval, merge and deploy steps as a node graph; each run is a separate instance with its own logs and snapshot.<br>
-📁 <b>File-Based State</b>: task state is derived from files under <code>SWIFT_WEBUI_HOME</code> (default <code>~/.swift/webui</code>); jobs keep running when the webui stops, and every task directory contains a <code>run.sh</code> that can be replayed without the webui.<br>
+📁 <b>File-Based State</b>: task state is derived from files under <code>TRAINBENCH_HOME</code> (default <code>~/.swift</code>); jobs keep running when the TrainBench stops, and every task directory contains a <code>run.sh</code> that can be replayed without the TrainBench.<br>
 🌍 <b>Bilingual Interface</b>: English and Chinese, with light / dark themes.<br>
 
 ## Installation
 
-The webui drives a Python environment that provides ms-swift 5.x. The startup
+The TrainBench drives a Python environment that provides ms-swift 5.x. The startup
 command checks this requirement before binding a port, so install ms-swift
 first (the same environment you would use for `swift` commands). Node.js 18 or
 newer is needed only when running from source.
@@ -49,19 +49,19 @@ newer is needed only when running from source.
 ### Install from npm:
 
 ```shell
-npm install -g @modelscope/ms-webui
-ms-webui
+npm install -g @modelscope/trainbench
+trainbench
 ```
 
-The `ms-webui` command verifies `ms-swift >= 5.0` in the active Python
+The `trainbench` command verifies `ms-swift >= 5.0` in the active Python
 environment, then starts the server and prints its address. Point a browser at
 it and you are done; no separate backend process is required.
 
 ### Run from source:
 
 ```shell
-git clone https://github.com/modelscope/ms-webui.git
-cd ms-webui/webui
+git clone https://github.com/modelscope/trainbench.git
+cd trainbench/webui
 npm install
 npm run dev
 ```
@@ -85,13 +85,19 @@ npm run dev
 - **Models, plugins, skills**: model endpoints (API services or local
   deployments) are configured in the models page; plugins and skills extend
   what the agent can do.
+- **Settings**: a ModelScope / HuggingFace hub switch decides where models,
+  datasets and skill listings are fetched from — it takes effect immediately
+  and can be pinned by the `TRAINBENCH_HUB` or `USE_HF` environment variable;
+  external data directories can be registered so the agent can analyze local
+  datasets read-only without copying them into the workspace; plus HF /
+  ModelScope tokens and a per-turn max-tokens cap.
 - **Appearance**: Settings offers independent light and dark color schemes
   (ice blue, warm paper, teal, violet and rose). Customize the primary and
   background colors with a color picker or #RGB / #RRGGBB input; text and
   surface colors are matched automatically. Enter or leaving the field commits
   a valid HEX value; Escape cancels the draft. Choosing a preset clears that
   group's custom colors without switching appearance mode. Preferences use
-  the host settings file (~/.swift/webui-settings.json); expo mode keeps them
+  the host settings file (~/.swift/trainbench-settings.json); expo mode keeps them
   only in the browser session. Task status colors and the dark workflow canvas
   remain unchanged.
 
@@ -100,11 +106,13 @@ npm run dev
 The chat agent can load skills — instruction documents that teach it how to
 use a tool or a domain workflow. Skills are not authored in this repository:
 at build time, `scripts/fetch-skills.mjs` copies them from the
-[ms-swift](https://github.com/modelscope/ms-swift) repository and the
+[ms-swift](https://github.com/modelscope/ms-swift) repository, the
 [modelscope-skills](https://github.com/modelscope/modelscope-skills)
-repository into `public/skills/`, so the two source repositories remain the
-single source of truth. `SWIFT_SKILLS_REF` and `MODELSCOPE_SKILLS_REF` select
-which ref to fetch.
+repository and the [huggingface/skills](https://github.com/huggingface/skills)
+repository into `public/skills/`, so the three source repositories remain the
+single source of truth. `SWIFT_SKILLS_REF`, `MODELSCOPE_SKILLS_REF` and
+`HF_SKILLS_REF` select which ref to fetch; which group is served at runtime
+follows the hub switch (ModelScope by default, HuggingFace when enabled).
 
 ## License
 

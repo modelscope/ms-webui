@@ -5,15 +5,15 @@
 import type { ResearchSession } from '../api/research';
 
 /*
- * autoresearch 事件唤醒的合成消息：多条事件合并成一条 user 消息（页面关闭
+ * Research 事件唤醒的合成消息：多条事件合并成一条 user 消息（页面关闭
  * 期间积压的在重开时一次交付）。末尾一行行动引导补齐语境——事件到达时
  * 对话里可能没有过任何研究相关的上下文。
  */
 export function composeWakeupMessage(s: ResearchSession, events: ResearchSession['events']): string {
   return [
-    `[autoresearch 唤醒] 研究会话 ${s.id} · ${s.goal}`,
+    `[Research 唤醒] 研究会话 ${s.id} · ${s.goal}`,
     ...events.map((e) => `- [${e.kind}] ${e.text}`),
-    '按 autoresearch 指引决策：先读最新 session 再动账本；未达标走 Challenger 迭代或 resume，需要用户拍板就直接问。',
+    '按 Research 指引决策：先读最新 session 再动研究记录；未达标走 Challenger 迭代或 resume，需要用户拍板就直接问。',
   ].join('\n');
 }
 

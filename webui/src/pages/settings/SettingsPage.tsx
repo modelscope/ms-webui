@@ -1,6 +1,7 @@
 import { useEffect, useState } from 'react';
+import { useLocation } from 'react-router-dom';
 import type { ReactNode } from 'react';
-import { Lightbulb, Bot, Globe, KeyRound, Palette, Undo2, Plus, Trash2, Terminal, FolderInput } from 'lucide-react';
+import { Lightbulb, Bot, Globe, KeyRound, Palette, Undo2, Plus, Trash2, Terminal, FolderInput, SlidersHorizontal } from 'lucide-react';
 import { toast } from 'sonner';
 import { PageHeader } from '@/components/PageHeader';
 import { Column } from '@/components/Column';
@@ -8,9 +9,9 @@ import { NumberInput, SegmentedControl, SelectInput } from '@/components/FormFie
 import { Button } from '@/components/ui/button';
 import { Input } from '@/components/ui/input';
 import { Switch } from '@/components/ui/switch';
-import { Slider } from '@/components/ui/slider';
 import { Textarea } from '@/components/ui/textarea';
-import { TIPS, visibleTips } from '@/config/tips';
+import { TIPS } from '@/config/tips';
+import { apiBase } from '@/api/base';
 import { useSettings, type ChatDefaults } from '@/settings/SettingsContext';
 import { LOCALES, useT } from '@/i18n';
 import { clearSearchKey, getSearchConfig, saveSearchKey } from '@/api/search';
@@ -27,7 +28,36 @@ import { ColorSchemeEditor } from './ColorSchemeEditor';
 export function SettingsPage() {
   const { settings, update, reset, tipsDismissed, mode } = useSettings();
   const { t, locale, setLocale } = useT();
-  const poolSize = visibleTips(settings.tipsBeginnerOnly).length;
+
+  /*
+   * 侧栏 MS Token 入口带 #ms-token 锚点跳进来：滚到 ModelScope 令牌分组。
+   * hash 变化即重定位。
+   */
+  const { hash } = useLocation();
+  useEffect(() => {
+    if (!hash) return;
+    document.getElementById(hash.slice(1))?.scrollIntoView({ behavior: 'smooth', block: 'start' });
+  }, [hash]);
+
+  /*
+   * hub 锁定态与实际生效值（服务端 /api/hub）：启动时设了 TRAINBENCH_HUB 的
+   * 集成部署把 hub 定死在环境里——设置页禁用开关并按 env 实际值显示
+   * （settings 里可能残留锁定前手动切过的旧值，显示以 env 为准），
+   * 即便绕过页面改文件也会被 env 覆盖。
+   */
+  const [hubEnv, setHubEnv] = useState<{ hub?: 'ms' | 'hf'; locked: boolean }>({ locked: false });
+  useEffect(() => {
+    let alive = true;
+    fetch(`${apiBase()}/api/hub`)
+      .then((r) => (r.ok ? r.json() : { locked: false }))
+      .then((b: { hub?: 'ms' | 'hf'; locked?: boolean }) => {
+        if (alive) setHubEnv({ hub: b.hub, locked: b.locked === true });
+      })
+      .catch(() => {});
+    return () => {
+      alive = false;
+    };
+  }, []);
 
   /*
    * 联网搜索的 key 不走 SettingsContext（localStorage）：key 只能存运行机器
@@ -161,84 +191,13 @@ export function SettingsPage() {
       />
 
       <Column>
-        {/* 外观：语言与主题（与侧栏/标题栏的切换器同源） */}
-        <Group icon={<Palette size={13} />} title={t('settings.appearance')} desc={t('settings.appearanceDesc')}>
-          <Row label={t('settings.language')} hint={t('settings.languageHint')}>
-            <SelectInput
-              className="w-44"
-              value={locale}
-              onChange={(v) => setLocale(v as typeof locale)}
-              options={LOCALES.map((l) => ({ value: l.value, label: l.label }))}
-            />
-          </Row>
-          <Row label={t('settings.theme')}>
-            <SegmentedControl
-              value={settings.theme}
-              onChange={(v) => update('theme', v as typeof settings.theme)}
-              options={[
-                { value: 'light', label: t('theme.light') },
-                { value: 'dark', label: t('theme.dark') },
-                { value: 'system', label: t('theme.system') },
-              ]}
-            />
-          </Row>
-          <ColorSchemeEditor mode="light" />
-          <ColorSchemeEditor mode="dark" />
-        </Group>
-      
-        <Group icon={<Lightbulb size={13} />} title={t('settings.tips')} desc={t('settings.tipsDesc')}>
-          <Row
-            label={t('settings.tipsBar')}
-            hint={
-              tipsDismissed && settings.tipsEnabled
-                ? t('settings.tipsDismissed')
-                : t('settings.tipsPool', { visible: poolSize, total: TIPS.length })
-            }
-          >
-            <Switch
-              checked={settings.tipsEnabled}
-              onCheckedChange={(v) => update('tipsEnabled', v)}
-            />
-          </Row>
-      
-          <Row label={t('settings.tipsBeginnerOnly')} hint={t('settings.tipsBeginnerOnlyHint')}>
-            <Switch
-              checked={settings.tipsBeginnerOnly}
-              disabled={!settings.tipsEnabled}
-              onCheckedChange={(v) => update('tipsBeginnerOnly', v)}
-            />
-          </Row>
-      
-          <Row label={t('settings.tipsInterval')} hint={t('settings.tipsIntervalHint', { sec: settings.tipsInterval })}>
-            {/*
-              Radix 的 Slider 是多游标模型，value 永远是数组，所以这里进出都要拆装一次。
-              当前值不显示在游标上而是写进上面那句 hint：拖动时提示气泡会挡住相邻的行，
-              而这一页的说明文字本来就在左边，读起来是连贯的。
-            */}
-            <Slider
-              className="w-50"
-              min={5}
-              max={40}
-              step={1}
-              disabled={!settings.tipsEnabled}
-              value={[settings.tipsInterval]}
-              onValueChange={([v]) => update('tipsInterval', v)}
-            />
-          </Row>
-        </Group>
-
         <Group icon={<Bot size={13} />} title={t('settings.ai')} desc={t('settings.aiDesc')}>
-          <Row label={t('settings.aiEnabled')} hint={t('settings.aiEnabledHint')}>
-            <Switch checked={settings.aiEnabled} onCheckedChange={(v) => update('aiEnabled', v)} />
-          </Row>
-        
           <Row
             label={t('settings.aiConfirm')}
             hint={t('settings.aiConfirmHint')}
           >
             <Switch
               checked={settings.aiConfirmBeforeApply}
-              disabled={!settings.aiEnabled}
               onCheckedChange={(v) => {
                 update('aiConfirmBeforeApply', v);
                 if (!v) toast.warning(t('settings.aiConfirmOffToast'));
@@ -249,7 +208,7 @@ export function SettingsPage() {
 
         {/*
          * System 提示词库。对话页两个形态各绑一条：普通对话（测训练效果）与
-         * 「研究」胶囊（auto-research 协助）。预设两条，可编辑可新增。
+         * 「研究」胶囊（Research 协助）。预设两条，可编辑可新增。
          */}
         <Group
           icon={<Bot size={13} />}
@@ -376,13 +335,6 @@ export function SettingsPage() {
             title={t('settings.dataRoots')}
             desc={t('settings.dataRootsDesc')}
           >
-            {dataRoots.map((p) => (
-              <Row key={p} label={p} hint={t('settings.dataRootHint')}>
-                <Button size="sm" variant="ghost" onClick={() => void removeRoot(p)}>
-                  <Trash2 /> {t('settings.remove')}
-                </Button>
-              </Row>
-            ))}
             <Row
               label={t('settings.addDataRoot')}
               hint={
@@ -410,17 +362,15 @@ export function SettingsPage() {
                 </Button>
               </div>
             </Row>
+            {dataRoots.map((p) => (
+              <Row key={p} label={p} hint={t('settings.dataRootHint')}>
+                <Button size="sm" variant="ghost" onClick={() => void removeRoot(p)}>
+                  <Trash2 /> {t('settings.remove')}
+                </Button>
+              </Row>
+            ))}
           </Group>
         )}
-
-        <Group title={t('settings.canvas')} desc={t('settings.canvasDesc')}>
-          <Row label={t('settings.autoOpenOutput')} hint={t('settings.autoOpenOutputHint')}>
-            <Switch
-              checked={settings.autoOpenOutput}
-              onCheckedChange={(v) => update('autoOpenOutput', v)}
-            />
-          </Row>
-        </Group>
 
         {/*
          * 运行环境：任务执行器 spawn 的 python。改成设置项的原因：容器里 PATH
@@ -428,6 +378,21 @@ export function SettingsPage() {
          * SWIFT_PYTHON 环境变量 > 这里的值 > 服务端内置默认；每次 spawn 现读。
          */}
         <Group icon={<Terminal size={13} />} title={t('settings.runtime')} desc={t('settings.runtimeDesc')}>
+          {/*
+           * hub 来源：任务子进程的模型/数据集下载与技能清单归属 hub（ModelScope
+           * 默认 / HuggingFace）。spawn 时现读生效，无需重启；启动时设了
+           * TRAINBENCH_HUB 则锁定展示——env 优先，设置只对无 env 的自用场景生效。
+           */}
+          <Row
+            label={t('settings.hub')}
+            hint={hubEnv.locked ? t('settings.hubHintLocked') : t('settings.hubHint')}
+          >
+            <Switch
+              checked={hubEnv.locked ? hubEnv.hub === 'hf' : settings.hub === 'hf'}
+              disabled={hubEnv.locked}
+              onCheckedChange={(v) => update('hub', v ? 'hf' : 'ms')}
+            />
+          </Row>
           <Row
             label={t('settings.python')}
             hint={
@@ -446,8 +411,9 @@ export function SettingsPage() {
           </Row>
           {/*
            * twinkle-server 端点：remote 训练（--mode remote）的全局默认。任务级
-           * server_base_url/server_api_key 参数优先、这里兜底；每次 spawn 现读，
-           * 改完即生效。url 填网关根（如 http://host:8300，/api/v1 前缀自动补）。
+           * server_base_url/server_api_key 参数优先、这里次之；留空按 hub 自动
+           * 缺省（ms→modelscope.cn/twinkle、hf→modelscope.ai/twinkle）。每次
+           * spawn 现读，改完即生效。url 填网关根（/api/v1 前缀自动补）。
            */}
           <Row label={t('settings.serverUrl')} hint={t('settings.serverUrlHint')}>
             <Input
@@ -475,7 +441,7 @@ export function SettingsPage() {
          * 鉴权凭据。展览模式只留本浏览器会话内存（关页即失）；本地模式存本机
          * 设置文件。不填不影响其他能力——本地部署、自配 key 的模型照常可用。
          */}
-        <Group icon={<KeyRound size={13} />} title={t('settings.msToken')} desc={t('settings.msTokenHint')}>
+        <Group id="ms-token" icon={<KeyRound size={13} />} title={t('settings.msToken')}>
           <Row label={t('settings.msToken')} hint={t('settings.msTokenHint')}>
             <Input
               value={settings.msToken}
@@ -489,10 +455,28 @@ export function SettingsPage() {
         </Group>
 
         {/*
+         * HuggingFace 访问令牌：hub=hf 时下载 gated/私有模型的凭据（HF_TOKEN）。
+         * 与 MS Token 相互独立——那个管 research 对话/tinker 的推理 API，这个
+         * 管下载通道；留空时回落 shell 里 export 的标准 HF_TOKEN。
+         */}
+        <Group id="hf-token" icon={<KeyRound size={13} />} title={t('settings.hfToken')}>
+          <Row label={t('settings.hfToken')} hint={t('settings.hfTokenHint')}>
+            <Input
+              value={settings.hfToken}
+              onChange={(e) => update('hfToken', e.target.value.trim())}
+              placeholder="hf_…"
+              spellCheck={false}
+              type="password"
+              className="w-64"
+            />
+          </Row>
+        </Group>
+
+        {/*
          * 对话默认参数：新建会话的滑杆初始值。会话内手调不受影响，只影响
          * 下一次打开对话页时的起点。
          */}
-        <Group title={t('settings.chatDefaults')} desc={t('settings.chatDefaultsDesc')}>
+        <Group icon={<SlidersHorizontal size={13} />} title={t('settings.chatDefaults')} desc={t('settings.chatDefaultsDesc')}>
           <Row label={t('settings.temperature')} hint={t('settings.temperatureHint')}>
             <NumberInput
               value={settings.chatDefaults.temperature}
@@ -525,30 +509,73 @@ export function SettingsPage() {
             />
           </Row>
         </Group>
+
+        <Group icon={<Lightbulb size={13} />} title={t('settings.tips')} desc={t('settings.tipsDesc')}>
+          <Row
+            label={t('settings.tipsBar')}
+            hint={
+              tipsDismissed && settings.tipsEnabled
+                ? t('settings.tipsDismissed')
+                : t('settings.tipsPool', { visible: TIPS.length })
+            }
+          >
+            <Switch
+              checked={settings.tipsEnabled}
+              onCheckedChange={(v) => update('tipsEnabled', v)}
+            />
+          </Row>
+        </Group>
+
+        {/* 外观：语言与主题（与侧栏/标题栏的切换器同源） */}
+        <Group icon={<Palette size={13} />} title={t('settings.appearance')} desc={t('settings.appearanceDesc')}>
+          <Row label={t('settings.language')} hint={t('settings.languageHint')}>
+            <SelectInput
+              className="w-44"
+              value={locale}
+              onChange={(v) => setLocale(v as typeof locale)}
+              options={LOCALES.map((l) => ({ value: l.value, label: l.label }))}
+            />
+          </Row>
+          <Row label={t('settings.theme')}>
+            <SegmentedControl
+              value={settings.theme}
+              onChange={(v) => update('theme', v as typeof settings.theme)}
+              options={[
+                { value: 'light', label: t('theme.light') },
+                { value: 'dark', label: t('theme.dark') },
+                { value: 'system', label: t('theme.system') },
+              ]}
+            />
+          </Row>
+          <ColorSchemeEditor mode="light" />
+          <ColorSchemeEditor mode="dark" />
+        </Group>
       </Column>
     </div>
   );
 }
 
-/** 一组设置。标题 + 说明 + 若干行 */
+/** 一组设置。标题 + 说明 + 若干行。id 供页内锚点直达（侧栏 MS Token 入口）。 */
 function Group({
   icon,
   title,
   desc,
+  id,
   children,
 }: {
   icon?: ReactNode;
   title: string;
-  desc: string;
+  desc?: string;
+  id?: string;
   children: ReactNode;
 }) {
   return (
-    <section className="mb-8">
-      <div className="mb-0.5 flex items-center gap-[7px]">
+    <section id={id} className="mb-8 scroll-mt-4 rounded-md">
+      <div className="mb-1.5 flex items-center gap-[7px]">
         {icon && <span className="text-muted-foreground">{icon}</span>}
-        <h3 className="text-foreground text-sm font-semibold">{title}</h3>
+        <h3 className="text-foreground text-base font-semibold">{title}</h3>
       </div>
-      <div className="text-muted-foreground mb-2.5 text-[12.5px]">{desc}</div>
+      {desc && <div className="text-muted-foreground mb-4 text-[12.5px]">{desc}</div>}
       <div className="border-border/60 border-t">{children}</div>
     </section>
   );

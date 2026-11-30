@@ -1,4 +1,4 @@
-import { createContext, memo, useCallback, useContext, useEffect, useMemo, useRef } from 'react';
+import { createContext, memo, useCallback, useContext, useEffect, useMemo, useRef, useState } from 'react';
 import type { CSSProperties } from 'react';
 import {
   Background,
@@ -43,7 +43,7 @@ import { toast } from 'sonner';
 import { cn } from 'cn';
 import { Hint } from '@/components/Hint';
 import { useT } from '@/i18n';
-import { NODE_TYPES, NODE_W, PORT_TYPES, findPortOf, nodeDefOf, nodeLabel, paramsOf } from './nodeTypes';
+import { NODE_TYPES, NODE_W, PORT_TYPES, findPortOf, nodeDefOf, nodeDisplayName, nodeLabel, paramsOf } from './nodeTypes';
 import type { TFn } from './nodeTypes';
 import { ROLE_HINTS } from './registryNodes';
 import type { GraphEdge, GraphFrame, GraphNode, PortDef } from './nodeTypes';
@@ -111,6 +111,8 @@ interface NodeActions {
   onDelete: (id: string) => void;
   /** 翻转整对顺序口的朝向（after左/then右 ↔ then左/after右），让环闭合 */
   onFlipNode: (id: string) => void;
+  /** 就地改自定义组件名（画布标题双击触发；空串=清除，回落类型名） */
+  onRenameNode: (id: string, name: string) => void;
 }
 const ActionsCtx = createContext<NodeActions | null>(null);
 
@@ -144,12 +146,12 @@ export interface NodeCanvasProps {
   onOpenOutput?: (id: string) => void;
   /** 就这个节点问 AI */
   onAskAi?: (id: string) => void;
-  /** 来自偏好设置。关掉时节点上不出现问 AI 入口 */
-  aiEnabled?: boolean;
   onDuplicate: (id: string) => void;
   onDelete: (id: string) => void;
   /** 把顺序口（after/then）整对左右对调，让环闭合 */
   onFlipNode: (id: string) => void;
+  /** 就地改自定义组件名（画布标题双击触发；空串=清除） */
+  onRenameNode: (id: string, name: string) => void;
   /** 删连线。选中一根线按 Del 就走这里 */
   onDeleteEdges?: (ids: string[]) => void;
   /** 值变化时自动缩放到刚好装下整张图，切换示例后用它复位视角 */
@@ -182,10 +184,10 @@ function Canvas({
   submitTarget = null,
   onOpenOutput,
   onAskAi,
-  aiEnabled = true,
   onDuplicate,
   onDelete,
   onFlipNode,
+  onRenameNode,
   onDeleteEdges,
   fitSignal = 0,
   viewCenterRef,
@@ -422,12 +424,13 @@ function Canvas({
     () => ({
       onRunNode,
       onOpenOutput,
-      onAskAi: aiEnabled ? onAskAi : undefined,
+      onAskAi,
       onDuplicate,
       onDelete,
       onFlipNode,
+      onRenameNode,
     }),
-    [onRunNode, onOpenOutput, onAskAi, aiEnabled, onDuplicate, onDelete, onFlipNode],
+    [onRunNode, onOpenOutput, onAskAi, onDuplicate, onDelete, onFlipNode, onRenameNode],
   );
 
   /** 当前图里出现过的数据类型，给图例用 */
@@ -569,6 +572,27 @@ const SwiftNodeView = memo(function SwiftNodeView({ id, data, selected }: NodePr
   const { t } = useT();
   const [linkDir, linkType, linkFrom] = link.split('|');
 
+  /* 双击标题就地改名：Enter/失焦提交，Esc 取消。ref 守卫拦住 Esc 之后
+   * unmount 触发的 blur——不然取消会被当成提交，空串还顺带把名字清了。 */
+  const [renaming, setRenaming] = useState(false);
+  const [draft, setDraft] = useState('');
+  const renamingRef = useRef(false);
+  const beginRename = () => {
+    renamingRef.current = true;
+    setDraft(node.name ?? '');
+    setRenaming(true);
+  };
+  const commitRename = () => {
+    if (!renamingRef.current) return;
+    renamingRef.current = false;
+    act?.onRenameNode(id, draft);
+    setRenaming(false);
+  };
+  const cancelRename = () => {
+    renamingRef.current = false;
+    setRenaming(false);
+  };
+
   /* 与检查面板同一份生效参数视图：preset 覆盖子集不遮蔽注册表默认项 */
   const params = paramsOf(node);
   const code = node.code ?? def.code;
@@ -599,9 +623,10 @@ const SwiftNodeView = memo(function SwiftNodeView({ id, data, selected }: NodePr
   const rightPorts = allPorts.filter((x) => sideOf(x.p, x.dir) === 'right');
 
   return (
+    /* 不裁剪：端口 Handle 圆心悬在节点边界外 7px，overflow-hidden 会把外侧半圆吃掉 */
     <div
       className={cn(
-        'bg-sidebar w-full overflow-hidden rounded-xl border-2 select-none',
+        'bg-sidebar w-full rounded-xl border-2 select-none',
         selected ? 'shadow-2xl' : 'border-white/12 shadow-lg',
       )}
       style={
@@ -610,15 +635,40 @@ const SwiftNodeView = memo(function SwiftNodeView({ id, data, selected }: NodePr
           : undefined
       }
     >
-      {/* 标题栏：拖这里移动节点 */}
+      {/* 标题栏：拖这里移动节点；顶部内圆角 = 外圆角 12px - 边框 2px，根容器不再裁剪后由它自己保住圆角外观 */}
       <div
-        className="swift-node-header flex h-[30px] cursor-grab items-center gap-[7px] px-2"
+        className="swift-node-header flex h-[30px] cursor-grab items-center gap-[7px] rounded-t-[10px] px-2"
         style={{ background: def.color }}
       >
         <span className="inline-flex text-white/95 [&>svg]:size-3.5">{def.icon}</span>
-        <span className="min-w-0 flex-1 truncate text-[12.5px] font-semibold tracking-wide text-white">
-          {nodeLabel(def, t)}
-        </span>
+        {renaming ? (
+          /* 就地改名框：nodrag/nopan 防 RF 把这里当拖把手，stopPropagation
+           * 拦住按键冒泡——Delete/Backspace 不拦会被 RF 当删节点。 */
+          <input
+            className="nodrag nopan min-w-0 flex-1 rounded bg-black/30 px-1.5 py-0.5 text-[12px] font-semibold text-white outline-none ring-1 ring-white/50"
+            value={draft}
+            autoFocus
+            placeholder={nodeLabel(def, t)}
+            onChange={(e) => setDraft(e.target.value)}
+            onBlur={commitRename}
+            onMouseDown={(e) => e.stopPropagation()}
+            onClick={(e) => e.stopPropagation()}
+            onDoubleClick={(e) => e.stopPropagation()}
+            onKeyDown={(e) => {
+              e.stopPropagation();
+              if (e.key === 'Enter') commitRename();
+              else if (e.key === 'Escape') cancelRename();
+            }}
+          />
+        ) : (
+          <span
+            className="min-w-0 flex-1 cursor-text truncate text-[12.5px] font-semibold tracking-wide text-white"
+            title={t('wf.renameNodeHint')}
+            onDoubleClick={beginRename}
+          >
+            {nodeDisplayName(node, def, t)}
+          </span>
+        )}
 
         <StatusDot status={node.status} />
 

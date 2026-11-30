@@ -55,6 +55,12 @@ const PORT_DISPLAY: Record<string, { label: MessageKey; color: string }> = {
    * 只有没有数据依赖可依附的先后关系才用 CTRL 线——如训练完发布、发布完回生成。
    */
   CTRL: { label: 'wf.portCtrl', color: '#64748B' },
+  /**
+   * 来源句柄（registry 的 reference 口）。消费该口不触发 take——loader→driver
+   * 的提示流、批次确认、循环游标都走它。channels 20 kind 里它曾漏配展示层，
+   * 落进灰色兜底后在图例渲染成「灰块 + 无字」的孤儿项（GRPO/PPO preset 必现）。
+   */
+  SOURCE: { label: 'wf.portSource', color: '#D8B4FE' },
   /* --- 资源通道（scope 类） --- */
   DATASET: { label: 'wf.portDataset', color: '#9333EA' },
   ROLLOUT: { label: 'wf.portRollout', color: '#06B6D4' },
@@ -97,6 +103,15 @@ export type TFn = (key: MessageKey, vars?: Record<string, string | number>) => s
 /** 节点类型的展示名：有翻译 key 走 key，否则回落 registry 原文；def 缺失时空串 */
 export function nodeLabel(def: NodeTypeDef | undefined, t: TFn): string {
   return def ? (def.labelKey ? t(def.labelKey) : def.label) : '';
+}
+
+/**
+ * 节点实例的显示名：自定义名（node.name）优先，缺省回落类型名。
+ * 画布节点标题、检查面板头部都走这里——只影响长相，不进生成物
+ * （YAML/代码的 step 名仍由 stepNames 按 type 派生）。
+ */
+export function nodeDisplayName(node: GraphNode, def: NodeTypeDef | undefined, t: TFn): string {
+  return node.name?.trim() || nodeLabel(def, t);
 }
 
 export interface PortDef {
@@ -226,6 +241,8 @@ export interface GraphNode {
   x: number;
   y: number;
   status: NodeStatus;
+  /** 自定义组件名：画布与检查面板优先显示它，留空/缺省回落类型名；不进 YAML/代码生成物 */
+  name?: string;
   /** 允许逐节点覆盖默认参数 */
   params?: NodeParam[];
   /** 代码节点的当前内容，覆盖类型里的默认片段 */

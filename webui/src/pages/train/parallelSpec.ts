@@ -118,6 +118,9 @@ export interface DeriveGroupsInput {
   rlType?: string;
   tuner: 'lora' | 'full' | 'trainable_tokens';
   params: Record<string, string | number | boolean>;
+  /** 策略模型 id：教师=学生 + adapter 族时 CLI 派生清空 teacher（自蒸馏复用
+   * policy actor，不建组，对齐 _teacher_use_disable_adapter）；缺省跳过该判定 */
+  model?: string;
   /** sft/pt 的卡池数（=训练组卡数） */
   nproc: number;
   /** rl 的双组配卡解析结果（在线算法） */
@@ -176,22 +179,35 @@ export function deriveGroups(input: DeriveGroupsInput): PlannerGroup[] {
   /* grpo/ppo：ref 组在前（对齐 grpo_group_requests/ppo_group_requests 的顺序）。
    * 判据与 recipe 的 disable 分支对齐：tuner_config 存在（lora/trainable_tokens）且
    * 未配 ref_adapters/sync_ref_model 时复用策略 actor 不建组（表单无这两个字段，
-   * 故 tuner==trainable_tokens 同样不建）；PPO 恒锚 KL，全参必建、无需 beta/ref_model */
+   * 故 tuner==trainable_tokens 同样不建）；PPO 恒锚 KL，全参必建、无需 beta/ref_model。
+   * grpo 另须 beta>0 且 calculate_KL 非 false——两者都是表单外长尾（附加参数
+   * 白名单合并进 params），与 CLI 用户传 --beta/--ref_model 的建组行为同源。 */
   if (rlType === 'grpo' || rlType === 'ppo') {
     const fullParam = tuner === 'full';
+    const klOff = String(params.calculate_KL ?? '').trim().toLowerCase() === 'false';
     const hasRef = rlType === 'ppo'
       ? fullParam
-      : fullParam && Boolean(params.ref_model) && Number(params.beta ?? 0) > 0;
+      : fullParam && !klOff && Boolean(params.ref_model) && Number(params.beta ?? 0) > 0;
     if (hasRef) {
       groups.push({ key: 'ref', label: 'planner.groupRef', detail: { key: 'planner.groupRefDetail' }, count: 1, cards: takeCards(), kind: 'mesh', flag: 'ref_parallel_spec', color: GROUP_COLORS.ref });
     }
   }
-  /* 蒸馏族：teacher 组（gkd/opsd 单教师；mopd pack=1 组、spread=K 组共用单值 spec） */
-  const teacherCount = typeof params.teacher_model === 'string' && params.teacher_model.trim()
-    ? (rlType === 'mopd' ? params.teacher_model.trim().split(/\s+/).filter(Boolean).length : 1)
+  /* 教师组（对齐 distill_group_requests 与 grpo 的 RLSD/SDAR 教师）：
+   * 教师=学生自身 + adapter 族时 CLI 派生清空 teacher（自蒸馏复用 policy actor）
+   * 不建组；mopd 按 auxiliary_placement 参数决定 spread（K 组各占一段）或
+   * pack（缺省，1 组）；gkd/opsd/grpo 恰 1 组（CLI single_teacher_id 恰一）。
+   * teacher_model 经表单（gkd/mopd 字段）或附加参数白名单进入。 */
+  const teacherList = typeof params.teacher_model === 'string' && params.teacher_model.trim()
+    ? params.teacher_model.trim().split(/\s+/).filter(Boolean)
+    : [];
+  const selfDistill = teacherList.length === 1 && input.model !== undefined
+    && teacherList[0] === input.model.trim() && tuner !== 'full';
+  const teacherCount = teacherList.length > 0 && !selfDistill
+    ? (rlType === 'mopd' ? teacherList.length : 1)
     : 0;
+  const spread = rlType === 'mopd'
+    && String(params.auxiliary_placement ?? '').trim().toLowerCase() === 'spread';
   if (teacherCount > 0) {
-    const spread = rlType === 'mopd' && rl.auxSegments.length > 1;
     groups.push({
       key: 'teacher', label: 'planner.groupTeacher',
       detail: rlType === 'mopd'
@@ -201,13 +217,14 @@ export function deriveGroups(input: DeriveGroupsInput): PlannerGroup[] {
     });
     if (spread) seg += teacherCount - 1; /* spread 的 K 段各吃一段（首段已 take） */
   }
-  /* 奖励通道：orm 每个模型 id 一组（共用 orm_parallel_spec）、prm 一个组 */
+  /* 奖励通道：orm 每个模型 id 一组（共用 orm_parallel_spec）；prm 一个组——
+   * 仅 grpo/ppo 消费 prm 通道（rft_group_requests 无 prm 且 CLI fail-loud 拒绝） */
   const ormModels = modelIdCount(params.orm, ormRules);
   if (ormModels > 0) {
     groups.push({ key: 'orm', label: 'planner.groupOrm', detail: { key: 'planner.ormDetail', vars: { count: ormModels } }, count: ormModels, cards: takeCards(), kind: 'mesh', flag: 'orm_parallel_spec', color: GROUP_COLORS.orm });
     seg += ormModels - 1;
   }
-  const prmModels = modelIdCount(params.prm, prmRules);
+  const prmModels = (rlType === 'grpo' || rlType === 'ppo') ? modelIdCount(params.prm, prmRules) : 0;
   if (prmModels > 0) {
     groups.push({ key: 'prm', label: 'planner.groupPrm', detail: { key: 'planner.prmDetail' }, count: 1, cards: takeCards(), kind: 'mesh', flag: 'prm_parallel_spec', color: GROUP_COLORS.prm });
   }

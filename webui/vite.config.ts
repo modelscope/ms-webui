@@ -9,7 +9,7 @@ import { StringDecoder } from 'node:string_decoder';
 import { readFileSync, writeFileSync, appendFileSync, renameSync, rmSync, statfsSync, mkdirSync, existsSync, readdirSync, statSync, realpathSync, createReadStream, openSync, readSync, closeSync } from 'node:fs';
 import { createInterface } from 'node:readline';
 import { spawn, spawnSync, type ChildProcess } from 'node:child_process';
-import { createServer } from 'node:net';
+import { connect, createServer } from 'node:net';
 import { randomUUID } from 'node:crypto';
 import { createTurnEngine, type TurnEngineHandle } from './server/turnEngine';
 import { composeWakeupMessage, composeScriptWakeupMessage } from './src/agent/wakeup';
@@ -18,7 +18,7 @@ import type { ChatMessage } from './src/api/models';
 /**
  * swift 侧 API：模型配置管理与 OpenAI 协议代理。
  *
- * 为什么长在 dev server 里：webui 当前没有独立后端进程，vite 的中间件就是
+ * 为什么长在 dev server 里：TrainBench 当前没有独立后端进程，vite 的中间件就是
  * 运行机器上唯一的服务面；配置必须落在运行机器的 ~/.swift（key 不能进浏览器），
  * 对远端模型的请求也必须由服务端转发（否则 key 泄漏 + CORS）。
  * 路径根可用环境变量 SWIFT_HOME 覆盖。
@@ -44,11 +44,11 @@ const MASK = '***';
 /*
  * swift 任务子进程的解释器：必须是装了 ray/vllm/twinkle 的那份 python（容器里
  * PATH 前排的解释器未必有）。优先级：SWIFT_PYTHON 环境变量 > 偏好设置里的
- * pythonPath（~/.swift/webui-settings.json，偏好页可改）> 内置默认。每次 spawn
+ * pythonPath（~/.swift/trainbench-settings.json，偏好页可改）> 内置默认。每次 spawn
  * 现读——设置页改完即生效，无需重启。
  */
 function resolvePython(): string {
-  const saved = loadWebuiSettings().pythonPath;
+  const saved = loadTrainbenchSettings().pythonPath;
   return process.env.SWIFT_PYTHON || (saved && saved.trim()) || '/usr/local/bin/python';
 }
 
@@ -60,11 +60,34 @@ function resolvePython(): string {
  * 解释器选谁，PATH 就优先谁的 bin，与 resolvePython 同一真相源。
  */
 function spawnEnv(): NodeJS.ProcessEnv {
-  return { ...process.env, PATH: `${dirname(resolvePython())}:${process.env.PATH ?? ''}` };
+  const useHf = hubMode() === 'hf';
+  /*
+   * HF_TOKEN：hub=hf 时下载 gated/私有模型的凭据，来自设置页 HF Token；
+   * 设置项留空则不覆盖——shell 里已 export 的标准 HF_TOKEN 经透传继续生效。
+   */
+  const hfToken = String(loadTrainbenchSettings().hfToken ?? '').trim();
+  return {
+    ...process.env,
+    PATH: `${dirname(resolvePython())}:${process.env.PATH ?? ''}`,
+    /*
+     * hub=hf：swift 子进程的模型/数据集下载统一走 HuggingFace。swift 侧
+     * use_hf_hub() 读 USE_HF（swift/dev/utils/env.py），get_hub 全链路分流；
+     * 用户直接 export USE_HF=1 启动 TrainBench 时 hubMode() 同读此变量并全面跟随
+     * （见 hubMode 优先级链），与设置开关殊途同归。ms 是 swift 默认，无需注入。
+     */
+    ...(useHf ? { USE_HF: '1' } : {}),
+    ...(useHf && hfToken ? { HF_TOKEN: hfToken } : {}),
+  };
 }
 
 function swiftHome(): string {
-  return process.env.SWIFT_HOME || join(homedir(), '.swift');
+  /*
+   * TRAINBENCH_HOME 给 TrainBench 数据面单独一个根（优先于 SWIFT_HOME）：同机跑
+   * 多个 TrainBench（或与他人旧版 web-ui）共用 root 账户时，锁与单写者文件
+   * 在各自 home 里互不打架——启动报错文案承诺的「换 TRAINBENCH_HOME」由
+   * 这里兑现。不设则沿用 SWIFT_HOME/~/.swift，行为同旧版。
+   */
+  return process.env.TRAINBENCH_HOME || process.env.SWIFT_HOME || join(homedir(), '.swift');
 }
 
 function modelsFile(): string {
@@ -88,16 +111,16 @@ function saveModels(models: StoredModel[]): void {
 }
 
 /*
- * webui 全局偏好：机器侧持久（与 models.json 同一个 ~/.swift 目录）——webui
+ * TrainBench 全局偏好：机器侧持久（与 models.json 同一个 ~/.swift 目录）——TrainBench
  * 停止/换浏览器后仍然可用。UI 偏好、pythonPath、对话默认采样、system 提示词
  * 库都在这一份文件里；systemPrompts 的内部结构由前端定义，服务端只透传。
  */
-function webuiSettingsFile(): string {
-  return join(swiftHome(), 'webui-settings.json');
+function trainbenchSettingsFile(): string {
+  return join(swiftHome(), 'trainbench-settings.json');
 }
 
 /** 服务端只需要 pythonPath 这个字段有默认；其余字段默认值由前端 Settings 补全 */
-interface WebuiSettingsFile {
+interface TrainbenchSettingsFile {
   pythonPath?: string | null;
   /*
    * twinkle-server 端点偏好（remote 训练的全局默认，与 pythonPath 同级）：
@@ -106,13 +129,15 @@ interface WebuiSettingsFile {
    */
   serverBaseUrl?: string | null;
   serverApiKey?: string | null;
+  /** hub 来源偏好（模型/数据集下载与技能清单）：缺省 modelscope，'hf' 走 HuggingFace */
+  hub?: 'ms' | 'hf';
   [key: string]: unknown;
 }
 
-function loadWebuiSettings(): WebuiSettingsFile {
+function loadTrainbenchSettings(): TrainbenchSettingsFile {
   try {
-    const raw = readFileSync(webuiSettingsFile(), 'utf-8');
-    const saved = JSON.parse(raw) as WebuiSettingsFile;
+    const raw = readFileSync(trainbenchSettingsFile(), 'utf-8');
+    const saved = JSON.parse(raw) as TrainbenchSettingsFile;
     return saved && typeof saved === 'object' ? saved : {};
   } catch {
     /* 没建过/坏数据：全默认 */
@@ -120,20 +145,54 @@ function loadWebuiSettings(): WebuiSettingsFile {
   }
 }
 
-function saveWebuiSettings(next: Record<string, unknown>): void {
+function saveTrainbenchSettings(next: Record<string, unknown>): void {
   const home = swiftHome();
   if (!existsSync(home)) mkdirSync(home, { recursive: true });
-  writeFileSync(webuiSettingsFile(), JSON.stringify(next, null, 2));
+  writeFileSync(trainbenchSettingsFile(), JSON.stringify(next, null, 2));
 }
 
 /*
- * 启动模式：SWIFT_WEBUI_MODE=expo 进入展览模式（多用户共用一台运行机器，
+ * 启动模式：TRAINBENCH_MODE=expo 进入展览模式（多用户共用一台运行机器，
  * ModelScope 访问令牌只随浏览器会话内存不落盘；训练锁 remote、机器侧配置
  * 面禁写）。默认 normal——单用户自用，令牌存本机设置文件。同一个 npm 包
  * 按部署环境切换，只认启动时的 env。
  */
 function launchMode(): 'normal' | 'expo' {
-  return process.env.SWIFT_WEBUI_MODE === 'expo' ? 'expo' : 'normal';
+  return process.env.TRAINBENCH_MODE === 'expo' ? 'expo' : 'normal';
+}
+
+/*
+ * Hub 来源：模型/数据集下载与技能清单的归属 hub。优先级：TRAINBENCH_HUB
+ * （TrainBench 专属显式表态）> USE_HF（swift 执行层变量，spawnEnv 透传会让子进程
+ * 跟随，TrainBench 必须同读它——否则 export USE_HF=1 启动会出现"下载走 HF、界面
+ * 还显示 MS"的半一致态；strtobool 语义，真/假值都算锁定）> 设置开关（无 env
+ * 的自用场景）> 缺省 modelscope。spawn env、技能组、catalog id 全部经
+ * hubMode() 现读：开关切换即时生效，无需重启。
+ */
+function hubEnvValue(): string {
+  return (process.env.TRAINBENCH_HUB ?? '').trim().toLowerCase();
+}
+
+/** USE_HF 的 strtobool 解析（对齐 swift 的 use_hf_hub）：解析不了 = 未表态 */
+function useHfEnvValue(): 'hf' | 'ms' | null {
+  const v = (process.env.USE_HF ?? '').trim().toLowerCase();
+  if (['1', 'true', 't', 'yes', 'y', 'on'].includes(v)) return 'hf';
+  if (['0', 'false', 'f', 'no', 'n', 'off'].includes(v)) return 'ms';
+  return null;
+}
+
+/** 两个 hub 变量任一有效都算锁定：设置页据此禁用开关 */
+function hubEnvLocked(): boolean {
+  const v = hubEnvValue();
+  return v === 'ms' || v === 'hf' || useHfEnvValue() !== null;
+}
+
+function hubMode(): 'ms' | 'hf' {
+  const env = hubEnvValue();
+  if (env === 'hf' || env === 'ms') return env;
+  const useHf = useHfEnvValue();
+  if (useHf !== null) return useHf;
+  return loadTrainbenchSettings().hub === 'hf' ? 'hf' : 'ms';
 }
 
 /** 展览模式首页注入的 modelscope 推理 API 模型（model 即远端真实模型名） */
@@ -142,14 +201,16 @@ interface MsModel {
   label: string;
 }
 
-const MS_INFERENCE_BASE = 'https://api-inference.modelscope.cn/v1';
+/* SWIFT_MS_INFERENCE_BASE / SWIFT_DOLPHIN_URL：测试钩子，可把清单链路指向
+ * 本地假端点做端到端验证（生产不设，走官方地址） */
+const MS_INFERENCE_BASE = process.env.SWIFT_MS_INFERENCE_BASE || 'https://api-inference.modelscope.cn/v1';
 
 /*
  * dolphin 模型列表接口：必须 PUT（网关只路由 PUT，POST/GET 一律 404）。
  * body 的 SingleCriterion inference_type=1 过滤推理服务模型，SortBy=Default
  * 的排序 = 置顶优先 + 下载热度。响应取 Data.Model.Models[]。
  */
-const DOLPHIN_MODELS_URL = 'https://modelscope.cn/api/v1/dolphin/models';
+const DOLPHIN_MODELS_URL = process.env.SWIFT_DOLPHIN_URL || 'https://modelscope.cn/api/v1/dolphin/models';
 const DOLPHIN_MODELS_BODY = {
   PageSize: 30,
   PageNumber: 1,
@@ -167,36 +228,54 @@ const CHAT_TASKS = new Set(['text-generation', 'image-text-to-text']);
 /* 默认注入的三个模型家族，各取列表排最前的一条；整体最前者为默认选中 */
 const MS_MODEL_FAMILIES = ['deepseek', 'kimi', 'qwen'];
 
-/* dolphin 不可达/无匹配时的兜底（与 2026-10 实测的 dolphin 排序一致） */
-const MS_DEFAULTS_FALLBACK: MsModel[] = [
-  { model: 'deepseek-ai/DeepSeek-V4.1-Flash-1017', label: 'DeepSeek-V4.1-Flash-1017' },
-  { model: 'moonshotai/Kimi-K3', label: 'Kimi-K3' },
-  { model: 'Qwen/Qwen3.8-Flash-Next', label: 'Qwen3.8-Flash-Next' },
-];
-
-let msDefaultsCache: { at: number; models: MsModel[]; source: 'dolphin' | 'fallback' } | null =
-  null;
+let msDefaultsCache: { at: number; models: MsModel[] } | null = null;
 const MS_DEFAULTS_TTL_MS = 5 * 60_000;
 
+/* 推理服务当前可用模型 id 集（健康检查）；ids=null 表示「拉不到、无法判定」 */
+let msAvailableCache: { at: number; ids: Set<string> | null } | null = null;
+const MS_AVAILABLE_TTL_MS = 5 * 60_000;
+
 /**
- * 首页默认模型清单：PUT dolphin → 过滤对话可用 task → 按家族各取排最前一条。
- * 失败或无匹配走硬编码兜底。结果缓存数分钟——每次首页加载都打远端没有意义，
- * 模型热度的变化以分钟计也足够新鲜。
+ * MS 推理服务的可用模型清单（GET /v1/models，OpenAI 兼容，匿名可查）。
+ * 拉取失败或空清单一律返回 null——「无法判定」不该误杀热度榜：健康检查
+ * 自身挂了不能把清单整个清空，保守放行由对话时的显式报错兜底。缓存数
+ * 分钟，避免每次首页加载都打一遍。
  */
-async function listMsDefaultModels(): Promise<{
-  models: MsModel[];
-  default: string;
-  source: 'dolphin' | 'fallback';
-}> {
+async function fetchMsInferenceAvailable(): Promise<Set<string> | null> {
+  if (msAvailableCache && Date.now() - msAvailableCache.at < MS_AVAILABLE_TTL_MS) {
+    return msAvailableCache.ids;
+  }
+  let ids: Set<string> | null = null;
+  try {
+    const res = await fetch(`${MS_INFERENCE_BASE}/models`, { signal: AbortSignal.timeout(8000) });
+    if (!res.ok) throw new Error(`/models ${res.status}`);
+    const json = (await res.json()) as { data?: { id?: unknown }[] };
+    const list = Array.isArray(json.data) ? json.data : [];
+    const parsed = new Set(list.map((m) => String(m.id ?? '').trim()).filter(Boolean));
+    if (!parsed.size) throw new Error('/models 空清单');
+    ids = parsed;
+  } catch {
+    ids = null;
+  }
+  msAvailableCache = { at: Date.now(), ids };
+  return ids;
+}
+
+/**
+ * 首页默认模型清单：PUT dolphin → 过滤对话可用 task → 健康检查（推理服务
+ * /v1/models 交集）→ 按家族各取「排最前且可用」的一条——top 条目已下线时
+ * 家族内自动顺延到下一条可用模型（等价于重新拉热度列表重走一遍原逻辑）。
+ * dolphin 不可达或无家族匹配时返回空清单——不凭空注入写死的模型（列出来
+ * 却调不通反而误导）。健康检查拉不到时跳过过滤（保守放行热度榜）。
+ * 结果缓存数分钟——每次首页加载都打远端没有意义，模型热度的变化以分钟计
+ * 也足够新鲜；进程启动缓存为空，首页首次加载即触发完整检查（「每次开启
+ * TrainBench 健康检查」）。
+ */
+async function listMsDefaultModels(): Promise<{ models: MsModel[]; default: string }> {
   if (msDefaultsCache && Date.now() - msDefaultsCache.at < MS_DEFAULTS_TTL_MS) {
-    return {
-      models: msDefaultsCache.models,
-      default: msDefaultsCache.models[0]?.model ?? '',
-      source: msDefaultsCache.source,
-    };
+    return { models: msDefaultsCache.models, default: msDefaultsCache.models[0]?.model ?? '' };
   }
   let picked: { model: string; label: string; index: number }[] = [];
-  let source: 'dolphin' | 'fallback' = 'dolphin';
   try {
     const res = await fetch(DOLPHIN_MODELS_URL, {
       method: 'PUT',
@@ -216,10 +295,12 @@ async function listMsDefaultModels(): Promise<{
           Array.isArray(m.Tasks) &&
           (m.Tasks as { Name?: string }[]).some((t) => t && CHAT_TASKS.has(t.Name ?? '')),
       );
+    const available = await fetchMsInferenceAvailable();
     for (const family of MS_MODEL_FAMILIES) {
-      const hit = chatModels.find(({ m }) =>
-        `${String(m.Path ?? '')}/${String(m.Name ?? '')}`.toLowerCase().includes(family),
-      );
+      const hit = chatModels.find(({ m }) => {
+        const id = `${String(m.Path ?? '')}/${String(m.Name ?? '')}`;
+        return id.toLowerCase().includes(family) && (!available || available.has(id));
+      });
       if (hit) {
         picked.push({
           model: `${String(hit.m.Path)}/${String(hit.m.Name)}`,
@@ -232,12 +313,11 @@ async function listMsDefaultModels(): Promise<{
     /* default = 列表里整体排最前的一条，而不是家族遍历顺序的第一条 */
     picked.sort((a, b) => a.index - b.index);
   } catch {
-    picked = MS_DEFAULTS_FALLBACK.map((m, i) => ({ ...m, index: i }));
-    source = 'fallback';
+    picked = [];
   }
   const models: MsModel[] = picked.map(({ model, label }) => ({ model, label }));
-  msDefaultsCache = { at: Date.now(), models, source };
-  return { models, default: models[0]?.model ?? '', source };
+  msDefaultsCache = { at: Date.now(), models };
+  return { models, default: models[0]?.model ?? '' };
 }
 
 /*
@@ -442,26 +522,30 @@ interface CatalogEntry {
 let catalogCache: { models: CatalogEntry[]; datasets: CatalogEntry[] } | null = null;
 
 const CATALOG_PROBE =
-  'import json\n' +
+  'import json, os\n' +
+  'use_hf = os.environ.get("USE_HF", "0").lower() in ("1", "true", "yes")\n' +
   'from swift.model import MODEL_MAPPING\n' +
   'models = []\n' +
   'for model_type, meta in MODEL_MAPPING.items():\n' +
   '    tags = list(getattr(meta, "tags", None) or [])\n' +
   '    for group in (getattr(meta, "model_groups", None) or []):\n' +
   '        for model in (group.models or []):\n' +
-  '            mid = getattr(model, "ms_model_id", None) or getattr(model, "hf_model_id", None)\n' +
+  '            # hub 跟随 USE_HF 切 id 优先级：hf 模式下下拉里就是 HF 可下载的 id\n' +
+  '            first, second = ("hf_model_id", "ms_model_id") if use_hf else ("ms_model_id", "hf_model_id")\n' +
+  '            mid = getattr(model, first, None) or getattr(model, second, None)\n' +
   '            if mid:\n' +
   '                models.append({"id": mid, "modelType": model_type, "tags": tags})\n' +
   'from swift.dataset.loader import DATASET_MAPPING\n' +
   'datasets = []\n' +
   'for key, meta in DATASET_MAPPING.items():\n' +
-  '    did = getattr(meta, "ms_dataset_id", None) or (key[0] if isinstance(key, tuple) else str(key))\n' +
+  '    fallback = key[0] if isinstance(key, tuple) else str(key)\n' +
+  '    did = (getattr(meta, "hf_dataset_id", None) if use_hf else getattr(meta, "ms_dataset_id", None)) or fallback\n' +
   '    if did:\n' +
   '        datasets.append({"id": did, "tags": list(getattr(meta, "tags", None) or [])})\n' +
   'print(json.dumps({"models": models, "datasets": datasets}))\n';
 
 const DATASET_PREVIEW_PROBE = "import sys, json\nds, n = sys.argv[1], int(sys.argv[2])\nfrom swift.dev.dataset.loader import load_dataset\ntrain, _ = load_dataset([ds], streaming=True)\nrows = []\nfor i, row in enumerate(train):\n    if i >= n: break\n    rows.append(row if isinstance(row, dict) else {'value': str(row)})\nprint(json.dumps({'rows': rows, 'truncated': len(rows) >= n}, ensure_ascii=False, default=str))\n";
-const MODEL_STRUCTURE_PROBE = "import sys, json, os, glob, struct, re\nmodel = sys.argv[1]\nroots = []\nenv = os.environ.get('MODELSCOPE_CACHE')\nif env: roots.append(env)\nroots += [os.path.expanduser('~/.cache/modelscope'), '/mnt/workspace/.cache/modelscope']\nsnap = None\nfor root in roots:\n    for sub in ('hub/models', 'models'):\n        base = os.path.join(root, sub)\n        for cand in (os.path.join(base, model.replace('/', '--')), os.path.join(base, model)):\n            for s in sorted(glob.glob(os.path.join(cand, 'snapshots', '*'))):\n                if os.path.exists(os.path.join(s, 'config.json')):\n                    snap = s; break\n            if snap: break\n        if snap: break\n    if snap: break\ndef _fetch_cfg_from_hub(model):\n    # 非缓存模型：从 modelscope hub 只拉 config.json 小文件（HF 直连在本机\n    # 环境常不通，AutoConfig 会 30s 超时；modelscope 是训练侧同一通道）\n    from modelscope import snapshot_download\n    cfg_dir = snapshot_download(model, allow_file_pattern='config.json')\n    c = json.load(open(os.path.join(cfg_dir, 'config.json')))\n    for nested in ('text_config', 'language_config', 'llm_config'):\n        if isinstance(c.get(nested), dict):\n            c = {**c.get(nested), **{k: v for k, v in c.items() if k != nested}}\n    return c\n\n\ninfo = {'model': model}\nmod_shapes = {}\ncfg = {}\nif snap:\n    cfg = json.load(open(os.path.join(snap, 'config.json')))\n    # 多模态外层：文本主干参数嵌套在 text_config；拍平后统一取键\n    for nested in ('text_config', 'language_config', 'llm_config'):\n        if isinstance(cfg.get(nested), dict):\n            cfg = {**cfg.get(nested), **{k: v for k, v in cfg.items() if k != nested}}\n    total = 0\n    st_files = sorted(glob.glob(os.path.join(snap, '*.safetensors')))\n    for f in st_files:\n        with open(f, 'rb') as fp:\n            n = struct.unpack('<Q', fp.read(8))[0]\n            meta = json.loads(fp.read(n))\n        for k, v in meta.items():\n            if k == '__metadata__': continue\n            numel = 1\n            for d in v.get('shape', []): numel *= d\n            total += numel\n            mod_shapes[k] = v.get('shape')\n    if st_files and total > 0:\n        info['paramsSource'] = 'safetensors'\n        info['params'] = total\n    else:\n        # 缓存里只有 config（snapshot_download 只拉过 config.json）：走估算分支\n        snap = None\nif not snap:\n    if not cfg:\n        cfg = _fetch_cfg_from_hub(model)\n    info['paramsSource'] = 'config-estimate'\n    h = cfg.get('hidden_size', 0) or 0\n    l = cfg.get('num_hidden_layers', 0) or 0\n    v = cfg.get('vocab_size', 0) or 0\n    inter = cfg.get('intermediate_size', 0) or 0\n    experts = cfg.get('num_experts') or cfg.get('moe_num_experts') or 1\n    per_layer = 12 * h * h + 3 * h * inter * experts\n    info['params'] = int(v * h + l * per_layer)\nfor k, key in [('modelType', 'model_type'), ('layers', 'num_hidden_layers'), ('hidden', 'hidden_size'),\n               ('heads', 'num_attention_heads'), ('kvHeads', 'num_key_value_heads'),\n               ('vocab', 'vocab_size'), ('intermediate', 'intermediate_size')]:\n    if cfg.get(key) is not None: info[k] = cfg.get(key)\nexperts = cfg.get('num_experts') or cfg.get('moe_num_experts') or (cfg.get('decoder_config') or {}).get('moe_num_experts')\nif experts: info['moeExperts'] = experts\nlora = {}\nfor name, shape in mod_shapes.items():\n    m = re.search(r'\\.(q_proj|k_proj|v_proj|o_proj|gate_proj|up_proj|down_proj|in_proj_qkv|in_proj_a|in_proj_b|in_proj_z|out_proj)\\.weight$', name)\n    if m: lora.setdefault(m.group(1), []).append(shape)\ninfo['loraModules'] = {k: len(v) for k, v in lora.items()}\ninfo['loraShapes'] = {k: v[0] for k, v in lora.items()}\nprint(json.dumps(info))\n";
+const MODEL_STRUCTURE_PROBE = "import sys, json, os, glob, struct, re\nmodel = sys.argv[1]\nuse_hf = os.environ.get('USE_HF', '0').lower() in ('1', 'true', 'yes')\nmname = model.replace('/', '--')\nms_bases = []\nenv = os.environ.get('MODELSCOPE_CACHE')\nif env: ms_bases += [os.path.join(env, 'hub/models'), os.path.join(env, 'models')]\nms_bases += [os.path.expanduser('~/.cache/modelscope/hub/models'), os.path.expanduser('~/.cache/modelscope/models'), '/mnt/workspace/.cache/modelscope/hub/models', '/mnt/workspace/.cache/modelscope/models']\n# HF 缓存目录带 models-- 前缀，modelscope 无前缀；两边都扫（本地已有的\n# 缓存不论哪个 hub 都直接复用），hub 意图决定优先序\nhf_base = os.path.expanduser('~/.cache/huggingface/hub')\ncands = ([os.path.join(hf_base, 'models--' + mname)] if use_hf else [])\ncands += [os.path.join(b, mname) for b in ms_bases] + [os.path.join(b, model) for b in ms_bases]\nsnap = None\nfor cand in cands:\n    for s in sorted(glob.glob(os.path.join(cand, 'snapshots', '*'))):\n        if os.path.exists(os.path.join(s, 'config.json')):\n            snap = s; break\n    if snap: break\ndef _flatten(c):\n    # 多模态外层：文本主干参数嵌套在 text_config；拍平后统一取键\n    for nested in ('text_config', 'language_config', 'llm_config'):\n        if isinstance(c.get(nested), dict):\n            c = {**c.get(nested), **{k: v for k, v in c.items() if k != nested}}\n    # transformers 老一代配置键归一（gpt2 的 n_embd/n_layer/n_head 家族），\n    # 下游估算与取键循环统一按新键名走\n    if 'hidden_size' not in c and 'n_embd' in c: c['hidden_size'] = c['n_embd']\n    if 'num_hidden_layers' not in c and 'n_layer' in c: c['num_hidden_layers'] = c['n_layer']\n    if 'num_attention_heads' not in c and 'n_head' in c: c['num_attention_heads'] = c['n_head']\n    if 'intermediate_size' not in c and 'n_inner' in c: c['intermediate_size'] = c['n_inner']\n    return c\ndef _fetch_cfg_from_hub(model):\n    # 非缓存模型：只拉 config.json 小文件（AutoConfig 全量探测在本机常 30s\n    # 超时）。hub 跟随 USE_HF：hf 走 huggingface_hub（gated 模型凭 spawnEnv\n    # 注入的 HF_TOKEN），否则走 modelscope（训练侧同一通道）\n    if os.environ.get('USE_HF', '0').lower() in ('1', 'true', 'yes'):\n        from huggingface_hub import hf_hub_download\n        return _flatten(json.load(open(hf_hub_download(model, 'config.json'))))\n    from modelscope import snapshot_download\n    cfg_dir = snapshot_download(model, allow_file_pattern='config.json')\n    return _flatten(json.load(open(os.path.join(cfg_dir, 'config.json'))))\n\n\ninfo = {'model': model}\nmod_shapes = {}\ncfg = {}\nif snap:\n    cfg = _flatten(json.load(open(os.path.join(snap, 'config.json'))))\n    total = 0\n    st_files = sorted(glob.glob(os.path.join(snap, '*.safetensors')))\n    for f in st_files:\n        with open(f, 'rb') as fp:\n            n = struct.unpack('<Q', fp.read(8))[0]\n            meta = json.loads(fp.read(n))\n        for k, v in meta.items():\n            if k == '__metadata__': continue\n            numel = 1\n            for d in v.get('shape', []): numel *= d\n            total += numel\n            mod_shapes[k] = v.get('shape')\n    if st_files and total > 0:\n        info['paramsSource'] = 'safetensors'\n        info['params'] = total\n    else:\n        # 缓存里只有 config（snapshot_download 只拉过 config.json）：走估算分支\n        snap = None\nif not snap:\n    if not cfg:\n        cfg = _fetch_cfg_from_hub(model)\n    info['paramsSource'] = 'config-estimate'\n    h = cfg.get('hidden_size', 0) or 0\n    l = cfg.get('num_hidden_layers', 0) or 0\n    v = cfg.get('vocab_size', 0) or 0\n    inter = cfg.get('intermediate_size', 0) or 0\n    experts = cfg.get('num_experts') or cfg.get('moe_num_experts') or 1\n    per_layer = 12 * h * h + 3 * h * inter * experts\n    info['params'] = int(v * h + l * per_layer)\nfor k, key in [('modelType', 'model_type'), ('layers', 'num_hidden_layers'), ('hidden', 'hidden_size'),\n               ('heads', 'num_attention_heads'), ('kvHeads', 'num_key_value_heads'),\n               ('vocab', 'vocab_size'), ('intermediate', 'intermediate_size')]:\n    if cfg.get(key) is not None: info[k] = cfg.get(key)\nexperts = cfg.get('num_experts') or cfg.get('moe_num_experts') or (cfg.get('decoder_config') or {}).get('moe_num_experts')\nif experts: info['moeExperts'] = experts\nlora = {}\nfor name, shape in mod_shapes.items():\n    m = re.search(r'\\.(q_proj|k_proj|v_proj|o_proj|gate_proj|up_proj|down_proj|in_proj_qkv|in_proj_a|in_proj_b|in_proj_z|out_proj)\\.weight$', name)\n    if m: lora.setdefault(m.group(1), []).append(shape)\ninfo['loraModules'] = {k: len(v) for k, v in lora.items()}\ninfo['loraShapes'] = {k: v[0] for k, v in lora.items()}\nprint(json.dumps(info))\n";
 /** model-structure 探测结果缓存：模型结构不随重启变化，避免每次打开弹窗都起探针 */
 const modelStructureCache = new Map<string, Record<string, unknown>>();
 /* 奖励规则名注册表探针：判别 orm/prm 条目是规则名（不占组）还是模型 id（占独立组） */
@@ -471,7 +555,7 @@ let ormRulesCache: Record<string, unknown> | null = null;
 function listCatalog(): Promise<{ models: CatalogEntry[]; datasets: CatalogEntry[] }> {
   if (catalogCache) return Promise.resolve(catalogCache);
   return new Promise((resolvePromise) => {
-    const proc = spawn(resolvePython(), ['-c', CATALOG_PROBE], { stdio: ['ignore', 'pipe', 'pipe'] });
+    const proc = spawn(resolvePython(), ['-c', CATALOG_PROBE], { env: spawnEnv(), stdio: ['ignore', 'pipe', 'pipe'] });
     let out = '';
     proc.stdout?.on('data', (b: Buffer) => {
       out += b.toString('utf-8');
@@ -573,7 +657,7 @@ function workspaceRoot(): string {
 
 /*
  * 任务子进程（训练/评测/导出/部署）的工作目录：与 agent 工具的工作空间同根。
- * 必须显式钉住——不设 cwd 会继承 dev server 的 webui 根目录，swift.dev 会在
+ * 必须显式钉住——不设 cwd 会继承 dev server 的 TrainBench 根目录，swift.dev 会在
  * cwd 周期性落临时文件（如 swift.dev.model.loader.base），被 vite watch 当成
  * 源码变更触发整页 reload，表现为页面随日志输出节奏白屏闪烁。
  */
@@ -1086,7 +1170,7 @@ function sanitizeSpecialTokens(body: { messages?: unknown[] }): number {
 }
 
 /**
- * 部署任务执行器（webui 侧）。
+ * 部署任务执行器（TrainBench 侧）。
  *
  * 每个部署 = 一个 `python -m swift.dev.cli.deploy` 子进程（ATTACHED 模式，刻意 不用
  * --detach）：进程由本服务持有，停止=SIGTERM（driver 收到信号优雅关停 Serve 与 进程内
@@ -1107,6 +1191,8 @@ interface DeployTask {
   status: 'starting' | 'running' | 'failed' | 'stopped';
   pid?: number;
   startedAt: string;
+  /** 最近活动时间（日志/状态转换/重命名刷新，与 startedAt 同构格式）；列表按它倒序，缺省兜底 startedAt */
+  updatedAt?: string;
   /** 环形日志（截尾保留最近 500 行） */
   log: string[];
   registered: boolean;
@@ -1127,6 +1213,7 @@ interface DeployTask {
 const deployTasks = new Map<string, DeployTask & { proc?: ChildProcess }>();
 
 function pushLog(task: DeployTask & { proc?: ChildProcess }, line: string): void {
+  task.updatedAt = touchStamp();
   pushTaskLog(task, line);
 }
 
@@ -1183,6 +1270,7 @@ async function waitUntilReady(task: DeployTask & { proc?: ChildProcess }): Promi
         /* fetch 在飞时进程可能已退出并判了终态（failed/stopped）——不再覆盖 */
         if (task.status !== 'starting') return;
         task.status = 'running';
+        task.updatedAt = touchStamp();
         registerDeployedModel(task);
         return;
       }
@@ -1195,7 +1283,7 @@ async function waitUntilReady(task: DeployTask & { proc?: ChildProcess }): Promi
      看得到状态才能排因；进程保留，慢启动的大模型仍可人工判断后停止 */
   if (task.status === 'starting') {
     task.status = 'failed';
-    pushLog(task, `[webui] 端口 ${task.port} 15 分钟内未就绪，部署判为失败；查看上方日志排因，无用则停止任务释放显卡`);
+    pushLog(task, `[TrainBench] 端口 ${task.port} 15 分钟内未就绪，部署判为失败；查看上方日志排因，无用则停止任务释放显卡`);
   }
 }
 
@@ -1213,7 +1301,7 @@ function registerDeployedModel(task: DeployTask): void {
     saveModels(models);
     task.registered = true;
   } catch (e) {
-    pushLog(task, `[webui] failed to register model: ${e}`);
+    pushLog(task, `[TrainBench] failed to register model: ${e}`);
   }
 }
 
@@ -1260,6 +1348,8 @@ interface EvalTask {
   current: number;
   status: 'starting' | 'running' | 'done' | 'failed' | 'stopped';
   startedAt: string;
+  /** 最近活动时间（日志/状态转换/重命名刷新，与 startedAt 同构格式）；列表按它倒序，缺省兜底 startedAt */
+  updatedAt?: string;
   /** 环形日志（截尾保留最近 500 行） */
   log: string[];
   outputDir: string;
@@ -1267,7 +1357,7 @@ interface EvalTask {
   /** 完成后从 resultJsonl 读回的逐集报告行 */
   report?: { dataset: string; rows: unknown[] }[];
   /*
-   * 本地直评模式（autoresearch watcher / agent 用）：--model 底座 +
+   * 本地直评模式（Research watcher / agent 用）：--model 底座 +
    * --adapters checkpoint 直接评，不起服务不占端口。设了它就不走
    * eval_url/api key 路径。
    */
@@ -1282,6 +1372,7 @@ interface EvalTask {
 const evalTasks = new Map<string, EvalTask>();
 
 function pushEvalLog(task: EvalTask, line: string): void {
+  task.updatedAt = touchStamp();
   pushTaskLog(task, line);
 }
 
@@ -1419,7 +1510,7 @@ async function runEvalChain(task: EvalTask): Promise<void> {
       proc.stdout?.on('data', onChunk);
       proc.stderr?.on('data', onChunk);
       proc.on('error', (e) => {
-        pushEvalLog(task, `[webui] eval spawn 失败: ${e}`);
+        pushEvalLog(task, `[TrainBench] eval spawn 失败: ${e}`);
         resolvePromise(-1);
       });
       proc.on('exit', (c) => resolvePromise(c ?? -1));
@@ -1427,11 +1518,11 @@ async function runEvalChain(task: EvalTask): Promise<void> {
     task.proc = undefined;
     if (task.status !== 'running') break; /* 被停止：exit 来自 kill，不再推进 */
     if (code !== 0) {
-      pushEvalLog(task, `[webui] ${item.dataset} 评测失败 (exit ${code})，后续评测集不再执行`);
+      pushEvalLog(task, `[TrainBench] ${item.dataset} 评测失败 (exit ${code})，后续评测集不再执行`);
       task.status = 'failed';
       break;
     }
-    pushEvalLog(task, `[webui] ${item.dataset} 完成`);
+    pushEvalLog(task, `[TrainBench] ${item.dataset} 完成`);
   }
   /* 停止可能发生在最后一集退出与这里之间——不覆盖已判定的终态 */
   if (task.status === 'running') task.status = 'done';
@@ -1443,7 +1534,7 @@ async function runEvalChain(task: EvalTask): Promise<void> {
 
 /*
  * 导出任务：一次 swift export 子进程（LoRA 合并 / 量化 / 推送 Hub 的组合）。
- * 与部署/评测同构的 attached 生命周期：webui 持有子进程，停止 = SIGTERM；
+ * 与部署/评测同构的 attached 生命周期：TrainBench 持有子进程，停止 = SIGTERM；
  * 导出是有限作业，exit 0 即 done，产物目录浅层扫描进 artifacts 供详情页展示。
  */
 interface ExportTask {
@@ -1470,6 +1561,8 @@ interface ExportTask {
   extraArgs?: string;
   status: 'running' | 'done' | 'failed' | 'stopped';
   startedAt: string;
+  /** 最近活动时间（日志/状态转换/重命名刷新，与 startedAt 同构格式）；列表按它倒序，缺省兜底 startedAt */
+  updatedAt?: string;
   /** 环形日志（截尾保留最近 500 行） */
   log: string[];
   /** 完成后对 outputDir 的浅层扫描（文件名 + 字节数） */
@@ -1480,6 +1573,7 @@ interface ExportTask {
 const exportTasks = new Map<string, ExportTask>();
 
 function pushExportLog(task: ExportTask, line: string): void {
+  task.updatedAt = touchStamp();
   pushTaskLog(task, line);
 }
 
@@ -1528,7 +1622,7 @@ function runExportTask(task: ExportTask): void {
     buf.toString('utf-8').split('\n').filter(Boolean).forEach((l) => pushExportLog(task, l));
   proc.stdout?.on('data', onChunk);
   proc.stderr?.on('data', onChunk);
-  proc.on('error', (e) => pushExportLog(task, `[webui] export spawn 失败: ${e}`));
+  proc.on('error', (e) => pushExportLog(task, `[TrainBench] export spawn 失败: ${e}`));
   proc.on('exit', (code) => {
     task.proc = undefined;
     /* 停止（SIGTERM）触发的退出不算失败 */
@@ -1539,7 +1633,7 @@ function runExportTask(task: ExportTask): void {
     }
     if (code === 0) {
       task.status = 'done';
-      pushExportLog(task, '[webui] 导出完成');
+      pushExportLog(task, '[TrainBench] 导出完成');
       try {
         task.artifacts = readdirSync(task.outputDir)
           .filter((f) => f !== 'output.log')
@@ -1553,7 +1647,7 @@ function runExportTask(task: ExportTask): void {
       }
     } else {
       task.status = 'failed';
-      pushExportLog(task, `[webui] 导出失败 (exit ${code ?? -1})`);
+      pushExportLog(task, `[TrainBench] 导出失败 (exit ${code ?? -1})`);
     }
     const { proc: _proc, log: _log, ...exportSnapshot } = task;
     recordHistory('export', exportSnapshot as Record<string, unknown>);
@@ -1606,7 +1700,7 @@ interface TrainTask {
   /*
    * remote 形态的 server 侧 run id（driver 日志回显解析：add_adapter 的
    * training id 或 save 的 twinkle:// URI 首段）。ckpt 列表/prune/停止的
-   * server API 转发都靠它把 webui 任务映射到 server training_run。
+   * server API 转发都靠它把 TrainBench 任务映射到 server training_run。
    */
   remoteRunId?: string;
   /*
@@ -1623,6 +1717,12 @@ interface TrainTask {
   parentTaskId?: string;
   status: 'running' | 'done' | 'failed' | 'stopped';
   startedAt: string;
+  /*
+   * 最近活动时间（日志推送/新指标落盘/收编纳管/重命名都会刷新，与 startedAt
+   * 同构格式）：任务列表按它倒序——最近在动的排最前。缺省 = 从未有活动
+   * （创建即被 pushTrainLog 打上，正常不会缺），排序兜底 startedAt。
+   */
+  updatedAt?: string;
   /** 环形日志（截尾保留最近 500 行） */
   log: string[];
   /** 从训练日志解析的进度（tqdm 帧）与指标（loss 行） */
@@ -1632,11 +1732,16 @@ interface TrainTask {
   proc?: ChildProcess;
 }
 
+/** 活动时间戳（与 startedAt 同构格式；同构 ISO 字符串字典序即时间序） */
+function touchStamp(): string {
+  return new Date().toISOString().slice(0, 19).replace('T', ' ');
+}
+
 const trainTasks = new Map<string, TrainTask>();
 
 /*
  * 结构化指标源（<output_dir>/metrics.jsonl，训练侧 StepState 逐 logging 步
- * 追加）：webui 优先读它，日志解析作回落——旧任务/未升训练侧时曲线照常。
+ * 追加）：TrainBench 优先读它，日志解析作回落——旧任务/未升训练侧时曲线照常。
  * mtime 缓存避免每次轮询全量读文件；收编任务重启后曲线也由此恢复。
  */
 const metricsFileMtime = new Map<string, number>();
@@ -1674,6 +1779,8 @@ function syncTrainMetricsFile(task: TrainTask): void {
     const st = statSync(file);
     if (metricsFileMtime.get(task.id) === st.mtimeMs) return;
     metricsFileMtime.set(task.id, st.mtimeMs);
+    /* 新指标落盘也是任务活动（remote 形态没有 stdout 推送，全靠这条打戳） */
+    task.updatedAt = touchStamp();
     const metrics: TrainMetric[] = [];
     for (const line of readFileSync(file, 'utf-8').split('\n')) {
       if (!line.trim()) continue;
@@ -1734,6 +1841,8 @@ function remoteRunIdFromLine(line: string): string | undefined {
 }
 
 function pushTrainLog(task: TrainTask, line: string): void {
+  /* 日志活动即任务活动：排序面「最近更新」以它为准（终态转换也走这里打戳） */
+  task.updatedAt = touchStamp();
   /* 落盘日志：重启收编后 read_train_log 仍可读（与脚本任务同一约定） */
   pushTaskLog(task, line, (l) => appendFileSync(join(dirname(task.outputDir), 'output.log'), `${l}\n`));
   if (task.params.mode === 'remote' && !task.remoteRunId) {
@@ -1792,7 +1901,7 @@ function publicTrainTask(t: TrainTask) {
 }
 
 /*
- * ckpt 血缘（~/.swift/train/<id>/lineage.json，webui 独占写）：创建时记来源
+ * ckpt 血缘（~/.swift/train/<id>/lineage.json，TrainBench 独占写）：创建时记来源
  * （底座/数据集/旋钮/父任务），终态时补产出 checkpoint 清单。agent 经
  * list_checkpoints 读它——「这个 ckpt 从哪来、能不能续」不靠翻目录猜。
  */
@@ -1887,29 +1996,69 @@ const TRAIN_OWNED_KEYS = new Set([
 /* remote（twinkle-server）端点解析与 server API 转发                     */
 /* ------------------------------------------------------------------ */
 
-/** 全局端点偏好：与 pythonPath 同一份 ~/.swift/webui-settings.json，spawn 时现读 */
+/** 全局端点偏好：与 pythonPath 同一份 ~/.swift/trainbench-settings.json，spawn 时现读 */
 function remoteEndpointPref(): { baseUrl: string; apiKey: string } {
-  const saved = loadWebuiSettings();
+  const saved = loadTrainbenchSettings();
   return { baseUrl: String(saved.serverBaseUrl ?? '').trim(), apiKey: String(saved.serverApiKey ?? '').trim() };
 }
 
-/** 任务的有效 remote 端点：任务级 server_* 参数覆盖、全局偏好兜底；非 remote 或没配返回 null */
+/*
+ * twinkle-server 缺省端点：跟随 hub 归属自动切换（ms=国内站、hf=国际站），
+ * 与 hubMode 同一条优先级链现读——切 hub 不重启即换端点。设置里显式填写的
+ * 值优先于它，只有用户留空才落到这里。
+ */
+function twinkleDefaultBase(): string {
+  return hubMode() === 'hf' ? 'https://modelscope.ai/twinkle' : 'https://www.modelscope.cn/twinkle';
+}
+
+/** 任务的有效 remote 端点：任务级 server_* 参数覆盖、全局偏好次之、hub 缺省端点兜底；非 remote 返回 null */
 function effectiveRemoteEndpoint(
   task: { params: Record<string, string | number | boolean> },
 ): { baseUrl: string; apiKey: string } | null {
   if (task.params.mode !== 'remote') return null;
   const pref = remoteEndpointPref();
   /* 尾斜杠在源头剥掉：argv 注入（twinkle_client 不剥，会拼出 //api/v1）、lineage 与 fetch 共用这同一值 */
-  const baseUrl = (String(task.params.server_base_url ?? '').trim() || pref.baseUrl).replace(/\/+$/, '');
+  const baseUrl = (String(task.params.server_base_url ?? '').trim() || pref.baseUrl || twinkleDefaultBase()).replace(/\/+$/, '');
   const apiKey = String(task.params.server_api_key ?? '').trim() || pref.apiKey;
   return baseUrl ? { baseUrl, apiKey } : null;
 }
 
-/** remote 端点的 spawn argv：端点没配则不注入——CLI validate 响亮报缺 url（日志面可见） */
+/** remote 端点的 spawn argv：端点恒可解析（hub 缺省兜底）；apiKey 空则不注入（server 未启用鉴权） */
 function remoteEndpointArgs(task: { params: Record<string, string | number | boolean> }): string[] {
   const endpoint = effectiveRemoteEndpoint(task);
   if (!endpoint) return [];
   return ['--server_base_url', endpoint.baseUrl, ...(endpoint.apiKey ? ['--server_api_key', endpoint.apiKey] : [])];
+}
+
+/*
+ * remote 端点可达性探测：任务创建时 TCP 连一次（3s 超时），连不上直接拒绝
+ * 创建——CLI 侧对不可达端点是无限重试挂起，TrainBench 不把用户带进这种黑洞。
+ * 只看连接层（任何 HTTP 响应都算端点活着），直连语义与 twinkleServerFetch
+ * 同源；续跑/研究迭代走同一 POST 入口，一并覆盖。
+ */
+async function assertRemoteEndpointReachable(baseUrl: string): Promise<void> {
+  let host: string;
+  let port: number;
+  try {
+    const url = new URL(baseUrl);
+    host = url.hostname;
+    port = url.port ? Number(url.port) : (url.protocol === 'https:' ? 443 : 80);
+  } catch {
+    throw new Error(`地址无法解析为 URL：${baseUrl}`);
+  }
+  await new Promise<void>((resolve, reject) => {
+    const socket = connect({ host, port });
+    const bail = (why: string) => {
+      socket.destroy();
+      reject(new Error(`${host}:${port} ${why}`));
+    };
+    socket.setTimeout(3_000, () => bail('连接超时'));
+    socket.once('error', (err) => bail(`连接失败（${err.message}）`));
+    socket.once('connect', () => {
+      socket.destroy();
+      resolve();
+    });
+  });
 }
 
 /*
@@ -1945,7 +2094,7 @@ async function twinkleServerFetch(
   return (await res.json().catch(() => ({}))) as Record<string, unknown>;
 }
 
-/** server 侧 checkpoint 列表（新→旧），映射到 webui 列表端的 {name, path, mtimeMs} 形态 */
+/** server 侧 checkpoint 列表（新→旧），映射到 TrainBench 列表端的 {name, path, mtimeMs} 形态 */
 async function serverTrainingCheckpoints(
   endpoint: { baseUrl: string; apiKey: string },
   runId: string,
@@ -2033,11 +2182,11 @@ function runTrainTask(task: TrainTask): void {
       .forEach((l) => pushTrainLog(task, l));
   proc.stdout?.on('data', onChunk);
   proc.stderr?.on('data', onChunk);
-  proc.on('error', (e) => pushTrainLog(task, `[webui] train spawn 失败: ${e}`));
+  proc.on('error', (e) => pushTrainLog(task, `[TrainBench] train spawn 失败: ${e}`));
   proc.on('exit', (code) => {
     task.proc = undefined;
     /*
-     * 退出码先落盘再翻转状态（脚本任务同一约定）：webui 若在这两步之间
+     * 退出码先落盘再翻转状态（脚本任务同一约定）：TrainBench 若在这两步之间
      * 重启，收编/探活读 exit_code 判终态，不依赖本回调跑完。
      */
     try {
@@ -2052,10 +2201,10 @@ function runTrainTask(task: TrainTask): void {
     }
     if (code === 0) {
       task.status = 'done';
-      pushTrainLog(task, '[webui] 训练完成');
+      pushTrainLog(task, '[TrainBench] 训练完成');
     } else {
       task.status = 'failed';
-      pushTrainLog(task, `[webui] 训练失败 (exit ${code ?? -1})`);
+      pushTrainLog(task, `[TrainBench] 训练失败 (exit ${code ?? -1})`);
     }
     /* 终态补产出 checkpoint 清单进血缘（续跑依据） */
     writeTrainLineage(task);
@@ -2079,6 +2228,8 @@ interface ScriptTask {
   args: string[];
   status: 'running' | 'done' | 'failed' | 'stopped';
   startedAt: string;
+  /** 最近活动时间（日志/状态转换/重命名刷新，与 startedAt 同构格式）；列表按它倒序，缺省兜底 startedAt */
+  updatedAt?: string;
   /** 环形日志（截尾保留最近 500 行） */
   log: string[];
   proc?: ChildProcess;
@@ -2086,6 +2237,8 @@ interface ScriptTask {
   conv?: string;
   /** 发起任务的模型列（唤醒钉回同一列） */
   modelId?: string;
+  /** 发起任务的研究会话（会话里 run_script 时按 conv 反查关联；列表展示名实时查表） */
+  researchId?: string;
   /** 收编任务没有子进程句柄，只有记下的 pid */
   pid?: number;
 }
@@ -2093,9 +2246,9 @@ interface ScriptTask {
 const scriptTasks = new Map<string, ScriptTask>();
 
 /*
- * 脚本任务的落盘面（~/.swift/scripts/<id>/）：meta.json（webui 独占写）+
+ * 脚本任务的落盘面（~/.swift/scripts/<id>/）：meta.json（TrainBench 独占写）+
  * output.log（逐行追加）+ exit_code（退出回调写）。对齐训练/部署的任务目录
- * 约定，使 webui 重启后能收编：活脚本重建进列表；重启期间结束的脚本把
+ * 约定，使 TrainBench 重启后能收编：活脚本重建进列表；重启期间结束的脚本把
  * 唤醒补推给发起对话（wakeDelivered 防重复推）。
  */
 function scriptTaskDir(id: string): string {
@@ -2117,6 +2270,7 @@ function writeScriptMeta(task: ScriptTask): void {
     startedAt: task.startedAt,
     ...(task.conv ? { conv: task.conv } : {}),
     ...(task.modelId ? { modelId: task.modelId } : {}),
+    ...(task.researchId ? { researchId: task.researchId } : {}),
     ...(task.pid ? { pid: task.pid } : {}),
     wakeDelivered: scriptWakeDelivered.get(task.id) ?? false,
   };
@@ -2137,27 +2291,30 @@ function pidAlive(pid: number): boolean {
 }
 
 /*
- * 单实例锁（webui.lock 记 pid）：wakeup.json / research.json / history.json 都是
- * 单写者文件，双开 webui 会互相覆盖。占用者活着则 fail loudly；同 pid 是
+ * 单实例锁（trainbench.lock 记 pid-启动戳）：wakeup.json / research.json / history.json 都是
+ * 单写者文件，双开 TrainBench 会互相覆盖。占用者活着则 fail loudly；同 pid 是
  * vite 同进程内重启（configureServer 重跑），放行。
  */
-function acquireWebuiLock(server: { httpServer?: { on: (ev: string, fn: () => void) => void } }): void {
-  const lock = join(swiftHome(), 'webui.lock');
+function acquireTrainbenchLock(server: { httpServer?: { on: (ev: string, fn: () => void) => void } }): void {
+  const lock = join(swiftHome(), 'trainbench.lock');
+  /* 启动戳区分每个启动周期：热重启时旧 httpServer 的 close 回调晚于新锁落盘触发，
+     只比 pid 会把新启动周期的锁误删（删完到下次冷启动前失去互斥） */
+  const bootToken = `${process.pid}-${Date.now()}`;
   try {
-    const prev = Number(readFileSync(lock, 'utf-8').trim());
+    const prev = Number(readFileSync(lock, 'utf-8').trim().split('-')[0]);
     if (Number.isInteger(prev) && prev !== process.pid && pidAlive(prev)) {
       throw new Error(
-        `另一个 ms-webui 实例（pid ${prev}）正在运行。单写者文件（wakeup/research/history）不允许双实例——先停掉它，或换 SWIFT_WEBUI_HOME。`,
+        `另一个 TrainBench 实例（pid ${prev}）正在运行。单写者文件（wakeup/research/history）不允许双实例——先停掉它，或换 TRAINBENCH_HOME。`,
       );
     }
   } catch (e) {
     if ((e as NodeJS.ErrnoException).code !== 'ENOENT') throw e;
   }
   mkdirSync(swiftHome(), { recursive: true });
-  writeFileSync(lock, String(process.pid));
+  writeFileSync(lock, bootToken);
   server.httpServer?.on('close', () => {
     try {
-      if (Number(readFileSync(lock, 'utf-8').trim()) === process.pid) rmSync(lock);
+      if (readFileSync(lock, 'utf-8').trim() === bootToken) rmSync(lock);
     } catch {
       /* 锁文件已被后来者接管：不动 */
     }
@@ -2204,7 +2361,7 @@ interface WorkflowSession {
   resource?: any;
 }
 
-/* 会话注册表刻意只在内存：webui 重启 = 所有编排运行终止、子进程随之退出、
+/* 会话注册表刻意只在内存：TrainBench 重启 = 所有编排运行终止、子进程随之退出、
  * GPU 释放（与任务页停止同语义，用户裁决）。浏览器刷新不在此列——页面
  * 重挂时经 restoreSession 按 key 接回在途运行。不做落盘重接管。 */
 const workflowSessions = new Map<string, WorkflowSession>(); // id -> session
@@ -2347,7 +2504,7 @@ function isIdlePrewarm(s: WorkflowSession): boolean {
 function releasePrewarm(s: WorkflowSession, reason: string): void {
   sendSessionCommand(s, { op: 'release' });
   s.state = 'released';
-  handleSessionLine(s, `[webui] 预热会话 ${s.id} ${reason}，已释放`);
+  handleSessionLine(s, `[TrainBench] 预热会话 ${s.id} ${reason}，已释放`);
 }
 
 /*
@@ -2400,7 +2557,7 @@ function diskGuardError(minGB = 2): string | null {
 /*
  * 任务历史索引（history.json）：五类任务表都是内存 Map，收编只救活任务；
  * 终态快照进此索引，重启后历史列表不空、eval/export 任务也可追溯。单写者
- * = webui，截尾 300 条。快照不带 log/metrics（train 的从 output.log 尾部与
+ * = TrainBench，截尾 300 条。快照不带 log/metrics（train 的从 output.log 尾部与
  * metrics.jsonl 恢复，script 同理），其余字段保留（eval 的 report、export 的
  * artifacts、deploy 的 endpoint）。
  */
@@ -2508,7 +2665,19 @@ function probeStackVersions(): { swift?: string; twinkle?: string } {
   return out;
 }
 
-/* ===== 对话历史服务端落盘（/api/convs；展览模式机器侧共享面，禁用） ===== */
+/* ===== 对话历史服务端落盘（/api/convs；展览模式走下方内存态，不落运行机器） ===== */
+
+/*
+ * 展览模式的对话内存态：回合照常执行、刷新/重连对账照常可用，但对话只活
+ * 在 TrainBench 进程内存——重启即清、不写机器侧文件。多用户的对话不混进同一份
+ * 共享面：会话列表仍被 GET /api/convs 的 403 挡住（互不可见），单会话要拿
+ * 到具体 conv id 才能读回自己的桶。展览机长期运行的内存占用由 DELETE 清理
+ * 与对话量级（演示场景）共同兜底。
+ */
+const expoConvStore: { chats: unknown[]; turns: Record<string, Record<string, unknown>> } = {
+  chats: [],
+  turns: {},
+};
 
 function convsFile(): string {
   return join(swiftHome(), 'convs.json');
@@ -2521,6 +2690,8 @@ function convsFile(): string {
  * 永远被放弃，convs.json 永远建不起来，无法自愈）。
  */
 function readConvs(): { chats: unknown[]; turns: Record<string, Record<string, unknown>> } | null {
+  /* 展览模式：读内存态（永不 null——内存 store 无坏文件形态） */
+  if (launchMode() === 'expo') return expoConvStore;
   try {
     const raw = JSON.parse(readFileSync(convsFile(), 'utf-8'));
     return {
@@ -2534,6 +2705,12 @@ function readConvs(): { chats: unknown[]; turns: Record<string, Record<string, u
 }
 
 function writeConvs(chats: unknown, turns: unknown): void {
+  /* 展览模式：写内存态（回合引擎/handler 全部经此收口，文件零接触） */
+  if (launchMode() === 'expo') {
+    expoConvStore.chats = Array.isArray(chats) ? chats : [];
+    expoConvStore.turns = (turns ?? {}) as Record<string, Record<string, unknown>>;
+    return;
+  }
   const tmp = `${convsFile()}.tmp`;
   writeFileSync(tmp, JSON.stringify({ chats, turns }));
   renameSync(tmp, convsFile());
@@ -2544,8 +2721,8 @@ function writeConvs(chats: unknown, turns: unknown): void {
  * 对话页 2s 一拍取走（take=1 消费即删）。与研究 events 队列同语义——消费
  * 即删、无需展示历史（事件文本本身进对话消息流，可审计）。
  *
- * 队列落盘（wakeup.json）：webui 重启（含部署重启）不清空待消费事件，否则
- * 每次部署都在斩断在飞的研究接力。单写者=webui，tmp+rename 原子写。
+ * 队列落盘（wakeup.json）：TrainBench 重启（含部署重启）不清空待消费事件，否则
+ * 每次部署都在斩断在飞的研究接力。单写者=TrainBench，tmp+rename 原子写。
  */
 const convEvents = new Map<string, { text: string; modelId?: string }[]>();
 
@@ -2581,9 +2758,10 @@ function pushConvEvent(conv: string, ev: { text: string; modelId?: string }): vo
 /* 脚本到达终态：向发起对话推一条带日志尾部的事件（详情由模型自己 read_script_log） */
 function notifyScriptWake(task: ScriptTask, status: 'done' | 'failed' | 'lost'): void {
   if (!task.conv) return;
-  const tail = task.log.slice(-5).join('\n');
+  /* 脚本输出在 output.log（OS 直写），内存 log 只承载系统行——尾 5 行以文件为准 */
+  const tail = readScriptLogTail(task.id).slice(-5).join('\n');
   const outcome =
-    status === 'done' ? '已完成' : status === 'failed' ? '失败（exit 非零）' : '在 webui 重启期间结束（退出码未知）';
+    status === 'done' ? '已完成' : status === 'failed' ? '失败（exit 非零）' : '在 TrainBench 重启期间结束（退出码未知）';
   pushConvEvent(task.conv, {
     text: `后台脚本 ${task.script}（${task.id}）${outcome}。日志尾 5 行：\n${tail}\n需要完整日志用 read_script_log。`,
     ...(task.modelId ? { modelId: task.modelId } : {}),
@@ -2593,31 +2771,33 @@ function notifyScriptWake(task: ScriptTask, status: 'done' | 'failed' | 'lost'):
 
 function pushScriptLog(task: ScriptTask, line: string): void {
   /* 落盘日志：重启收编后 read_script_log 仍可读 */
+  task.updatedAt = touchStamp();
   pushTaskLog(task, line, (l) => appendFileSync(join(scriptTaskDir(task.id), 'output.log'), `${l}\n`));
 }
 
 function runScriptTask(task: ScriptTask, abs: string): void {
   task.status = 'running';
-  pushScriptLog(task, `$ ${resolvePython()} ${task.script}${task.args.length ? ` ${task.args.join(' ')}` : ''}`);
-  const proc = spawn(resolvePython(), [abs, ...task.args], {
+  /* 先落 meta 建出任务目录：output.log 与首行命令行日志都依赖它存在 */
+  writeScriptMeta(task);
+  /*
+   * stdout/stderr 直写 output.log（-u 逐行实时）：脚本与 TrainBench 进程解耦，
+   * 没有「pipe 读端必须活着」的约束——TrainBench 重启/崩溃后脚本继续跑、输出
+   * 继续落盘（收编恢复后日志也持续增长），块缓冲滞留与 EPIPE 中断两个
+   * 问题同时消失。
+   */
+  const out = openSync(join(scriptTaskDir(task.id), 'output.log'), 'a');
+  const proc = spawn(resolvePython(), ['-u', abs, ...task.args], {
     cwd: taskCwd(),
     env: spawnEnv(),
-    stdio: ['ignore', 'pipe', 'pipe'],
+    stdio: ['ignore', out, out],
   });
+  closeSync(out); /* 子进程已持有复制出的 fd，父进程这份即可关闭 */
   task.proc = proc;
   task.pid = proc.pid;
+  /* 二写补 pid（首写建目录时 spawn 还没回来）：收编探活与唤醒钉列都依赖它 */
   writeScriptMeta(task);
-  /* 脚本也可能打 tqdm 进度帧（\r 分隔），与训练日志同款拆法 */
-  const onChunk = (buf: Buffer) =>
-    buf
-      .toString('utf-8')
-      .split('\n')
-      .flatMap((l) => l.split('\r'))
-      .filter(Boolean)
-      .forEach((l) => pushScriptLog(task, l));
-  proc.stdout?.on('data', onChunk);
-  proc.stderr?.on('data', onChunk);
-  proc.on('error', (e) => pushScriptLog(task, `[webui] script spawn 失败: ${e}`));
+  pushScriptLog(task, `$ ${resolvePython()} -u ${task.script}${task.args.length ? ` ${task.args.join(' ')}` : ''}`);
+  proc.on('error', (e) => pushScriptLog(task, `[TrainBench] script spawn 失败: ${e}`));
   proc.on('exit', (code) => {
     task.proc = undefined;
     /* 停止（SIGTERM）触发的退出不算失败 */
@@ -2629,10 +2809,10 @@ function runScriptTask(task: ScriptTask, abs: string): void {
     }
     if (code === 0) {
       task.status = 'done';
-      pushScriptLog(task, '[webui] 脚本执行完成');
+      pushScriptLog(task, '[TrainBench] 脚本执行完成');
     } else {
       task.status = 'failed';
-      pushScriptLog(task, `[webui] 脚本失败 (exit ${code ?? -1})`);
+      pushScriptLog(task, `[TrainBench] 脚本失败 (exit ${code ?? -1})`);
     }
     /* 退出码先落盘再推唤醒：两步之间宕机由收编补推（wakeDelivered 仍 false） */
     try {
@@ -2659,7 +2839,11 @@ function publicScriptTask(t: ScriptTask) {
  */
 function readScriptLogTail(id: string): string[] {
   try {
-    const lines = readFileSync(join(scriptTaskDir(id), 'output.log'), 'utf-8').split('\n').filter(Boolean);
+    const lines = readFileSync(join(scriptTaskDir(id), 'output.log'), 'utf-8')
+      .split('\n')
+      /* 脚本也可能打 tqdm 进度帧（\r 分隔），与内存日志同款拆法 */
+      .flatMap((l) => l.split('\r'))
+      .filter(Boolean);
     return lines.slice(-500);
   } catch {
     return [];
@@ -2705,21 +2889,32 @@ function adoptOrphanScriptTasks(): void {
       script: typeof meta.script === 'string' ? meta.script : '(未知)',
       args: Array.isArray(meta.args) ? meta.args.map((a) => String(a)) : [],
       status: 'running',
-      startedAt: typeof meta.startedAt === 'string' ? meta.startedAt : 'webui 重启前',
+      startedAt: typeof meta.startedAt === 'string' ? meta.startedAt : 'TrainBench 重启前',
       log: readScriptLogTail(id),
       ...(typeof meta.conv === 'string' && meta.conv ? { conv: meta.conv } : {}),
       ...(typeof meta.modelId === 'string' && meta.modelId ? { modelId: meta.modelId } : {}),
+      ...(typeof meta.researchId === 'string' && meta.researchId ? { researchId: meta.researchId } : {}),
       ...(typeof meta.pid === 'number' ? { pid: meta.pid } : {}),
     };
     if (status === 'running' && alive) {
-      task.log.unshift('[webui] 脚本在 webui 重启后仍在运行，已重新纳入管理');
+      const adopted = '[TrainBench] 脚本在 TrainBench 重启后仍在运行，已重新纳入管理';
+      task.log.unshift(adopted);
+      /* 提示行同步追加进文件：GET log 以文件为准（脚本输出由 OS 直写），只进内存看不见 */
+      try {
+        appendFileSync(join(root, entry.name, 'output.log'), `${adopted}\n`);
+      } catch {
+        /* 文件缺失不影响内存态 */
+      }
+      /* 收编即 TrainBench 最近一次纳管（收编任务没有 stdout 句柄，此后只有终态再戳） */
+      task.updatedAt = touchStamp();
       scriptTasks.set(id, task);
       continue;
     }
-    /* running 但进程不在：webui 停机期间结束。有 exit_code 用它，无则 lost。 */
+    /* running 但进程不在：TrainBench 停机期间结束。有 exit_code 用它，无则 lost。 */
     const finalStatus =
       status === 'running' ? (exitCode === 0 ? 'done' : 'failed') : (['done', 'failed', 'stopped'].includes(status) ? (status as ScriptTask['status']) : 'failed');
     task.status = finalStatus;
+    task.updatedAt = touchStamp();
     const needWake = Boolean(task.conv) && !wakeDelivered && status === 'running';
     if (needWake) {
       notifyScriptWake(task, exitCode !== undefined ? (exitCode === 0 ? 'done' : 'failed') : 'lost');
@@ -2735,7 +2930,7 @@ function adoptOrphanScriptTasks(): void {
 }
 
 /*
- * ============ autoresearch：研究会话与看护 ============
+ * ============ Research：研究会话与看护 ============
  *
  * 一个研究会话 = 主模型经访谈收敛出「量化达标标准」后的一段自动迭代循环：
  * 训练期间会话挂起，watcher 盯任务状态跃迁（训练完成→自动对 checkpoint
@@ -2775,6 +2970,8 @@ interface ResearchSession {
   convId: string;
   /** 主模型（chat 侧配置 id） */
   modelId: string;
+  /** 研究短名（AI 在 create_research 时取，列表标题；缺省回落 goal） */
+  name?: string;
   goal: string;
   baseModel: string;
   /** 工作空间内的数据版本根（相对路径形态，如 research/<id>/data） */
@@ -2806,7 +3003,11 @@ interface ResearchSession {
    */
   stallSince?: number;
   lastStallAt?: number;
+  /** 已推过失联事件的 taskId（train:xxx / eval:xxx）：真失联也只报一次，防模型处理前每拍重推轰炸 */
+  lostNotified?: string[];
   createdAt: string;
+  /** 最近活动时间（事件推入/状态记账与跃迁/改绑维护时刷新；取走事件不刷）；列表按它倒序，缺省兜底 createdAt */
+  updatedAt?: string;
 }
 
 function researchFile(): string {
@@ -2823,7 +3024,7 @@ function loadResearch(): ResearchSession[] {
       /* 旧文件没有 eventLog（后加字段）：补空数组，读取方不判空 */
       .map((s) => ({ eventLog: [] as ResearchSession['eventLog'], ...s }));
   } catch {
-    /* 坏文件降级为空列表：研究账本丢了不崩 webui */
+    /* 坏文件降级为空列表：研究账本丢了不崩 TrainBench */
     return [];
   }
 }
@@ -2843,12 +3044,15 @@ let researchWriteChain: Promise<unknown> = Promise.resolve();
 function mutateResearch(
   id: string,
   fn: (s: ResearchSession) => void,
+  /* touch=false 给纯消费侧（取走事件）：空队列也写回，打戳会让「最近更新」失真 */
+  options: { touch?: boolean } = {},
 ): Promise<ResearchSession | null> {
   const run = async (): Promise<ResearchSession | null> => {
     const sessions = loadResearch();
     const s = sessions.find((x) => x.id === id);
     if (!s) return null;
     fn(s);
+    if (options.touch !== false) s.updatedAt = researchNow();
     saveResearch(sessions);
     return s;
   };
@@ -2880,7 +3084,7 @@ async function takeResearchEvents(id: string): Promise<ResearchSession['events']
   await mutateResearch(id, (x) => {
     taken = x.events;
     x.events = [];
-  });
+  }, { touch: false });
   return taken;
 }
 
@@ -3142,14 +3346,27 @@ async function watchResearchStall(session: ResearchSession): Promise<void> {
 async function watchResearchTrain(session: ResearchSession): Promise<void> {
   const it = [...session.iterations].reverse().find((x) => x.trainTaskId);
   if (!it?.trainTaskId) return;
+  /*
+   * 任务形态守卫：trainTaskId 不一定是 start_train 形态。PENDING* 是模型记账
+   * 时任务还没真实启动的占位符（真停摆有 stall 哨兵兜底）；script-* 是
+   * run_script 跑的训练——脚本有自己的事件面（退出回调推 [脚本事件]，重启走
+   * adoptOrphanScriptTasks 从盘上 meta.json 收编），拿去查 trainTasks 必然
+   * 落空，每轮都会误报「失联」把会话打回 deciding 空转。查表、失败归因与
+   * 自动转评测只适用 start_train 形态。
+   */
+  if (it.trainTaskId.startsWith('PENDING') || it.trainTaskId.startsWith('script-')) return;
   const task = trainTasks.get(it.trainTaskId);
   if (!task) {
+    /* 同一任务只报一次失联：模型处理前每拍都会命中这里，重推只会重复轰炸 */
+    const lostKey = `train:${it.trainTaskId}`;
+    if (session.lostNotified?.includes(lostKey)) return;
     await pushResearchEvent(
       session.id,
       'train-lost',
-      `训练任务 ${it.trainTaskId} 失联（webui 可能重启过）。先用 list_checkpoints 看已产出的 checkpoint，倾向 --resume_from_checkpoint 续跑；确认进程已死且无断点再考虑重跑或上报用户。`,
+      `训练任务 ${it.trainTaskId} 失联（TrainBench 可能重启过）。先用 list_checkpoints 看已产出的 checkpoint，倾向 --resume_from_checkpoint 续跑；确认进程已死且无断点再考虑重跑或上报用户。`,
     );
     await mutateResearch(session.id, (s) => {
+      (s.lostNotified ??= []).push(lostKey);
       s.status = 'deciding';
     });
     return;
@@ -3299,14 +3516,19 @@ async function watchResearchTrain(session: ResearchSession): Promise<void> {
 async function watchResearchEval(session: ResearchSession): Promise<void> {
   const it = [...session.iterations].reverse().find((x) => x.evalTaskId);
   if (!it?.evalTaskId) return;
+  /* 形态守卫同 watchResearchTrain：PENDING* 占位与 script-* 脚本形态不归查表 watcher 管 */
+  if (it.evalTaskId.startsWith('PENDING') || it.evalTaskId.startsWith('script-')) return;
   const task = evalTasks.get(it.evalTaskId);
   if (!task) {
+    const lostKey = `eval:${it.evalTaskId}`;
+    if (session.lostNotified?.includes(lostKey)) return;
     await pushResearchEvent(
       session.id,
       'eval-lost',
-      `评测任务 ${it.evalTaskId} 失联（webui 可能重启过）。重跑评测或上报用户。`,
+      `评测任务 ${it.evalTaskId} 失联（TrainBench 可能重启过）。重跑评测或上报用户。`,
     );
     await mutateResearch(session.id, (s) => {
+      (s.lostNotified ??= []).push(lostKey);
       s.status = 'deciding';
     });
     return;
@@ -3389,7 +3611,7 @@ async function finalizeResearchIteration(
 /*
  * 训练任务孤儿收编（对齐部署收编）：任务表随 vite 重启清零，训练子进程是
  * 独立进程继续在跑。pgrep 还原活任务（torchrun 各 rank 同命令行，按
- * --output_dir 去重；只收编 webui 启动的 ~/.swift/train 下的任务）；死任务
+ * --output_dir 去重；只收编 TrainBench 启动的 ~/.swift/train 下的任务）；死任务
  * 不重建——研究 watcher 会以「失联」事件交给模型决策 resume。
  */
 function pgrepTrainLines(pattern: string): Promise<Array<{ pid: number; cmdline: string }>> {
@@ -3423,7 +3645,7 @@ async function adoptOrphanTrainTasks(): Promise<void> {
     const argv = cmdline.split(/\s+/);
     const outIdx = argv.indexOf('--output_dir');
     const outputDir = outIdx >= 0 ? argv[outIdx + 1] : '';
-    /* 只收编 webui 启动的任务：用户手动跑的 swift 训练不接管 */
+    /* 只收编 TrainBench 启动的任务：用户手动跑的 swift 训练不接管 */
     if (!outputDir || !outputDir.startsWith(trainRoot)) continue;
     if (!byOutput.has(outputDir)) byOutput.set(outputDir, { pid, argv });
   }
@@ -3456,7 +3678,7 @@ async function adoptOrphanTrainTasks(): Promise<void> {
     if (apiKey) params.server_api_key = apiKey;
     const log = [
       ...readTaskLogTail(dirname(outputDir)),
-      '[webui] 训练进程在 webui 重启后仍在运行，已重新纳入管理（参数从其命令行还原）',
+      '[TrainBench] 训练进程在 TrainBench 重启后仍在运行，已重新纳入管理（参数从其命令行还原）',
     ];
     const task: TrainTask = {
       id,
@@ -3470,7 +3692,9 @@ async function adoptOrphanTrainTasks(): Promise<void> {
       /* 展示用：收编任务按真实命令行重建（与 spawn 时 argv 同构，去掉解释器） */
       args: argv.slice(1),
       status: 'running',
-      startedAt: 'webui 重启前',
+      startedAt: 'TrainBench 重启前',
+      /* 收编即 TrainBench 最近一次纳管：不打戳的话排序会兜底到这个非时间文本 */
+      updatedAt: touchStamp(),
       /* 日志从落盘的 output.log 尾部恢复（指标由 metrics.jsonl 同步恢复） */
       log,
       metrics: [],
@@ -3487,7 +3711,7 @@ async function adoptOrphanTrainTasks(): Promise<void> {
 /*
  * 收编任务的运行期探活：孤儿没有子进程句柄，自然退出没有 exit 回调——
  * 不探活的话 status 永远停在 running，研究 watcher 看不到终态、停摆哨兵
- * 的「在飞」判定也被它骗过，研究会话卡死到下一次 webui 重启才能自愈。
+ * 的「在飞」判定也被它骗过，研究会话卡死到下一次 TrainBench 重启才能自愈。
  * 5s 一拍：活着顺带同步指标（曲线更新不再依赖有人开着训练页），死了按
  * exit_code（exit 回调先落盘的约定）判终态、补写血缘——研究侧随后的
  * 常规 watcher 2s 内看到跃迁即推事件。spawn 的任务带 proc 句柄，exit
@@ -3512,22 +3736,22 @@ function adoptTrainTick(): void {
       exitCode = Number(readFileSync(join(dirname(task.outputDir), 'exit_code'), 'utf-8').trim());
       if (!Number.isFinite(exitCode)) exitCode = undefined;
     } catch {
-      /* 无 exit_code 文件：webui 停机窗口内退出，回调没来得及跑 */
+      /* 无 exit_code 文件：TrainBench 停机窗口内退出，回调没来得及跑 */
     }
     task.pid = undefined;
     if (exitCode === 0) {
       task.status = 'done';
-      pushTrainLog(task, '[webui] 训练完成');
+      pushTrainLog(task, '[TrainBench] 训练完成');
     } else {
       task.status = 'failed';
-      pushTrainLog(task, `[webui] 训练失败 (exit ${exitCode !== undefined ? exitCode : '未知（webui 重启期间退出）'})`);
+      pushTrainLog(task, `[TrainBench] 训练失败 (exit ${exitCode !== undefined ? exitCode : '未知（TrainBench 重启期间退出）'})`);
     }
     writeTrainLineage(task);
   }
 }
 
 /*
- * Challenger 组件模板库（webui 根 challenger-templates/，随 npm 包发布）：
+ * Challenger 组件模板库（TrainBench 根 challenger-templates/，随 npm 包发布）：
  * 模板是只读真相源；install 拷进 workspace/challenger/ 后模型可读可改可
  * 继承。每个模板首段 docstring 以 name/desc/usage/guards 四行自描述。
  */
@@ -3743,7 +3967,7 @@ function findDeployCmdline(port: number): Promise<{ pid: number; cmdline: string
 }
 
 /**
- * 重启收编：任务表只在内存，webui 重启后清单空了，但 attached 部署子进程
+ * 重启收编：任务表只在内存，TrainBench 重启后清单空了，但 attached 部署子进程
  * 不随 vite 死（pkill 只杀 node），会失联成孤儿——还占着卡、models.json 里
  * 还有登记，部署页却看不到它。启动时按登记探活把孤儿重新纳入管理：创建
  * 参数从 driver 的真实命令行还原，停止靠记下的 pid；探不活的登记是残留，
@@ -3779,8 +4003,8 @@ async function adoptOrphanDeploys(): Promise<void> {
       engine: pick('--infer_backend') === 'sglang' ? 'sglang' : 'vllm',
       port,
       status: 'running',
-      startedAt: 'webui 重启前',
-      log: ['[webui] 部署进程在 webui 重启后仍在运行，已重新纳入管理（参数从其命令行还原）'],
+      startedAt: 'TrainBench 重启前',
+      log: ['[TrainBench] 部署进程在 TrainBench 重启后仍在运行，已重新纳入管理（参数从其命令行还原）'],
       registered: true,
       ...(adapters.length ? { adapters } : {}),
       ...(found ? { pid: found.pid } : {}),
@@ -3827,7 +4051,7 @@ function startDeployTask(body: {
  * SKILL.md 全文 + 同目录其余 markdown 的相对路径清单。
  */
 interface SkillEntry {
-  group: 'swift' | 'modelscope';
+  group: 'swift' | 'modelscope' | 'huggingface';
   name: string;
   description: string;
   content: string;
@@ -3914,11 +4138,21 @@ function isFile(p: string): boolean {
   }
 }
 
+/*
+ * hub 组技能根：跟随 hubMode() 切组——ms 读 modelscope 副本（`npm run
+ * fetch:skills` 拷入，未跑则空），hf 读 huggingface 副本（同机制）。swift
+ * 组是 swift 用法技能，与 hub 无关，恒在。组名即 public/ 下的目录名。
+ */
+function hubSkillGroup(): 'modelscope' | 'huggingface' {
+  return hubMode() === 'hf' ? 'huggingface' : 'modelscope';
+}
+
 function listSkills(): SkillEntry[] {
   const root = dirname(fileURLToPath(import.meta.url));
+  const hubGroup = hubSkillGroup();
   return [
     ...scanSkills(swiftSkillsRoot(), 'swift'),
-    ...scanSkills(join(root, 'public', 'skills', 'modelscope'), 'modelscope'),
+    ...scanSkills(join(root, 'public', 'skills', hubGroup), hubGroup),
   ];
 }
 
@@ -3945,7 +4179,7 @@ function readSkillDocFile(
 ): { content: string; offset: number; lines: number; reachedEnd: boolean } | null {
   if (!skill || !file || !file.endsWith('.md')) return null;
   const root = dirname(fileURLToPath(import.meta.url));
-  const bases = [swiftSkillsRoot(), join(root, 'public', 'skills', 'modelscope')];
+  const bases = [swiftSkillsRoot(), join(root, 'public', 'skills', hubSkillGroup())];
   for (const base of bases) {
     const dir = join(base, skill);
     if (!isFile(join(dir, 'SKILL.md'))) continue;
@@ -3970,15 +4204,15 @@ function swiftApiPlugin(): Plugin {
   return {
     name: 'swift-api',
     configureServer(server) {
-      /* 单实例锁先于一切：单写者文件面不允许双 webui 互踩 */
-      acquireWebuiLock(server);
+      /* 单实例锁先于一切：单写者文件面不允许双 TrainBench 互踩 */
+      acquireTrainbenchLock(server);
       /*
        * 回合引擎（单写者）：对话回合的执行体——页面提交与事件唤醒都由它跑，
        * convs.json 的 turns 桶只有它写。工具执行体经 apiBase() 自调用本机
        * HTTP（端口注入 globalThis），与浏览器同一执行面。
        */
       const port = server.config.server.port;
-      (globalThis as { __WEBUI_PORT__?: number }).__WEBUI_PORT__ = typeof port === 'number' ? port : 5180;
+      (globalThis as { __TRAINBENCH_PORT__?: number }).__TRAINBENCH_PORT__ = typeof port === 'number' ? port : 5180;
       engine = createTurnEngine({
         readTurns: (conv, model) => {
           const c = readConvs();
@@ -4007,7 +4241,7 @@ function swiftApiPlugin(): Plugin {
           writeConvs(chats, c.turns);
         },
         loadModel: (modelId) => loadModels().find((m) => m.id === modelId),
-        chatDefaults: () => (loadWebuiSettings() as { chatDefaults?: { temperature?: number; topP?: number; maxTokens?: number } }).chatDefaults ?? {},
+        chatDefaults: () => (loadTrainbenchSettings() as { chatDefaults?: { temperature?: number; topP?: number; maxTokens?: number } }).chatDefaults ?? {},
         readExperimentsHead: () => {
           try {
             return readFileSync(join(workspaceRoot(), 'EXPERIMENTS.md'), 'utf-8').split('\n').slice(0, 60).join('\n');
@@ -4041,7 +4275,7 @@ function swiftApiPlugin(): Plugin {
         loadHistory();
       })();
       /*
-       * autoresearch watcher：2s 一拍盯训练/评测状态跃迁，结论进事件队列。
+       * Research watcher：2s 一拍盯训练/评测状态跃迁，结论进事件队列。
        * server 关停时清掉定时器——vite 改配置重启会在同进程内重跑
        * configureServer，不清会叠出多个 watcher。
        */
@@ -4344,13 +4578,28 @@ function swiftApiPlugin(): Plugin {
       /** 部署任务：GET 列表 / POST 新建 / :id/log 日志 / DELETE 停止 */
       server.middlewares.use('/api/deploy', async (req, res) => {
         try {
+
+          /*
+           * 展览模式禁执行:多用户共用运行机器,本功能会在展览机上 spawn
+           * 进程(GPU/解释器),绕过前端的直接调用也不该落地。只读列表照常。
+           */
+          if (launchMode() === 'expo' && (req.method === 'POST' || req.method === 'DELETE')) {
+            res.statusCode = 403;
+            res.setHeader('Content-Type', 'application/json');
+            res.end(JSON.stringify({ error: '展览模式不允许在运行机器上执行任务' }));
+            return;
+          }
           const url = new URL(req.url ?? '/', 'http://local');
           const segs = url.pathname.split('/').filter(Boolean);
           const taskId = segs[0];
 
           if (req.method === 'GET' && !taskId) {
             res.setHeader('Content-Type', 'application/json');
-            res.end(JSON.stringify({ tasks: [...deployTasks.values()].map(publicTask) }));
+            /* 最近更新排最前（与训练列表同规则）；缺省兜底 startedAt */
+            const tasks = [...deployTasks.values()].sort((a, b) =>
+              (b.updatedAt ?? b.startedAt).localeCompare(a.updatedAt ?? a.startedAt),
+            );
+            res.end(JSON.stringify({ tasks: tasks.map(publicTask) }));
             return;
           }
           if (req.method === 'GET' && taskId && segs[1] === 'log') {
@@ -4467,7 +4716,7 @@ function swiftApiPlugin(): Plugin {
              * exception 直接崩掉 dev server，连带杀死全部在跑任务的监管。
              */
             proc.on('error', (e) => {
-              pushLog(task, `[webui] deploy spawn 失败: ${e}`);
+              pushLog(task, `[TrainBench] deploy spawn 失败: ${e}`);
               task.status = 'failed';
               const { proc: _p, log: _l, ...snap } = task;
               recordHistory('deploy', snap as Record<string, unknown>);
@@ -4477,7 +4726,8 @@ function swiftApiPlugin(): Plugin {
                 /* 成败只看退出码：曾就绪过的部署失败退出同样是失败，不是「已停止」；
                    用户主动停止走 DELETE，那里先把状态置成 stopped，不会进这个分支 */
                 task.status = code === 0 ? 'stopped' : 'failed';
-                if (code !== 0) pushLog(task, `[webui] deploy process exited with code ${code}`);
+                task.updatedAt = touchStamp();
+                if (code !== 0) pushLog(task, `[TrainBench] deploy process exited with code ${code}`);
               }
               unregisterDeployedModel(task);
               /* 进程已死：它的进程内 Ray 集群（RAY_TMPDIR）随之终结，清掉会话
@@ -4495,7 +4745,7 @@ function swiftApiPlugin(): Plugin {
             res.end(JSON.stringify({ id }));
             return;
           }
-          /* 重命名：只改 webui 里的显示名，不触碰任务本体与登记 */
+          /* 重命名：只改 TrainBench 里的显示名，不触碰任务本体与登记 */
           if (req.method === 'PATCH' && taskId) {
             const task = deployTasks.get(taskId);
             if (!task) {
@@ -4511,6 +4761,7 @@ function swiftApiPlugin(): Plugin {
               return;
             }
             task.name = name;
+            task.updatedAt = touchStamp();
             res.setHeader('Content-Type', 'application/json');
             res.end(JSON.stringify({ ok: true }));
             return;
@@ -4536,6 +4787,7 @@ function swiftApiPlugin(): Plugin {
                   /* 进程已不在：直接收尾 */
                 }
                 task.status = 'stopped';
+                task.updatedAt = touchStamp();
                 unregisterDeployedModel(task);
               }
             }
@@ -4558,6 +4810,10 @@ function swiftApiPlugin(): Plugin {
        */
       server.middlewares.use('/api/eval', async (req, res) => {
         try {
+
+          /* 评测放行:api 模式(--eval_url 指向部署实例)本机进程只发请求算
+           * 指标,不加载模型不占 GPU,符合展览机轻负载原则;被测模型候选
+           * 只认 models.json 里 swift 部署 条目(管理员预部署)。 */
           const url = new URL(req.url ?? '/', 'http://local');
           const segs = url.pathname.split('/').filter(Boolean);
           const seg0 = segs[0];
@@ -4570,7 +4826,11 @@ function swiftApiPlugin(): Plugin {
           }
           if (req.method === 'GET' && !seg0) {
             res.setHeader('Content-Type', 'application/json');
-            res.end(JSON.stringify({ tasks: [...evalTasks.values()].map(publicEvalTask) }));
+            /* 最近更新排最前（与训练列表同规则）；缺省兜底 startedAt */
+            const tasks = [...evalTasks.values()].sort((a, b) =>
+              (b.updatedAt ?? b.startedAt).localeCompare(a.updatedAt ?? a.startedAt),
+            );
+            res.end(JSON.stringify({ tasks: tasks.map(publicEvalTask) }));
             return;
           }
           if (req.method === 'GET' && seg0 && segs[1] === 'log') {
@@ -4589,7 +4849,7 @@ function swiftApiPlugin(): Plugin {
             /*
              * 两形态互斥：api 模式（models.json 的 modelId）或本地直评
              * （local: { model, adapters?, gpus? }——底座 + checkpoint 直接评）。
-             * 本地模式给 autoresearch watcher 与 agent 用，也允许评测页手填。
+             * 本地模式给 Research watcher 与 agent 用，也允许评测页手填。
              */
             const localBody =
               body.local && typeof body.local === 'object' && !Array.isArray(body.local) ? body.local : null;
@@ -4670,7 +4930,7 @@ function swiftApiPlugin(): Plugin {
             res.end(JSON.stringify({ id }));
             return;
           }
-          /* 重命名：只改 webui 里的显示名，不触碰任务本体与结果文件 */
+          /* 重命名：只改 TrainBench 里的显示名，不触碰任务本体与结果文件 */
           if (req.method === 'PATCH' && seg0) {
             const task = evalTasks.get(seg0);
             if (!task) {
@@ -4686,6 +4946,7 @@ function swiftApiPlugin(): Plugin {
               return;
             }
             task.name = name;
+            task.updatedAt = touchStamp();
             res.setHeader('Content-Type', 'application/json');
             res.end(JSON.stringify({ ok: true }));
             return;
@@ -4701,7 +4962,7 @@ function swiftApiPlugin(): Plugin {
             if (task.status === 'starting' || task.status === 'running') {
               task.status = 'stopped';
               task.proc?.kill('SIGTERM');
-              pushEvalLog(task, '[webui] 用户停止评测');
+              pushEvalLog(task, '[TrainBench] 用户停止评测');
             }
             res.setHeader('Content-Type', 'application/json');
             res.end(JSON.stringify({ ok: true }));
@@ -4722,13 +4983,28 @@ function swiftApiPlugin(): Plugin {
        */
       server.middlewares.use('/api/export', async (req, res) => {
         try {
+
+          /*
+           * 展览模式禁执行:多用户共用运行机器,本功能会在展览机上 spawn
+           * 进程(GPU/解释器),绕过前端的直接调用也不该落地。只读列表照常。
+           */
+          if (launchMode() === 'expo' && (req.method === 'POST' || req.method === 'DELETE')) {
+            res.statusCode = 403;
+            res.setHeader('Content-Type', 'application/json');
+            res.end(JSON.stringify({ error: '展览模式不允许在运行机器上执行任务' }));
+            return;
+          }
           const url = new URL(req.url ?? '/', 'http://local');
           const segs = url.pathname.split('/').filter(Boolean);
           const seg0 = segs[0];
 
           if (req.method === 'GET' && !seg0) {
             res.setHeader('Content-Type', 'application/json');
-            res.end(JSON.stringify({ tasks: [...exportTasks.values()].map(publicExportTask) }));
+            /* 最近更新排最前（与训练列表同规则）；缺省兜底 startedAt */
+            const tasks = [...exportTasks.values()].sort((a, b) =>
+              (b.updatedAt ?? b.startedAt).localeCompare(a.updatedAt ?? a.startedAt),
+            );
+            res.end(JSON.stringify({ tasks: tasks.map(publicExportTask) }));
             return;
           }
           if (req.method === 'GET' && seg0 && segs[1] === 'log') {
@@ -4823,7 +5099,7 @@ function swiftApiPlugin(): Plugin {
             res.end(JSON.stringify({ id }));
             return;
           }
-          /* 重命名：只改 webui 里的显示名，不触碰任务本体与产物 */
+          /* 重命名：只改 TrainBench 里的显示名，不触碰任务本体与产物 */
           if (req.method === 'PATCH' && seg0) {
             const task = exportTasks.get(seg0);
             if (!task) {
@@ -4839,6 +5115,7 @@ function swiftApiPlugin(): Plugin {
               return;
             }
             task.name = name;
+            task.updatedAt = touchStamp();
             res.setHeader('Content-Type', 'application/json');
             res.end(JSON.stringify({ ok: true }));
             return;
@@ -4853,7 +5130,7 @@ function swiftApiPlugin(): Plugin {
             if (task.status === 'running') {
               task.status = 'stopped';
               task.proc?.kill('SIGTERM');
-              pushExportLog(task, '[webui] 用户停止导出');
+              pushExportLog(task, '[TrainBench] 用户停止导出');
             }
             res.setHeader('Content-Type', 'application/json');
             res.end(JSON.stringify({ ok: true }));
@@ -4871,7 +5148,7 @@ function swiftApiPlugin(): Plugin {
       /**
        * 候选清单：新建页可搜索下拉的数据源。真相源是 swift 的模型/数据集注册
        * 表（MODEL_MAPPING / DATASET_MAPPING），探测一次后缓存——swift 新增
-       * 模型后重启 webui 即自动出现，无需改前端。
+       * 模型后重启 TrainBench 即自动出现，无需改前端。
        */
       server.middlewares.use('/api/catalog', async (_req, res) => {
         try {
@@ -4947,8 +5224,18 @@ function swiftApiPlugin(): Plugin {
       });
 
       /*
+       * hub 来源与锁定态：GET /api/hub → { hub, locked }。locked = 启动时设了
+       * TRAINBENCH_HUB——集成式部署把 hub 定死在环境里，设置页据此禁用开关
+       * （改了也会被 env 覆盖，与其让用户白改不如直接说明）。
+       */
+      server.middlewares.use('/api/hub', (_req, res) => {
+        res.setHeader('Content-Type', 'application/json');
+        res.end(JSON.stringify({ hub: hubMode(), locked: hubEnvLocked() }));
+      });
+
+      /*
        * 首页默认模型：GET /api/ms-models → { models, default, source }。
-       * 两种模式都可调用（normal 模式前端不消费），dolphin 不可达时走兜底。
+       * 两种模式都可调用（normal 模式前端不消费），dolphin 不可达时返回空清单。
        */
       server.middlewares.use('/api/ms-models', async (_req, res) => {
         try {
@@ -4962,7 +5249,7 @@ function swiftApiPlugin(): Plugin {
 
 
       /*
-       * 全局偏好：GET 全量读 / POST 全量写（~/.swift/webui-settings.json）。
+       * 全局偏好：GET 全量读 / POST 全量写（~/.swift/trainbench-settings.json）。
        * 全量语义最简单——前端持整份状态，改一个字段也 POST 整份；无并发写方，
        * 无需局部更新。路径无前缀撞车（没有其它 /api/settings* 端点）。
        */
@@ -4971,11 +5258,11 @@ function swiftApiPlugin(): Plugin {
           if (req.method === 'GET') {
             res.setHeader('Content-Type', 'application/json');
             /*
-             * 展览模式返回空对象（= 前端全默认）：webui-settings.json 是机器侧
+             * 展览模式返回空对象（= 前端全默认）：trainbench-settings.json 是机器侧
              * 共享文件，读它会把他人/历史配置带进展览会话；写它更会互相覆盖。
              * 前端在展览模式下把改动全部留在浏览器会话内存。
              */
-            res.end(JSON.stringify(launchMode() === 'expo' ? {} : loadWebuiSettings()));
+            res.end(JSON.stringify(launchMode() === 'expo' ? {} : loadTrainbenchSettings()));
             return;
           }
           if (req.method === 'POST') {
@@ -4992,7 +5279,7 @@ function swiftApiPlugin(): Plugin {
               res.end(JSON.stringify({ error: 'settings body must be an object' }));
               return;
             }
-            saveWebuiSettings(body as Record<string, unknown>);
+            saveTrainbenchSettings(body as Record<string, unknown>);
             res.setHeader('Content-Type', 'application/json');
             res.end(JSON.stringify({ ok: true }));
             return;
@@ -5011,6 +5298,17 @@ function swiftApiPlugin(): Plugin {
        */
       server.middlewares.use('/api/plugins', async (req, res) => {
         try {
+
+          /*
+           * 展览模式禁写:机器侧这份文件是多用户共享面,任何写入都会串到
+           * 别人的会话里。列表照读(只读展示),增改一律 403。
+           */
+          if (launchMode() === 'expo' && (req.method === 'POST' || req.method === 'DELETE')) {
+            res.statusCode = 403;
+            res.setHeader('Content-Type', 'application/json');
+            res.end(JSON.stringify({ error: '展览模式不保存配置到运行机器' }));
+            return;
+          }
           const url = new URL(req.url ?? '/', 'http://local');
           const segs = url.pathname.split('/').filter(Boolean);
           const seg0 = segs[0];
@@ -5155,11 +5453,11 @@ function swiftApiPlugin(): Plugin {
         }
         proc.stdin?.on('error', (error) => {
           session.state = 'lost';
-          handleSessionLine(session, `[webui] 会话命令管道异常：${error.message}`);
+          handleSessionLine(session, `[TrainBench] 会话命令管道异常：${error.message}`);
         });
         proc.on('error', (error) => {
           session.state = 'lost';
-          handleSessionLine(session, `[webui] 会话进程异常：${error.message}`);
+          handleSessionLine(session, `[TrainBench] 会话进程异常：${error.message}`);
         });
         // close 在 stdout/stderr 排空后触发，末尾的 run_end 不会被退出事件覆盖。
         proc.on('close', (code) => {
@@ -5429,6 +5727,17 @@ function swiftApiPlugin(): Plugin {
       /* 编排实验 CRUD：脚手架是初始状态，实验本体持久在 ~/.swift/flows.json */
       server.middlewares.use('/api/flows', async (req, res) => {
         try {
+
+          /*
+           * 展览模式禁写:机器侧这份文件是多用户共享面,任何写入都会串到
+           * 别人的会话里。列表照读(只读展示),增改一律 403。
+           */
+          if (launchMode() === 'expo' && (req.method === 'POST' || req.method === 'DELETE')) {
+            res.statusCode = 403;
+            res.setHeader('Content-Type', 'application/json');
+            res.end(JSON.stringify({ error: '展览模式不保存配置到运行机器' }));
+            return;
+          }
           const url = new URL(req.url ?? '/', 'http://local');
           const segs = url.pathname.split('/').filter(Boolean);
           const seg0 = segs[0];
@@ -5436,19 +5745,22 @@ function swiftApiPlugin(): Plugin {
           if (req.method === 'GET' && !seg0) {
             res.setHeader('Content-Type', 'application/json');
             res.end(JSON.stringify({
-              /* 每个实验附它的常驻会话状态（仅进程活着的）：列表页据此显示
-               * 「资源占用中/运行中」并给出释放入口——释放是归还显存的唯一
-               * 通道，只藏在编辑页里用户找不到。 */
-              flows: flows.map((f) => {
-                const sessionId = workflowKeys.get(f.id);
-                const session = sessionId ? workflowSessions.get(sessionId) : undefined;
-                const alive = session && session.proc && session.proc.exitCode === null
-                  && !['released', 'lost'].includes(session.state);
-                return {
-                  id: f.id, name: f.name, preset: f.preset, updatedAt: f.updatedAt,
-                  ...(alive ? { session: { id: session!.id, state: session!.state } } : {}),
-                };
-              }),
+              /* 最近更新排最前（与任务列表同规则）：flows.json 自带 updatedAt
+               * （旧数据缺此字段时兜底 ''，排最后）。每个实验附它的常驻会话状
+               * 态（仅进程活着的）：列表页据此显示「资源占用中/运行中」并给出
+               * 释放入口——释放是归还显存的唯一通道，只藏在编辑页里用户找不到。 */
+              flows: [...flows]
+                .sort((a, b) => (b.updatedAt ?? '').localeCompare(a.updatedAt ?? ''))
+                .map((f) => {
+                  const sessionId = workflowKeys.get(f.id);
+                  const session = sessionId ? workflowSessions.get(sessionId) : undefined;
+                  const alive = session && session.proc && session.proc.exitCode === null
+                    && !['released', 'lost'].includes(session.state);
+                  return {
+                    id: f.id, name: f.name, preset: f.preset, updatedAt: f.updatedAt,
+                    ...(alive ? { session: { id: session!.id, state: session!.state } } : {}),
+                  };
+                }),
             }));
             return;
           }
@@ -5839,7 +6151,14 @@ function swiftApiPlugin(): Plugin {
           if (req.method === 'GET' && !seg0) {
             for (const task of trainTasks.values()) syncTrainMetricsFile(task);
             res.setHeader('Content-Type', 'application/json');
-            res.end(JSON.stringify({ tasks: [...trainTasks.values()].map(publicTrainTask) }));
+            /*
+             * 最近更新排最前：updatedAt 缺省（收编前的历史数据等）兜底 startedAt；
+             * 两种戳同构 ISO 格式，字符串比较即时间序。
+             */
+            const tasks = [...trainTasks.values()].sort((a, b) =>
+              (b.updatedAt ?? b.startedAt).localeCompare(a.updatedAt ?? a.startedAt),
+            );
+            res.end(JSON.stringify({ tasks: tasks.map(publicTrainTask) }));
             return;
           }
           if (req.method === 'GET' && seg0 && segs[1] === 'checkpoints') {
@@ -5957,7 +6276,7 @@ function swiftApiPlugin(): Plugin {
                 writeTrainLineage(task);
                 pushTrainLog(
                   task,
-                  `[webui] 远端清理旧 checkpoint：保留最新 ${keep} 个，删除 ${victims.map((v) => v.name).join('、') || '（无）'}`,
+                  `[TrainBench] 远端清理旧 checkpoint：保留最新 ${keep} 个，删除 ${victims.map((v) => v.name).join('、') || '（无）'}`,
                 );
                 res.setHeader('Content-Type', 'application/json');
                 res.end(
@@ -5985,7 +6304,7 @@ function swiftApiPlugin(): Plugin {
               return;
             }
             writeTrainLineage(task);
-            pushTrainLog(task, `[webui] 清理旧 checkpoint：保留最新 ${keep} 个，删除 ${victims.map((v) => v.name).join('、')}`);
+            pushTrainLog(task, `[TrainBench] 清理旧 checkpoint：保留最新 ${keep} 个，删除 ${victims.map((v) => v.name).join('、')}`);
             res.setHeader('Content-Type', 'application/json');
             res.end(JSON.stringify({ pruned: victims.map((v) => v.name), kept: ckpts.slice(0, keep).map((c) => c.name) }));
             return;
@@ -6038,6 +6357,7 @@ function swiftApiPlugin(): Plugin {
             let stdout = '';
             let stderr = '';
             const proc = spawn(resolvePython(), ['-c', DATASET_PREVIEW_PROBE, dataset, String(n)], {
+              env: spawnEnv(),
               stdio: ['ignore', 'pipe', 'pipe'],
             });
             proc.stdout.on('data', (d: Buffer) => { stdout += d.toString(); });
@@ -6083,6 +6403,7 @@ function swiftApiPlugin(): Plugin {
             let stdout = '';
             let stderr = '';
             const proc = spawn(resolvePython(), ['-c', MODEL_STRUCTURE_PROBE, model], {
+              env: spawnEnv(),
               stdio: ['ignore', 'pipe', 'pipe'],
             });
             proc.stdout.on('data', (d: Buffer) => { stdout += d.toString(); });
@@ -6114,6 +6435,21 @@ function swiftApiPlugin(): Plugin {
           }
 if (req.method === 'POST' && !seg0) {
             const body = await readJsonBody(req);
+            /*
+             * 展览模式只认 remote：训练必须打在 twinkle-server 上，任何本机
+             * 形态（code 直接 spawn 解释器 / local / ray）都会吃展览机的
+             * GPU。前端默认已锁 remote，此处是绕过前端直调的第二道锁——
+             * mode 缺省也拒，必须显式 mode=remote。
+             */
+            if (launchMode() === 'expo') {
+              const pmode = String((body.params as Record<string, unknown> | undefined)?.mode ?? body.mode ?? '');
+              if (body.mode === 'code' || pmode !== 'remote') {
+                res.statusCode = 403;
+                res.setHeader('Content-Type', 'application/json');
+                res.end(JSON.stringify({ error: '展览模式仅支持 mode=remote 的训练' }));
+                return;
+              }
+            }
             /*
              * 代码形态：整份 Python 落盘 workspace/train-code/<id>.py 后直接
              * spawn 解释器执行。校验只有「代码非空」——内容对错由解释器与
@@ -6203,7 +6539,7 @@ if (req.method === 'POST' && !seg0) {
             /*
              * rl 的算法选择是 --rl_type（RLConfig.rl_type 的 12 值 Literal）。
              * 不传时兜底 dpo（与 CLI 默认一致）；传了但不在 Literal 里则拒绝，
-             * 否则要到 python 解析期才炸，webui 里只看到一个 failed 任务。
+             * 否则要到 python 解析期才炸，TrainBench 里只看到一个 failed 任务。
              */
             const RL_TYPES = new Set([
               'dpo', 'orpo', 'simpo', 'kto', 'cpo', 'rm', 'ppo', 'grpo', 'gkd', 'opsd', 'mopd', 'rft',
@@ -6238,6 +6574,31 @@ if (req.method === 'POST' && !seg0) {
               return;
             }
             const id = `train-${Date.now().toString(36)}-${Math.random().toString(36).slice(2, 6)}`;
+            /*
+             * remote 端点快照固化：任务级参数 > 全局偏好 > hub 缺省（ms→
+             * modelscope.cn/twinkle、hf→modelscope.ai/twinkle，跟随 hubMode
+             * 现读）。解析结果写回 params.server_base_url——列表/详情「这轮
+             * 训练跑在哪」如实展示，与续跑还原（argv→params）同一字段语义；
+             * 凭据不固化（server_api_key 维持任务参数或全局偏好的注入链）。
+             * 固化前先探测可达性：CLI 对不可达端点是无限重试挂起，这里 3s
+             * 内连不上直接 400 拒绝创建，错误回创建表单当面可见。
+             */
+            if (params.mode === 'remote') {
+              const endpoint = effectiveRemoteEndpoint({ params });
+              if (endpoint) {
+                try {
+                  await assertRemoteEndpointReachable(endpoint.baseUrl);
+                } catch (err) {
+                  res.statusCode = 400;
+                  res.setHeader('Content-Type', 'application/json');
+                  res.end(JSON.stringify({
+                    error: `remote 端点不可达：${err instanceof Error ? err.message : String(err)}——请确认 twinkle-server 已启动，或地址/端口填写正确`,
+                  }));
+                  return;
+                }
+                params.server_base_url = endpoint.baseUrl;
+              }
+            }
             /*
              * 创建时可直接带显示名（消融实验批量启动用「组名-实验名」区分任务；
              * PATCH 重命名是另一个入口，两者写同一个字段）。
@@ -6275,7 +6636,7 @@ if (req.method === 'POST' && !seg0) {
             res.end(JSON.stringify({ id }));
             return;
           }
-          /* 重命名：只改 webui 里的显示名 */
+          /* 重命名：只改 TrainBench 里的显示名 */
           if (req.method === 'PATCH' && seg0) {
             const task = trainTasks.get(seg0);
             if (!task) {
@@ -6291,6 +6652,7 @@ if (req.method === 'POST' && !seg0) {
               return;
             }
             task.name = name;
+            task.updatedAt = touchStamp();
             res.setHeader('Content-Type', 'application/json');
             res.end(JSON.stringify({ ok: true }));
             return;
@@ -6314,7 +6676,7 @@ if (req.method === 'POST' && !seg0) {
                   /* 进程已不在：直接收尾 */
                 }
               }
-              pushTrainLog(task, '[webui] 用户停止训练');
+              pushTrainLog(task, '[TrainBench] 用户停止训练');
               /*
                * remote 形态：杀本地 driver 只停了请求来源——server 侧的训练（adapter
                * 槽位/在途排队任务）还活着，必须显式 release。转发 stop_training（token
@@ -6327,16 +6689,16 @@ if (req.method === 'POST' && !seg0) {
                 if (endpoint && task.remoteRunId) {
                   try {
                     await serverStopTraining(endpoint, task.model, task.remoteRunId);
-                    pushTrainLog(task, `[webui] server 侧训练已释放：run=${task.remoteRunId}`);
+                    pushTrainLog(task, `[TrainBench] server 侧训练已释放：run=${task.remoteRunId}`);
                   } catch (e) {
-                    pushTrainLog(task, `[webui] server 侧训练释放失败（将依赖会话过期回收）: ${String(e)}`);
+                    pushTrainLog(task, `[TrainBench] server 侧训练释放失败（将依赖会话过期回收）: ${String(e)}`);
                   }
                 } else {
                   pushTrainLog(
                     task,
                     endpoint
-                      ? '[webui] server 侧训练未释放：run id 尚未回显（训练还在启动期），将依赖会话过期回收'
-                      : '[webui] server 侧训练未释放：未配置 server 端点，将依赖会话过期回收',
+                      ? '[TrainBench] server 侧训练未释放：run id 尚未回显（训练还在启动期），将依赖会话过期回收'
+                      : '[TrainBench] server 侧训练未释放：未配置 server 端点，将依赖会话过期回收',
                   );
                 }
               }
@@ -6362,13 +6724,63 @@ if (req.method === 'POST' && !seg0) {
        */
       server.middlewares.use('/api/scripts', async (req, res) => {
         try {
+
+          /*
+           * 展览模式禁执行:多用户共用运行机器,本功能会在展览机上 spawn
+           * 进程(GPU/解释器),绕过前端的直接调用也不该落地。只读列表照常。
+           */
+          if (launchMode() === 'expo' && (req.method === 'POST' || req.method === 'DELETE')) {
+            res.statusCode = 403;
+            res.setHeader('Content-Type', 'application/json');
+            res.end(JSON.stringify({ error: '展览模式不允许在运行机器上执行任务' }));
+            return;
+          }
           const url = new URL(req.url ?? '/', 'http://local');
           const segs = url.pathname.split('/').filter(Boolean);
           const seg0 = segs[0];
 
           if (req.method === 'GET' && !seg0) {
             res.setHeader('Content-Type', 'application/json');
-            res.end(JSON.stringify({ tasks: [...scriptTasks.values()].map(publicScriptTask) }));
+            /* 最近更新排最前（与训练列表同规则）；缺省兜底 startedAt */
+            const tasks = [...scriptTasks.values()].sort((a, b) =>
+              (b.updatedAt ?? b.startedAt).localeCompare(a.updatedAt ?? a.startedAt),
+            );
+            /* 研究名实时查表拼进响应：研究改名后既有任务的展示名跟随 */
+            const sessions = loadResearch();
+            res.end(JSON.stringify({
+              tasks: tasks.map((t) => {
+                const s = t.researchId ? sessions.find((x) => x.id === t.researchId) : undefined;
+                const researchName = s ? s.name || s.goal : undefined;
+                return { ...publicScriptTask(t), ...(researchName ? { researchName } : {}) };
+              }),
+            }));
+            return;
+          }
+          if (req.method === 'GET' && seg0 === 'candidates') {
+            /* 新建页路径框的下拉候选：工作空间里的脚本文件（.py/.sh）。递归
+               限深、跳过隐藏与依赖目录、截尾——候选是捷径不是全量清单，用户
+               仍可手填任意工作空间路径。返回绝对路径，与任务 script 字段同形态。 */
+            const root = workspaceRoot();
+            const found: string[] = [];
+            const walk = (dir: string, depth: number) => {
+              if (depth > 5 || found.length >= 200) return;
+              let entries;
+              try {
+                entries = readdirSync(dir, { withFileTypes: true });
+              } catch {
+                return;
+              }
+              for (const e of entries) {
+                if (found.length >= 200) break;
+                if (e.name.startsWith('.') || e.name === 'node_modules' || e.name === '__pycache__') continue;
+                const p = join(dir, e.name);
+                if (e.isDirectory()) walk(p, depth + 1);
+                else if (/\.(py|sh)$/.test(e.name)) found.push(p);
+              }
+            };
+            walk(root, 0);
+            res.setHeader('Content-Type', 'application/json');
+            res.end(JSON.stringify({ scripts: found.sort() }));
             return;
           }
           if (req.method === 'GET' && seg0 && segs[1] === 'log') {
@@ -6379,11 +6791,15 @@ if (req.method === 'POST' && !seg0) {
               return;
             }
             res.setHeader('Content-Type', 'application/json');
-            res.end(JSON.stringify({ lines: task.log }));
+            /* 脚本 stdout/stderr 由 OS 直写 output.log（收编任务也在持续
+             * 追加），文件是唯一事实源；内存 log 只承载系统行，作文件不可
+             * 读时的兜底。 */
+            const lines = readScriptLogTail(seg0);
+            res.end(JSON.stringify({ lines: lines.length ? lines : task.log }));
             return;
           }
           if (req.method === 'POST' && !seg0) {
-            const body = (await readJsonBody(req)) as { script?: string; args?: unknown; conv?: unknown; modelId?: unknown };
+            const body = (await readJsonBody(req)) as { script?: string; args?: unknown; conv?: unknown; modelId?: unknown; name?: unknown };
             const script = String(body.script ?? '').trim();
             if (!script) {
               res.statusCode = 400;
@@ -6435,6 +6851,10 @@ if (req.method === 'POST' && !seg0) {
             /* 唤醒归属（对话发起的 run_script 才带）：终态事件推回这个对话的这一列 */
             const conv = String(body.conv ?? '').trim();
             const modelId = String(body.modelId ?? '').trim();
+            /* 研究会话发起的脚本：conv 反查研究并关联——脚本列表可按研究名归组展示 */
+            const researchId = conv ? loadResearch().find((s) => s.convId === conv)?.id : undefined;
+            /* 新建页填的显示名（重跑预填链同源）：空串回落裸脚本名展示 */
+            const name = String(body.name ?? '').trim() || undefined;
             const task: ScriptTask = {
               id,
               script: displayScript,
@@ -6442,8 +6862,10 @@ if (req.method === 'POST' && !seg0) {
               status: 'running',
               startedAt: new Date().toISOString().slice(0, 19).replace('T', ' '),
               log: [],
+              ...(name ? { name } : {}),
               ...(conv ? { conv } : {}),
               ...(modelId ? { modelId } : {}),
+              ...(researchId ? { researchId } : {}),
             };
             scriptTasks.set(id, task);
             runScriptTask(task, target);
@@ -6451,7 +6873,7 @@ if (req.method === 'POST' && !seg0) {
             res.end(JSON.stringify({ id }));
             return;
           }
-          /* 重命名：只改 webui 里的显示名 */
+          /* 重命名：只改 TrainBench 里的显示名 */
           if (req.method === 'PATCH' && seg0) {
             const task = scriptTasks.get(seg0);
             if (!task) {
@@ -6467,6 +6889,7 @@ if (req.method === 'POST' && !seg0) {
               return;
             }
             task.name = name;
+            task.updatedAt = touchStamp();
             writeScriptMeta(task);
             res.setHeader('Content-Type', 'application/json');
             res.end(JSON.stringify({ ok: true }));
@@ -6483,7 +6906,7 @@ if (req.method === 'POST' && !seg0) {
             if (task.status === 'running') {
               task.status = 'stopped';
               task.proc?.kill('SIGTERM');
-              pushScriptLog(task, '[webui] 用户停止脚本');
+              pushScriptLog(task, '[TrainBench] 用户停止脚本');
               writeScriptMeta(task);
             }
             res.setHeader('Content-Type', 'application/json');
@@ -6493,7 +6916,9 @@ if (req.method === 'POST' && !seg0) {
           res.statusCode = 405;
           res.end();
         } catch (e) {
-          res.statusCode = 500;
+          /* 请求体不是合法 JSON 属客户端错误（readJsonBody 的 JSON.parse 抛
+           * SyntaxError），按 400 收口；其余异常才按服务端 500。 */
+          res.statusCode = e instanceof SyntaxError ? 400 : 500;
           res.setHeader('Content-Type', 'application/json');
           res.end(JSON.stringify({ error: String(e) }));
         }
@@ -6513,7 +6938,11 @@ if (req.method === 'POST' && !seg0) {
 
           if (req.method === 'GET' && !seg0) {
             res.setHeader('Content-Type', 'application/json');
-            res.end(JSON.stringify({ sessions: loadResearch().map(publicResearchSession) }));
+            /* 最近更新排最前（与任务列表同规则）；缺省兜底 createdAt */
+            const sessions = [...loadResearch()].sort((a, b) =>
+              (b.updatedAt ?? b.createdAt).localeCompare(a.updatedAt ?? a.createdAt),
+            );
+            res.end(JSON.stringify({ sessions: sessions.map(publicResearchSession) }));
             return;
           }
           if (req.method === 'GET' && seg0 && segs[1] === 'events') {
@@ -6571,6 +7000,7 @@ if (req.method === 'POST' && !seg0) {
               id,
               convId: str('convId'),
               modelId: str('modelId'),
+              ...(str('name') ? { name: str('name') } : {}),
               goal: str('goal'),
               baseModel: str('baseModel'),
               dataDir: str('dataDir') || join('research', id, 'data'),
@@ -6623,13 +7053,20 @@ if (req.method === 'POST' && !seg0) {
             }
             const body = (await readJsonBody(req)) as Record<string, unknown>;
             const STATUSES = new Set(['preparing', 'training', 'evaluating', 'deciding', 'done', 'escalated', 'stopped']);
+            /* 应用 body 前的状态：预算兜底防重以此为基准——update_research 记账的
+             * PATCH 常携带 status，会把上一轮刚置的 escalated 覆盖回非终态，若仍按
+             * 应用后状态判断会重复拦停、事件流记双份 budget（11-28 实测） */
+            let prevStatus: ResearchSession['status'] | undefined;
             const updated = await mutateResearch(seg0, (s) => {
+              prevStatus = s.status;
               /* 唤醒绑定改绑：研究常被换会话/换列续跑，绑定点跟随最近一次维护动作
                * （update_research 工具自动附带当前 conv/model），事件才不会投到
                * 已被弃置的旧会话——那正是「研究停摆、只能手动发继续」的形态 */
               if (typeof body.convId === 'string' && body.convId.trim()) s.convId = body.convId.trim();
               if (typeof body.modelId === 'string' && body.modelId.trim()) s.modelId = body.modelId.trim();
               if (typeof body.goal === 'string' && body.goal.trim()) s.goal = body.goal.trim();
+              /* 用户改研究短名：空串视为清除（列表/脚本联动展示回落 goal） */
+              if (typeof body.name === 'string') s.name = body.name.trim() || undefined;
               if (typeof body.baseModel === 'string' && body.baseModel.trim()) s.baseModel = body.baseModel.trim();
               if (typeof body.dataDir === 'string' && body.dataDir.trim()) s.dataDir = body.dataDir.trim();
               if (typeof body.status === 'string' && STATUSES.has(body.status)) s.status = body.status as ResearchSession['status'];
@@ -6689,12 +7126,13 @@ if (req.method === 'POST' && !seg0) {
              * 预算兜底网：iterations 只经此端点增长（平台评测记分与自建 harness
              * 手动记分共用），超预算必须在此拦停——只靠评测出分处的检查会被自建
              * 评测绕过（实测预算 4 跑到 8 轮）。done/stopped 是模型自收的终态不
-             * 动；已 escalated 不重复拦（评测出分处先拦的场景）；用户调大 budget
-             * 续跑时 length 自然回到限内，放行。
+             * 动；防重以应用 body 前的 prevStatus 为基准——body 带的 status 会把
+             * 上轮的 escalated 覆盖回非终态，按应用后状态判断必重复拦停；用户调
+             * 大 budget 续跑时 length 自然回到限内，放行。
              */
             let sessionOut = updated;
             if (
-              updated.status !== 'escalated' &&
+              prevStatus !== 'escalated' &&
               updated.status !== 'done' &&
               updated.status !== 'stopped' &&
               updated.iterations.length >= updated.budget.maxIterations
@@ -6819,8 +7257,10 @@ if (req.method === 'POST' && !seg0) {
        */
       /*
        * 对话历史（convs.json）：server 是唯一真相源（回合引擎是唯一写者），
-       * 浏览器只读——GET 拉全量做首屏渲染与重连对账。展览模式禁用：机器侧
-       * 文件是共享面，多用户的对话不允许混进同一份 convs.json。
+       * 浏览器只读——GET 拉全量做首屏渲染与重连对账。展览模式保持 403：会
+       * 话列表是多浏览器共享的跨用户面（内存 store 里混着所有人的对话），
+       * 列表互不可见；单会话经 GET /api/conv/:id 按 conv id 读自己的桶，
+       * 落盘走内存态（readConvs/writeConvs 收口，机器侧文件零接触）。
        */
       server.middlewares.use('/api/convs', (req, res) => {
         try {
@@ -7809,7 +8249,7 @@ export default defineConfig({
      */
     allowedHosts: ['.dsw-gateway-cn-beijing.data.aliyuncs.com', '.dsw-gateway-cn-shanghai.data.aliyuncs.com'],
     // 所在机器 fs.inotify.max_user_watches 只有 8192，且已被大仓库的索引进程占满，
-    // 用 inotify 会直接 ENOSPC 崩掉。webui 自身文件很少，改用轮询更稳。
+    // 用 inotify 会直接 ENOSPC 崩掉。TrainBench 自身文件很少，改用轮询更稳。
     watch: {
       usePolling: true,
       interval: 400,
@@ -7817,7 +8257,7 @@ export default defineConfig({
        * swift.dev 在 cwd 落的临时产物（两种形态：swift.dev.model.loader.base
        * 与被 mmap 持有的 .efc_..._swift.dev.model.loader.base 随机前缀变体）：
        * 根因已修在任务 spawn 的 cwd 上，但改 cwd 前启动的存量任务与收编的
-       * 孤儿部署仍以 webui 根为 cwd 周期性写这类文件，轮询 watch 会把它当
+       * 孤儿部署仍以 TrainBench 根为 cwd 周期性写这类文件，轮询 watch 会把它当
        * 源码变更触发整页 reload（页面周期性白屏闪烁）。用正则而不是 glob：
        * 变体文件以点开头，glob 的 * 默认不匹配点开头文件。源码都在 src/ 下，
        * 路径含 'swift.dev.' 的只可能是这类产物，不会误伤。

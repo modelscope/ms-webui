@@ -84,7 +84,7 @@ export interface ParamField {
 }
 
 /*
- * 展览模式（SWIFT_WEBUI_MODE=expo）下训练锁 remote 时的默认 server 地址。
+ * 展览模式（TRAINBENCH_MODE=expo）下训练锁 remote 时的默认 server 地址。
  * 展览部署的本机不跑训练进程，一律提交到远端 twinkle-server。
  */
 export const EXPO_SERVER_URL = 'https://www.modelscope.cn/twinkle';
@@ -177,11 +177,23 @@ export const TRAIN_PARAMS: { group: MessageKey; fields: ParamField[] }[] = [
   },
 ];
 
+/**
+ * 常见 LoRA 目标模块名预设（「目标模块」点选候选的底座）：all-linear 是
+ * swift 的默认写法（按结构自动选全部线性层）；其余是主流 transformer 的
+ * 注意力/FFN 投影名。候选是捷径不是白名单——结构探测结果与手输任意名都兼容。
+ */
+export const COMMON_TARGET_MODULES = [
+  'all-linear',
+  'q_proj', 'k_proj', 'v_proj', 'o_proj',
+  'gate_proj', 'up_proj', 'down_proj',
+  'in_proj', 'out_proj',
+];
+
 /** LoRA 专有参数（tuner=lora 时展示；tuner 字段名是 dev 侧的 `--tuner`） */
 export const LORA_PARAMS: ParamField[] = [
   { key: 'lora_rank', label: 'tf.loraRank', kind: 'number', placeholder: '8' },
   { key: 'lora_alpha', label: 'tf.loraAlpha', kind: 'number', placeholder: '32' },
-  { key: 'target_modules', label: 'tf.targetModules', kind: 'text', wide: true, placeholderKey: 'tf.targetModulesPh' },
+  { key: 'target_modules', label: 'tf.targetModules', kind: 'text', wide: true, hint: 'tf.targetModulesHint', placeholderKey: 'tf.targetModulesPh' },
 ];
 
 /*
@@ -327,36 +339,3 @@ export const RL_PARAM_UNION: { field: ParamField; algos: string[] }[] = (() => {
   }
   return [...byKey.values()].map(({ field, algos }) => ({ field, algos: [...algos] }));
 })();
-
-/**
- * 代码模式的默认模板：swift.dev Python 原生 API 的最小可跑样例（LoRA SFT）。
- * 与 `swift sft` CLI 同一条链路；Config 的全部旋钮见 swift/dev/config/*.py。
- */
-export const CODE_TRAIN_TEMPLATE = `# 代码模式训练：swift.dev 的 Python 原生 API，与 \`swift sft\` 命令行走同一条链路。
-# 适合表单放不下的场景：自定义训练循环、多阶段流水、代码内声明并行规格等。
-# 各 Config 的全部旋钮见 swift/dev/config/*.py 的 dataclass 注释。
-from swift.dev.config import (
-    CheckpointConfig,
-    DatasetConfig,
-    DistributedConfig,
-    ModelConfig,
-    TemplateConfig,
-    TrainConfig,
-    TunerConfig,
-)
-from swift.dev.recipe.sft import run_sft
-
-run_sft(
-    model_config=ModelConfig(model='Qwen/Qwen2.5-0.5B-Instruct'),
-    template_config=TemplateConfig(max_length=2048),
-    dataset_config=DatasetConfig(dataset=['AI-ModelScope/alpaca-gpt4-data-zh']),
-    train_config=TrainConfig(
-        num_train_epochs=1,
-        per_device_train_batch_size=1,
-        gradient_accumulation_steps=16,
-    ),
-    distributed_config=DistributedConfig(),
-    checkpoint_config=CheckpointConfig(save_steps=500, save_total_limit=2),
-    tuner_config=TunerConfig(tuner='lora'),
-)
-`;

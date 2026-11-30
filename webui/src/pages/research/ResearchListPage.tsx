@@ -2,7 +2,7 @@ import { useCallback, useEffect, useState } from 'react';
 import { TaskListPage } from '@/components/TaskListPage';
 import { MODULES } from '@/theme/modules';
 import type { TaskItem } from '@/mock/types';
-import { listResearch, stopResearch, deleteResearch, type ResearchSummary } from '@/api/research';
+import { listResearch, updateResearch, stopResearch, deleteResearch, type ResearchSummary } from '@/api/research';
 import { useT } from '@/i18n';
 
 /**
@@ -22,7 +22,10 @@ export function researchTaskItem(s: ResearchSummary): TaskItem {
   return {
     id: s.id,
     type: 'research',
-    label: s.goal,
+    /* 列表标题用短名（AI 在 create_research 时取）；旧会话缺省回落 goal */
+    label: s.name || s.goal,
+    /* 用户显式名：改名弹窗预填（无 name 的旧会话预填回落 label，不清空已取短名） */
+    name: s.name,
     status: stalled ? 'IDLE' : active ? 'RUNNING' : 'DONE',
     createdAt: s.createdAt,
     runner: 'local',
@@ -31,7 +34,7 @@ export function researchTaskItem(s: ResearchSummary): TaskItem {
 }
 
 /**
- * 研究会话列表（autoresearch）。没有新建按钮——会话由对话里的 agent 经访谈
+ * 研究会话列表（Research）。没有新建按钮——会话由对话里的 agent 经访谈
  * 收敛后 create_research 创建；页面的职责是可见（状态与迭代进度）、可停、可删。
  */
 export function ResearchListPage() {
@@ -59,6 +62,11 @@ export function ResearchListPage() {
       options={{
         sourceLabel: t('rs.sourceModel'),
         onRefresh: refresh,
+        onRename: async (id, name) => {
+          /* 研究短名落盘；脚本列表的「研究名 · 脚本名」经 GET 实时查表自动跟随 */
+          await updateResearch(id, { name });
+          await refresh();
+        },
         onStop: stopResearch,
         stopDesc: t('rs.stopDesc'),
         onDelete: deleteResearch,

@@ -3,14 +3,14 @@ import { useParams } from 'react-router-dom';
 import { MetaCell, TaskDetailShell } from '@/components/TaskDetailShell';
 import { MODULES } from '@/theme/modules';
 import type { TaskItem } from '@/mock/types';
-import { getResearch, listResearch, stopResearch, type ResearchSession } from '@/api/research';
+import { getResearch, listResearch, updateResearch, stopResearch, type ResearchSession } from '@/api/research';
 import { EVAL_MODE_LABELS, EventLogPanel, IterationsPanel } from './panels';
 import { useT } from '@/i18n';
 import { researchTaskItem } from './ResearchListPage';
 
 /**
- * 研究会话详情：迭代账本 + 事件流两个 Tab，评测计划与预算进元信息条。
- * 会话本体的推进在对话侧（主模型）与服务端 watcher；这个页面是账本的
+ * 研究会话详情：研究记录 + 事件流两个 Tab，评测计划与预算进元信息条。
+ * 会话本体的推进在对话侧（主模型）与服务端 watcher；这个页面是记录的
  * 可见面——用户在这里看谱系与结论，停止也只是断关联。
  */
 export function ResearchDetailPage({ tab }: { tab: 'iterations' | 'events' }) {
@@ -80,8 +80,23 @@ export function ResearchDetailPage({ tab }: { tab: 'iterations' | 'events' }) {
         }
       }
       stopTooltip={t('rs.stopTooltip')}
+      onRename={
+        /* 详情页同样可改短名；脚本联动展示由 GET /api/scripts 实时查表跟随 */
+        async (_id, name) => {
+          await updateResearch(id, { name });
+          await new Promise((r) => setTimeout(r, 1000));
+          await refresh();
+        }
+      }
       extraMeta={
         <>
+          {/* 研究目标全文（可换行的独占块；列表只给短名，详情在此展开） */}
+          <div className="min-w-0 basis-full">
+            <div className="text-muted-foreground mb-1 text-xs">{t('rs.goal')}</div>
+            <div className="text-foreground text-[13.5px] leading-5 whitespace-pre-wrap break-words">
+              {session.goal}
+            </div>
+          </div>
           <MetaCell
             label={t('rs.evalPlan')}
             value={`${t(EVAL_MODE_LABELS[session.evalPlan.mode])} · ${session.evalPlan.metric.dataset} → ${
