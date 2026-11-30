@@ -1,4 +1,4 @@
-import { useEffect, useMemo, useState } from 'react';
+import { useEffect, useMemo, useRef, useState } from 'react';
 import { useNavigate, useSearchParams } from 'react-router-dom';
 import { Info, Rocket } from 'lucide-react';
 import { toast } from 'sonner';
@@ -8,6 +8,7 @@ import { SearchSelect, TagInput, type SearchOption } from '@/components/SearchSe
 import type { ConfigField } from '@/components/PageAssistant';
 import { Field, FieldStack, NumberInput, SegmentedControl } from '@/components/FormField';
 import { Button } from '@/components/ui/button';
+import { Input } from '@/components/ui/input';
 import { Switch } from '@/components/ui/switch';
 import { Tooltip, TooltipContent, TooltipTrigger } from '@/components/ui/tooltip';
 import { useSettings } from '@/settings/SettingsContext';
@@ -34,6 +35,10 @@ export function DeployNewPage() {
   const [searchParams] = useSearchParams();
   const prefill = usePrefill('deploy');
   const [model, setModel] = useState('');
+  /* 部署模型名（--served_model_name）：留空提交则后端按模型路径尾段推导登记 */
+  const [servedName, setServedName] = useState('');
+  /* 名字是否自动跟随模型：手填/预填非空后置 false，换选模型不再覆盖；清空回自动 */
+  const servedNameAuto = useRef(true);
   const [engine, setEngine] = useState('vllm');
   /* 服务端口默认 9000：改成 0 则交回后端自动挑空闲端口（pickFreePort(8100)） */
   const [port, setPort] = useState<number | undefined>(9000);
@@ -63,7 +68,10 @@ export function DeployNewPage() {
    */
   const pickModel = (v: string) => {
     const hit = ckptPick(ckptMap, v);
-    setModel(hit ? hit.model : v);
+    const next = hit ? hit.model : v;
+    setModel(next);
+    /* 自动跟随模式下部署名取模型尾段（与后端推导同式）；手填过则保留用户起的名字 */
+    if (servedNameAuto.current) setServedName(next.split('/').pop() || '');
     if (hit) {
       setPickedCkpt(ckptOption(ckptMap[v]).label ?? '');
       if (hit.adapters) setAdapters([hit.adapters]);
@@ -111,6 +119,10 @@ export function DeployNewPage() {
         if (!src) return;
         setModel(src.model);
         setEngine(src.engine);
+        if (src.servedName) {
+          setServedName(src.servedName);
+          servedNameAuto.current = false;
+        }
         setPlugins(src.plugins ?? []);
         setAdapters(src.adapters ?? []);
         setGpuSel(
@@ -134,6 +146,10 @@ export function DeployNewPage() {
     if (!prefill) return;
     const f = prefill.fields;
     if (typeof f.model === 'string' && f.model.trim()) setModel(f.model.trim());
+    if (typeof f.served_name === 'string' && f.served_name.trim()) {
+      setServedName(f.served_name.trim());
+      servedNameAuto.current = false;
+    }
     if (f.engine === 'vllm' || f.engine === 'sglang') setEngine(f.engine);
     const port = Number(f.port);
     if (Number.isInteger(port)) setPort(port);
@@ -165,8 +181,8 @@ export function DeployNewPage() {
       'swift deploy \\',
       `    --model ${model || t('dp.cmdModel')} \\`,
       `    --infer_backend ${engine} \\`,
-      /* 不传 served_model_name 时后端取模型名尾部登记（预览如实展示推导值） */
-      `    --served_model_name ${model.trim().split('/').pop() || t('dp.cmdServedName')} \\`,
+      /* 部署名跟随输入框；留空则与后端同式推导 basename（预览如实展示将生效的名字） */
+      `    --served_model_name ${servedName.trim() || model.trim().split('/').pop() || t('dp.cmdServedName')} \\`,
       ...(adapters.length ? [`    --adapters ${adapters.join(' ')} \\`] : []),
       /* merging 只在真的挂着 adapter 时为真：选的是全量模型时开关置灰且不生效 */
       ...(merging ? ['    --merge_lora true \\'] : []),
@@ -176,7 +192,7 @@ export function DeployNewPage() {
       ...(extraArgs.trim() ? [`    ${extraArgs.trim()}`] : []),
     ];
     return lines.join('\n');
-  }, [model, engine, port, gpuSel, nproc, plugins, adapters, merging, extraArgs, t]);
+  }, [model, servedName, engine, port, gpuSel, nproc, plugins, adapters, merging, extraArgs, t]);
 
   const submit = async () => {
     if (!model.trim()) {
@@ -187,6 +203,7 @@ export function DeployNewPage() {
     try {
       const id = await startDeploy({
         model: model.trim(),
+        ...(servedName.trim() ? { servedName: servedName.trim() } : {}),
         engine,
         port: port || undefined,
         ...(plugins.length ? { plugins } : {}),
@@ -205,7 +222,7 @@ export function DeployNewPage() {
       /* 启动即记入侧栏「最近」；任务 id 作去重键，重复启动别的部署不挤掉它 */
       pushRecent({
         id: `deploy:${id}`,
-        label: t('dp.taskLabel', { name: model.trim().split('/').pop() || model.trim() }),
+        label: t('dp.taskLabel', { name: servedName.trim() || model.trim().split('/').pop() || model.trim() }),
         path: `/deploy/${id}/overview`,
       });
       toast.success(t('dp.started'));
@@ -220,6 +237,16 @@ export function DeployNewPage() {
   /* 交给 AI 助手的字段（单模型语义：adapter 经 ckpt 联动自动配，不再单独暴露） */
   const fields: ConfigField[] = [
     { key: 'model', label: t('dp.modelLabel'), value: model, apply: pickModel },
+    {
+      key: 'served_name',
+      label: t('dp.servedName'),
+      /* 展示实际生效值（空 = 后端推导 basename），与命令预览同源 */
+      value: servedName.trim() || model.trim().split('/').pop() || '',
+      apply: (v) => {
+        setServedName(v.trim());
+        servedNameAuto.current = !v.trim();
+      },
+    },
     { key: 'infer_backend', label: t('dp.engine'), value: engine, apply: setEngine },
     { key: 'merge_lora', label: t('dp.mergeLora'), value: merging ? 'true' : 'false', apply: (v) => setMergeLora(v === 'true') },
     { key: 'port', label: t('dp.port'), value: String(port ?? ''), apply: (v) => setPort(Number(v)) },
@@ -281,6 +308,18 @@ export function DeployNewPage() {
                   options={modelOptions}
                   placeholder="Qwen/Qwen3-8B"
                   display={pickedCkpt || undefined}
+                />
+              </Field>
+              <Field label={t('dp.servedName')} hint={t('dp.servedNameHint')}>
+                <Input
+                  className="w-80"
+                  value={servedName}
+                  onChange={(e) => {
+                    setServedName(e.target.value);
+                    /* 清空视为回到自动跟随；非空手填后换选模型不再覆盖 */
+                    servedNameAuto.current = e.target.value.trim() === '';
+                  }}
+                  placeholder={t('dp.servedNamePh')}
                 />
               </Field>
               <Field label={t('dp.engine')}>

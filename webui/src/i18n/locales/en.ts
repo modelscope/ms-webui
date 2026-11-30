@@ -860,6 +860,8 @@ export const en: Partial<MessageTable> = {
   'dp.modelLabel': 'Model',
   'dp.modelHint': 'Supports hub models and local training artifacts: full checkpoints deploy directly; LoRA checkpoints get their training base resolved automatically and mounted (--adapters attached, no manual input)',
   'dp.servedName': 'Deployment Model Name',
+  'dp.servedNameHint': 'Name clients use to request the deployed model once it is up; empty defaults to the last path segment',
+  'dp.servedNamePh': 'Defaults to path basename',
   'dp.engine': 'Inference engine',
   'dp.port': 'Port',
   'dp.clusterCards': 'cluster: {n} cards',
