@@ -821,7 +821,7 @@ function classifyShell(cmd: string): { safe: boolean; reason?: string; command?:
         /* command = 触发审批段的命令名：前端「会话内总是允许」按它记账，且
          * 放行判定会复查整条命令的每一段（见 builtin 的 shell 执行器） */
         command: first,
-        reason: `第 ${i + 1} 段的「${first}」不在只读白名单（ls/cat/grep/jq/awk 等直接放行；rm/chmod/python3 等改动或执行类需批准）`,
+        reason: `第 ${i + 1} 段的"${first}"不在只读白名单（ls/cat/grep/jq/awk 等直接放行；rm/chmod/python3 等改动或执行类需批准）`,
       };
     }
     const bad = unsafeArgs(first, toks.slice(cut + 1));
