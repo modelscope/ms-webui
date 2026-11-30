@@ -121,7 +121,7 @@ export function WorkflowListPage() {
         title={t('nav.workflow')}
         desc={t('nav.workflow.desc')}
         extra={
-          <Button size="sm" onClick={() => setPicking(true)}>
+          <Button onClick={() => setPicking(true)}>
             <Plus /> {t('wf.newFlow')}
           </Button>
         }

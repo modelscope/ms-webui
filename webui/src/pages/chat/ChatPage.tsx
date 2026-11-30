@@ -1743,7 +1743,8 @@ export function ChatPage() {
   if (!started) {
     return (
       <div
-        className="flex flex-col items-center justify-center gap-6 p-6"
+        /* 整组视觉重心略高于几何中心：底部多留白，让 logo 与输入框整体上移约 36px */
+        className="flex flex-col items-center justify-center gap-6 p-6 pb-24"
         style={{ height: contentHeight() }}
       >
         <div className="flex flex-col items-center gap-4">
