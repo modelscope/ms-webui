@@ -17,7 +17,7 @@ export interface FeatureFlags {
 }
 
 export const features: FeatureFlags = {
-  modules: ['chat', 'train', 'eval', 'export', 'deploy', 'workflow', 'research', 'scripts', 'plugins', 'models'],
+  modules: ['chat', 'train', 'eval', 'export', 'deploy', 'workflow', 'research', 'scripts', 'plugins'],
   chatCompare: true,
   workflowCodeSync: true,
 };

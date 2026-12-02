@@ -78,7 +78,7 @@ export async function executeToolCall(
     return [
       `未知工具: ${call.name}（本轮没有挂载它）。`,
       `本轮可用工具：${tools.map((t) => t.schema.function.name).join('、') || '（无）'}。`,
-      '名字不在上面就是笔误或来自文档示例，换用列表里的工具；若缺文件/shell/脚本类工具：页面会话需输入框上方"代码"胶囊开启后重发，服务端研究回合已挂全套工具、不存在此问题。',
+      '名字不在上面就是笔误或来自文档示例，换用列表里的工具；若缺文件/shell/脚本类工具：页面会话需输入框上方"代码"胶囊开启后重发，服务端 Auto Research 回合已挂全套工具、不存在此问题。',
     ].join('\n');
 
   try {

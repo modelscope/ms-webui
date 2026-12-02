@@ -3,7 +3,7 @@
  *
  * 后端是 vite dev server 的任务执行器（见 vite.config.ts）：一个评测任务 =
  * 被测模型（models.json 条目）× 若干评测集，逐集串行跑 swift eval 的 api 模式
- * （--eval_url 指向该模型的端点）。报告落 ~/.swift/eval/<id>/results.jsonl，
+ * （--eval_url 指向该模型的端点）。报告落 ~/.trainbench/eval/<id>/results.jsonl，
  * 任务完成后逐集读回。
  */
 

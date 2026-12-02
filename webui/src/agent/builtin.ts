@@ -88,7 +88,7 @@ export function workspaceTools(conv?: string, modelId?: string): AgentTool[] {
           description:
             '读取文本文件的指定行范围（offset/limit，1-based 起始行 + 行数，默认前 200 行）。' +
             '定位工作流：先 grep 拿"文件:行号"再用 offset 读命中处片段，不要整读大文件。' +
-            '默认在工作空间里（相对 ~/.swift/workspace）；root="external" 读用户登记的外部数据目录' +
+            '默认在工作空间里（相对 ~/.trainbench/workspace）；root="external" 读用户登记的外部数据目录' +
             '（绝对路径，只读——探查原始数据用；GB 级大文件也走行范围读）',
           parameters: {
             type: 'object',
@@ -325,7 +325,7 @@ export function workspaceTools(conv?: string, modelId?: string): AgentTool[] {
         function: {
           name: 'run_script',
           description:
-            '把工作空间里的一个 python 脚本作为后台任务执行（长作业专用：前处理、数据分析）。' +
+            '把工作空间里的一个脚本作为后台任务执行（长作业专用：前处理、数据分析；解释器按扩展名分派——python/bash/node，其余按 shebang 直接执行）。' +
             '立即返回任务 id；完成后结果会自动通知回本对话，中途输出用 read_script_log(task_id) 查看。' +
             '不要用 shell 跑长脚本（30 秒会超时）',
           parameters: {
@@ -333,8 +333,13 @@ export function workspaceTools(conv?: string, modelId?: string): AgentTool[] {
             properties: {
               script: { type: 'string', description: '相对工作空间根的脚本路径' },
               args: { type: 'array', items: { type: 'string' }, description: '命令行参数（逐个传递）' },
+              purpose: {
+                type: 'string',
+                description:
+                  '一句话说明这个脚本用来干什么（用户在脚本面板参考这句话决定是否保存它）；写意图与产出，不写实现细节',
+              },
             },
-            required: ['script'],
+            required: ['script', 'purpose'],
           },
         },
       },
@@ -345,6 +350,8 @@ export function workspaceTools(conv?: string, modelId?: string): AgentTool[] {
             Array.isArray(args.args) ? args.args.map(String) : undefined,
             conv,
             modelId,
+            undefined,
+            String(args.purpose ?? '').trim() || undefined,
           );
           return `脚本任务已启动：${id}。中途输出用 read_script_log(task_id="${id}") 查看；完成后会自动通知回本对话（无需反复轮询）。`;
         } catch (e) {

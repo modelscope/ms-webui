@@ -3,7 +3,7 @@
  *
  * 后端是 vite dev server 的任务执行器（见 vite.config.ts）：每个部署是一个
  * attached 的 `swift deploy` 子进程（不用 --detach），停止即 SIGTERM 优雅关停。
- * 就绪后部署的 endpoint 会自动登记进模型配置（~/.swift/models.json），
+ * 就绪后部署的 endpoint 会自动登记进模型配置（~/.trainbench/models.json），
  * 对话页与模型管理页直接可见。
  */
 
@@ -28,6 +28,14 @@ export interface DeployTaskInfo {
   gpus?: number[];
   /** 集群模式的卡数（远端资源只声明数量）；与 gpus 互斥 */
   gpuCount?: number;
+  /** Ray 集群地址（--ray_address）：空 = 任务内独立集群 */
+  rayAddress?: string;
+  /** 张量并行（>1 生效）：spawn 按引擎映射 --vllm_tensor_parallel_size / --sglang_tp_size */
+  tp?: number;
+  /** 流水并行（>1 生效）：--vllm_pipeline_parallel_size / --sglang_pp_size */
+  pp?: number;
+  /** 专家并行（MoE）：--vllm_enable_expert_parallel / --sglang_enable_ep_moe */
+  ep?: boolean;
   /** 插件来源（--external_plugins），登记于 plugins.json */
   plugins?: string[];
   /** LoRA adapter（--adapters）：训练产出的 checkpoint 目录，支持 name=path 形态 */
@@ -68,6 +76,14 @@ export async function startDeploy(input: {
   gpus?: number[];
   /** 集群模式：只声明卡数（远端资源由集群调度），不设 CUDA_VISIBLE_DEVICES */
   gpuCount?: number;
+  /** Ray 集群地址（--ray_address）：留空 = 任务内独立集群 */
+  rayAddress?: string;
+  /** 张量并行度（>1 生效，按引擎映射旗标） */
+  tp?: number;
+  /** 流水并行度（>1 生效，按引擎映射旗标） */
+  pp?: number;
+  /** 专家并行开关（MoE，按引擎映射旗标） */
+  ep?: boolean;
   /** 插件来源（--external_plugins） */
   plugins?: string[];
   /** LoRA adapter（--adapters）：训练产出的 checkpoint 目录，支持 name=path 形 态，多个即多 adapter */
@@ -105,4 +121,18 @@ export async function getDeployLog(id: string): Promise<string[]> {
   const res = await fetch(`${apiBase()}/api/deploy/${encodeURIComponent(id)}/log`);
   if (!res.ok) throw new Error(tStatic('api.readLogFailed', { status: res.status }));
   return (await res.json()).lines;
+}
+
+/** 并行度抽象字段 → 当前引擎的真实 CLI 旗标（与 vite.config.ts spawnArgs 的映射同源）。
+ * TP/PP 为 1、EP 关闭时不输出任何旗标；命令预览直接消费返回的「旗标 值」串 */
+export function parallelFlags(engine: string, v: { tp?: number; pp?: number; ep?: boolean }): string[] {
+  const m =
+    engine === 'vllm'
+      ? { tp: '--vllm_tensor_parallel_size', pp: '--vllm_pipeline_parallel_size', ep: '--vllm_enable_expert_parallel' }
+      : { tp: '--sglang_tp_size', pp: '--sglang_pp_size', ep: '--sglang_enable_ep_moe' };
+  return [
+    ...(v.tp && v.tp > 1 ? [`${m.tp} ${v.tp}`] : []),
+    ...(v.pp && v.pp > 1 ? [`${m.pp} ${v.pp}`] : []),
+    ...(v.ep ? [`${m.ep} true`] : []),
+  ];
 }

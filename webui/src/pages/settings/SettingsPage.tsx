@@ -1,7 +1,7 @@
-import { useEffect, useState } from 'react';
+import { useCallback, useEffect, useState } from 'react';
 import { useLocation } from 'react-router-dom';
 import type { ReactNode } from 'react';
-import { Lightbulb, Bot, Globe, KeyRound, Palette, Undo2, Plus, Trash2, Terminal, FolderInput, SlidersHorizontal } from 'lucide-react';
+import { ChevronDown, Lightbulb, Bot, Globe, KeyRound, Palette, Undo2, Plus, Pencil, Trash2, Terminal, FolderInput, SlidersHorizontal } from 'lucide-react';
 import { toast } from 'sonner';
 import { PageHeader } from '@/components/PageHeader';
 import { Column } from '@/components/Column';
@@ -17,7 +17,34 @@ import { LOCALES, useT } from '@/i18n';
 import { clearSearchKey, getSearchConfig, saveSearchKey } from '@/api/search';
 import { addDataRoot, listDataRoots, removeDataRoot } from '@/api/dataRoots';
 import { newPromptId, PRESET_SYSTEM_PROMPTS, type SystemPromptsState } from '@/store/systemPrompts';
+import { cn } from 'cn';
+import {
+  AlertDialog,
+  AlertDialogAction,
+  AlertDialogCancel,
+  AlertDialogContent,
+  AlertDialogDescription,
+  AlertDialogFooter,
+  AlertDialogHeader,
+  AlertDialogTitle,
+  AlertDialogTrigger,
+} from '@/components/ui/alert-dialog';
+import { deleteModel, listModels, saveModel, type ModelConfig } from '@/api/models';
 import { ColorSchemeEditor } from './ColorSchemeEditor';
+
+/** 模型配置表单态：编辑已有模型时 id 只读（id 是主键，改名等于新增一份配置） */
+interface Draft extends ModelConfig {
+  editing: boolean;
+}
+
+const EMPTY_DRAFT: Draft = {
+  id: '',
+  baseUrl: '',
+  apiKey: '',
+  model: '',
+  note: '',
+  editing: false,
+};
 
 /**
  * 偏好设置。
@@ -61,18 +88,51 @@ export function SettingsPage() {
 
   /*
    * 联网搜索的 key 不走 SettingsContext（localStorage）：key 只能存运行机器
-   * （~/.swift/search.json，模型配置同款铁律），这里只是它的管理界面。
+   * （~/.trainbench/search.json，模型配置同款铁律），这里只是它的管理界面。
    * hasKey 只表达「配没配」，明文永远不出服务端。
    */
   const [hasKey, setHasKey] = useState(false);
   const [tavilyKey, setTavilyKey] = useState('');
 
   /*
-   * 外部数据目录（机器侧 ~/.swift/data-roots.json，与搜索 key 同一铁律）：
+   * 外部数据目录（机器侧 ~/.trainbench/data-roots.json，与搜索 key 同一铁律）：
    * 登记给 agent 文件工具只读探查原始数据用的本机目录。这里只是它的管理界面。
    */
   const [dataRoots, setDataRoots] = useState<string[]>([]);
   const [rootInput, setRootInput] = useState('');
+
+  /*
+   * 模型配置（机器侧 models.json，与搜索 key 同一铁律）：对话页下拉读这里。
+   * 部署页起的本地服务由部署页自己登记/摘除（note「swift 部署」），不在此展示——
+   * 列表只出手动登记的 OpenAI 兼容连接。展览模式机器侧只读（写入服务端 403）。
+   */
+  const [models, setModels] = useState<ModelConfig[]>([]);
+  const [draft, setDraft] = useState<Draft | null>(null);
+  const manualModels = models.filter((m) => m.note !== 'swift 部署');
+
+  const refreshModels = useCallback(async () => {
+    try {
+      setModels(await listModels());
+    } catch (e) {
+      toast.error(String(e));
+    }
+  }, []);
+
+  const submitModel = async () => {
+    if (!draft) return;
+    if (!draft.id.trim() || !draft.baseUrl.trim() || !draft.model.trim()) {
+      toast.error(t('md.errRequired'));
+      return;
+    }
+    try {
+      await saveModel({ ...draft, id: draft.id.trim() });
+      toast.success(t('common.saved', { name: draft.id.trim() }));
+      setDraft(null);
+      await refreshModels();
+    } catch (e) {
+      toast.error(String(e));
+    }
+  };
 
   /*
    * System 提示词库活在全局设置里（机器侧持久）；改完即存（防抖 POST）即生效
@@ -117,6 +177,7 @@ export function SettingsPage() {
         .then(setDataRoots)
         .catch((e) => toast.error(String(e)));
     }
+    void refreshModels();
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, []);
 
@@ -437,7 +498,7 @@ export function SettingsPage() {
         </Group>
 
         {/*
-         * ModelScope 访问令牌（PAT）：research 对话的默认模型与 tinker 服务的
+         * ModelScope 访问令牌（PAT）：research 对话的默认模型与 Tinker 服务的
          * 鉴权凭据。展览模式只留本浏览器会话内存（关页即失）；本地模式存本机
          * 设置文件。不填不影响其他能力——本地部署、自配 key 的模型照常可用。
          */}
@@ -456,7 +517,7 @@ export function SettingsPage() {
 
         {/*
          * HuggingFace 访问令牌：hub=hf 时下载 gated/私有模型的凭据（HF_TOKEN）。
-         * 与 MS Token 相互独立——那个管 research 对话/tinker 的推理 API，这个
+         * 与 MS Token 相互独立——那个管 research 对话/Tinker 的推理 API，这个
          * 管下载通道；留空时回落 shell 里 export 的标准 HF_TOKEN。
          */}
         <Group id="hf-token" icon={<KeyRound size={13} />} title={t('settings.hfToken')}>
@@ -470,6 +531,145 @@ export function SettingsPage() {
               className="w-64"
             />
           </Row>
+        </Group>
+
+        {/*
+         * 模型配置：手动登记的 OpenAI 兼容连接（对话页下拉的另一半来源）。
+         * 部署页起的本地服务由部署页自己登记/摘除，不在此展示；条目可能多，
+         * 分组可折叠。展览模式机器侧只读（写入已被服务端 403）。
+         */}
+        <Group
+          icon={<Bot size={13} />}
+          title={t('md.title')}
+          desc={mode === 'expo' ? t('md.descExpo') : t('md.descNormal')}
+          collapsible
+          extra={t('settings.modelsCount', { n: manualModels.length })}
+        >
+          {mode !== 'expo' && (
+            <div className="border-border/60 flex items-center border-b px-0.5 py-3.5">
+              <Button size="sm" variant="outline" onClick={() => setDraft({ ...EMPTY_DRAFT })}>
+                <Plus /> {t('md.add')}
+              </Button>
+            </div>
+          )}
+          {draft && (
+            <div className="border-border/60 border-b px-0.5 py-3.5">
+              <div className="border-border bg-card flex flex-col gap-4 rounded-xl border p-4">
+                <div className="text-foreground text-sm font-medium">
+                  {draft.editing ? t('common.editing', { id: draft.id }) : t('md.add')}
+                </div>
+                <div className="grid gap-4 md:grid-cols-2">
+                  <Field
+                    label={t('common.name')}
+                    hint={t('md.nameHint')}
+                    value={draft.id}
+                    disabled={draft.editing}
+                    onChange={(v) => setDraft({ ...draft, id: v })}
+                  />
+                  <Field
+                    label={t('dp.servedName')}
+                    hint={t('md.modelHint')}
+                    value={draft.model}
+                    onChange={(v) => setDraft({ ...draft, model: v })}
+                  />
+                  <Field
+                    label="Base URL"
+                    hint={t('md.baseUrlHint')}
+                    value={draft.baseUrl}
+                    onChange={(v) => setDraft({ ...draft, baseUrl: v })}
+                  />
+                  <Field
+                    label="API Key"
+                    hint={t('md.keyHint')}
+                    value={draft.apiKey ?? ''}
+                    password
+                    onChange={(v) => setDraft({ ...draft, apiKey: v })}
+                  />
+                  <Field
+                    label={t('common.note')}
+                    hint={t('md.noteHint')}
+                    value={draft.note ?? ''}
+                    onChange={(v) => setDraft({ ...draft, note: v })}
+                  />
+                </div>
+                <div className="flex justify-end gap-2">
+                  <Button variant="ghost" size="sm" onClick={() => setDraft(null)}>
+                    {t('common.cancel')}
+                  </Button>
+                  <Button size="sm" onClick={() => void submitModel()}>
+                    {t('common.save')}
+                  </Button>
+                </div>
+              </div>
+            </div>
+          )}
+          {manualModels.length === 0 && !draft && (
+            <div className="text-muted-foreground rounded-xl border border-dashed p-8 text-center text-sm">
+              {t('md.empty')}
+            </div>
+          )}
+          {manualModels.map((m) => (
+            <div key={m.id} className="border-border/60 flex items-center gap-3 border-b px-0.5 py-3.5">
+              <span className="bg-primary/10 text-primary flex size-8 flex-none items-center justify-center rounded-lg">
+                <Bot size={15} />
+              </span>
+              <div className="min-w-0 flex-1">
+                <div className="text-foreground flex items-baseline gap-2 truncate text-sm font-medium">
+                  {m.id}
+                  <span className="text-muted-foreground truncate font-normal">{m.model}</span>
+                </div>
+                <div className="text-muted-foreground mt-0.5 truncate text-xs">
+                  {m.baseUrl}
+                  {m.note ? ` · ${m.note}` : ''}
+                </div>
+              </div>
+              {/* 展览模式机器配置只读：编辑/删除不开放（服务端同样 403 双保险） */}
+              {mode !== 'expo' && (
+                <div className="flex flex-none gap-1">
+                  <Button
+                    variant="ghost"
+                    size="icon"
+                    className="size-8"
+                    onClick={() => setDraft({ ...m, editing: true })}
+                  >
+                    <Pencil size={14} />
+                  </Button>
+                  {/* window.confirm 在预览 iframe 里被沙箱禁掉（不弹窗恒 false），确认用 AlertDialog */}
+                  <AlertDialog>
+                    <AlertDialogTrigger asChild>
+                      <Button
+                        variant="ghost"
+                        size="icon"
+                        className="text-destructive hover:text-destructive size-8"
+                        aria-label={t('common.delete')}
+                      >
+                        <Trash2 size={14} />
+                      </Button>
+                    </AlertDialogTrigger>
+                    <AlertDialogContent>
+                      <AlertDialogHeader>
+                        <AlertDialogTitle>{t('md.delTitle', { id: m.id })}</AlertDialogTitle>
+                        <AlertDialogDescription>{t('md.delDesc')}</AlertDialogDescription>
+                      </AlertDialogHeader>
+                      <AlertDialogFooter>
+                        <AlertDialogCancel>{t('common.cancel')}</AlertDialogCancel>
+                        <AlertDialogAction
+                          onClick={() => {
+                            void deleteModel(m.id)
+                              .then(refreshModels)
+                              .then(() => toast.success(t('common.deleted', { name: m.id })))
+                              .catch((e) => toast.error(String(e)));
+                          }}
+                        >
+                          {t('common.delete')}
+                        </AlertDialogAction>
+                      </AlertDialogFooter>
+                    </AlertDialogContent>
+                  </AlertDialog>
+                </div>
+              )}
+            </div>
+          ))}
         </Group>
 
         {/*
@@ -555,28 +755,60 @@ export function SettingsPage() {
   );
 }
 
-/** 一组设置。标题 + 说明 + 若干行。id 供页内锚点直达（侧栏 MS Token 入口）。 */
+/**
+ * 一组设置。标题 + 说明 + 若干行。id 供页内锚点直达（侧栏 MS Token 入口）。
+ * collapsible：标题行可点折叠内容——条目可能多的分组（模型配置）免得把页面拉长；
+ * extra：标题行右侧的小插槽（如条目计数），通常配合 collapsible 用。
+ */
 function Group({
   icon,
   title,
   desc,
   id,
   children,
+  collapsible,
+  extra,
 }: {
   icon?: ReactNode;
   title: string;
   desc?: string;
   id?: string;
   children: ReactNode;
+  collapsible?: boolean;
+  extra?: ReactNode;
 }) {
+  const [open, setOpen] = useState(true);
+  const head = (
+    <>
+      {icon && <span className="text-muted-foreground">{icon}</span>}
+      <h3 className="text-foreground text-base font-semibold">{title}</h3>
+      {extra && <span className="text-muted-foreground ms-auto text-xs">{extra}</span>}
+    </>
+  );
   return (
     <section id={id} className="mb-8 scroll-mt-4 rounded-md">
-      <div className="mb-1.5 flex items-center gap-[7px]">
-        {icon && <span className="text-muted-foreground">{icon}</span>}
-        <h3 className="text-foreground text-base font-semibold">{title}</h3>
-      </div>
-      {desc && <div className="text-muted-foreground mb-4 text-[12.5px]">{desc}</div>}
-      <div className="border-border/60 border-t">{children}</div>
+      {collapsible ? (
+        <button
+          type="button"
+          onClick={() => setOpen((v) => !v)}
+          aria-expanded={open}
+          className="mb-1.5 flex w-full cursor-pointer items-center gap-[7px] text-left"
+        >
+          <ChevronDown
+            size={14}
+            className={cn('text-muted-foreground transition-transform', !open && '-rotate-90')}
+          />
+          {head}
+        </button>
+      ) : (
+        <div className="mb-1.5 flex items-center gap-[7px]">{head}</div>
+      )}
+      {(!collapsible || open) && (
+        <>
+          {desc && <div className="text-muted-foreground mb-4 text-[12.5px]">{desc}</div>}
+          <div className="border-border/60 border-t">{children}</div>
+        </>
+      )}
     </section>
   );
 }
@@ -597,5 +829,37 @@ function Row({ label, hint, children }: { label: string; hint?: string; children
       </div>
       <div className="flex-none">{children}</div>
     </div>
+  );
+}
+
+/** 表单里的一格：label + 说明 + 输入框，纵向紧凑排（模型配置表单用） */
+function Field({
+  label,
+  hint,
+  value,
+  onChange,
+  disabled,
+  password,
+}: {
+  label: string;
+  hint: string;
+  value: string;
+  onChange: (v: string) => void;
+  disabled?: boolean;
+  password?: boolean;
+}) {
+  return (
+    <label className="flex flex-col gap-1.5">
+      <span className="text-foreground text-[13px] font-medium">{label}</span>
+      <Input
+        value={value}
+        disabled={disabled}
+        type={password ? 'password' : 'text'}
+        onChange={(e) => onChange(e.target.value)}
+        placeholder={hint}
+        className="h-8 text-[13px]"
+      />
+      <span className="text-muted-foreground text-xs">{hint}</span>
+    </label>
   );
 }

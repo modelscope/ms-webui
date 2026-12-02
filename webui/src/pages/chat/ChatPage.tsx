@@ -1,7 +1,7 @@
 import { memo, useEffect, useMemo, useRef, useState, type ReactNode } from 'react';
 import { useNavigate, useSearchParams } from 'react-router-dom';
 import ReactMarkdown from 'react-markdown';
-import { ArrowUp, Bot, ChevronRight, Columns2, FlaskConical, Globe, History, Loader2, Paperclip, Plus, ShieldAlert, SlidersHorizontal, Square, Terminal, Trash2, User, X } from 'lucide-react';
+import { ArrowLeft, ArrowUp, Bot, ChevronRight, Columns2, FlaskConical, Globe, History, Loader2, Paperclip, ShieldAlert, SlidersHorizontal, Square, Terminal, Trash2, User, X } from 'lucide-react';
 import { cn } from 'cn';
 import { toast } from 'sonner';
 import { PageHeader } from '@/components/PageHeader';
@@ -387,6 +387,43 @@ function Composer({ big, placeholder, state }: { big?: boolean; placeholder?: st
   );
 }
 
+/** hero 态输入框下方的技术声明：文案里的 {twinkle}/{swift} 占位符渲染成上游仓库的 GitHub 链接 */
+function HeroTechNote() {
+  const { t } = useT();
+  return (
+    <div className="text-muted-foreground text-xs">
+      {/* 带捕获组的 split 把占位符从文案里拆出来换成 <a>，前后文字段原样保留 */}
+      {t('chat.heroTechNote')
+        .split(/\{(twinkle|swift)\}/)
+        .map((seg, i) =>
+          seg === 'twinkle' ? (
+            <a
+              key={i}
+              href="https://github.com/modelscope/twinkle"
+              target="_blank"
+              rel="noreferrer"
+              className="text-primary underline-offset-2 hover:underline"
+            >
+              Twinkle
+            </a>
+          ) : seg === 'swift' ? (
+            <a
+              key={i}
+              href="https://github.com/modelscope/ms-swift"
+              target="_blank"
+              rel="noreferrer"
+              className="text-primary underline-offset-2 hover:underline"
+            >
+              ms-swift
+            </a>
+          ) : (
+            <span key={i}>{seg}</span>
+          ),
+        )}
+    </div>
+  );
+}
+
 /**
  * create_* 工具上抛的挂起跳转意图：link 本体 + 引擎挂起关联（callId）。
  * 用户点「前往查看」或「稍后再说」后经 resolvePageTool 回传，引擎续轮——
@@ -579,11 +616,11 @@ function ChatColumn({
 
 /*
  * 唤醒事件消息的固定前缀：与合成侧成对维护（脚本泵拼「[脚本事件] …」、
- * 研究泵 composeWakeupMessage 拼「[Research 唤醒] …」）。进模型历史仍是
+ * 研究泵 composeWakeupMessage 拼「[Auto Research 唤醒] …」）。进模型历史仍是
  * user role（协议约束），渲染层只借前缀区分展示形态。
  */
 const SCRIPT_EVENT_PREFIX = '[脚本事件]';
-const RESEARCH_EVENT_PREFIX = '[Research 唤醒]';
+const RESEARCH_EVENT_PREFIX = '[Auto Research 唤醒]';
 
 function isWakeEvent(text: string): boolean {
   return text.startsWith(SCRIPT_EVENT_PREFIX) || text.startsWith(RESEARCH_EVENT_PREFIX);
@@ -617,6 +654,31 @@ function WakeEventCard({ text }: { text: string }) {
  * 模型输出注入片段也不会被执行。流式期间未闭合的加粗/标题会短暂
  * 显示字面符号——所有流式 markdown 产品共有的过渡态，不额外处理。
  */
+/*
+ * markdown 链接分流：agent 给的站内直达链接（如总结里的「研究详情 · 脚本」
+ * /research/:id/scripts#scripts）走 SPA 导航——保留对话页状态，hash 锚点由
+ * 详情壳的滚到机制承接；站外链接维持新标签整页打开。保留 <a> 形态
+ * （中键新开/复制链接语义不变）。
+ */
+function MarkdownLink({ href, children }: { href?: string; children?: ReactNode }) {
+  const navigate = useNavigate();
+  const internal = Boolean(href && href.startsWith('/') && !href.startsWith('//'));
+  return (
+    <a
+      href={href}
+      {...(internal ? {} : { target: '_blank', rel: 'noreferrer' })}
+      className="text-primary underline underline-offset-2"
+      onClick={(e) => {
+        if (!internal) return;
+        e.preventDefault();
+        if (href) navigate(href);
+      }}
+    >
+      {children}
+    </a>
+  );
+}
+
 const markdownComponents: NonNullable<Parameters<typeof ReactMarkdown>[0]['components']> = {
   h1: ({ children }) => <h1 className="text-[15px] font-semibold">{children}</h1>,
   h2: ({ children }) => <h2 className="text-[14px] font-semibold">{children}</h2>,
@@ -633,11 +695,7 @@ const markdownComponents: NonNullable<Parameters<typeof ReactMarkdown>[0]['compo
     ) : (
       <code className="bg-muted rounded px-1 py-0.5 font-mono text-[13px]">{children}</code>
     ),
-  a: ({ href, children }) => (
-    <a href={href} target="_blank" rel="noreferrer" className="text-primary underline underline-offset-2">
-      {children}
-    </a>
-  ),
+  a: ({ href, children }) => <MarkdownLink href={href}>{children}</MarkdownLink>,
   table: ({ children }) => (
     <div className="overflow-auto">
       <table className="border-border w-full border-collapse [&_td]:border-border [&_td]:border [&_td]:px-2 [&_td]:py-1 [&_th]:border-border [&_th]:bg-muted/50 [&_th]:border [&_th]:px-2 [&_th]:py-1">
@@ -676,36 +734,24 @@ function fmtAgo(at: number, t: (key: MessageKey, vars?: Record<string, string | 
  * 的引导写在工具 description 与 WEB_SEARCH_SYSTEM 里，这里只给数据本身。
  */
 /**
- * 左侧会话列表：hero 态与会话态共用。hero 态也带出它——侧栏「最近」只有
- * 5 条，超过的历史对话必须在这里找得回来。hero 态本身即是新对话入口，
- * 所以那一档不再画「新对话」按钮（newButton=false）。
+ * 左侧会话列表（会话态专用，hero 态不渲染列表）。「新建对话」入口不放在
+ * 这里——侧栏「➕ 新建对话」导航与页头返回键已承担回首页的职责。
  */
 function ConversationList({
   chats,
   activeConv,
   onOpen,
-  onNew,
   onRemove,
-  newButton = true,
 }: {
   chats: ChatMeta[];
   activeConv: string;
   onOpen: (id: string) => void;
-  onNew?: () => void;
-  /** 删除一段对话；不传则不显示删除入口（hero 场景不需要） */
+  /** 删除一段对话；不传则不显示删除入口 */
   onRemove?: (id: string) => void;
-  newButton?: boolean;
 }) {
   const { t } = useT();
   return (
     <div className="border-border/60 flex w-62 flex-none flex-col border-e">
-      {newButton && (
-        <div className="p-3">
-          <Button className="w-full rounded-full" onClick={onNew}>
-            <Plus /> {t('common.newChat')}
-          </Button>
-        </div>
-      )}
       <div className="flex-1 overflow-auto">
         {chats.length === 0 && (
           <div className="text-muted-foreground px-3.5 py-2.5 text-[13px]">{t('chat.noChats')}</div>
@@ -789,7 +835,7 @@ export function ChatPage() {
   const [searchParams, setSearchParams] = useSearchParams();
   const convParam = searchParams.get('conv');
 
-  /* 模型配置来自「模型」页管理的 ~/.swift/models.json；展览模式再前置注入默认模型 */
+  /* 模型配置来自「模型」页管理的 ~/.trainbench/models.json；展览模式再前置注入默认模型 */
   const [modelConfigs, setModelConfigs] = useState<ModelConfig[]>([]);
   const ids = modelConfigs.map((m) => m.id);
   const [models, setModels] = useState<string[]>([]);
@@ -1748,7 +1794,7 @@ export function ChatPage() {
         style={{ height: contentHeight() }}
       >
         <div className="flex flex-col items-center gap-4">
-          {/* 品牌行：翼形 logo + 字标（public/trainbench.png，Exo2 Italic wght 700 位图，蓝→靛→紫→青水平渐变透明底，305px 高 4x 超采样渲染） */}
+          {/* 品牌行：翼形 logo + 字标（public/trainbench.png，Exo2 Italic wght 700 位图，logo 同色纯色 #4a5588 透明底，305px 高 4x 超采样渲染） */}
           <div className="flex items-center gap-3">
             <img src="/logo.png" alt="" className="h-15 w-15 translate-y-1" />
             <img src="/trainbench.png" alt="TrainBench" className="h-15 w-auto" />
@@ -1773,6 +1819,8 @@ export function ChatPage() {
             </div>
           )}
           <Composer big placeholder={t(DEFAULT_PROMPT_KEY)} state={composer} />
+          {/* 技术声明：与输入框同宽居中，紧跟其下 */}
+          <HeroTechNote />
         </div>
       </div>
     );
@@ -1786,6 +1834,16 @@ export function ChatPage() {
         wide
         title={t(mod.label)}
         desc={t(mod.desc)}
+        back={
+          /* 与新建训练等表单页的返回键同款（ConfigFormShell 形态）：低调小字链接感 */
+          <button
+            type="button"
+            onClick={goHome}
+            className="text-muted-foreground hover:text-foreground mb-0.5 inline-flex cursor-pointer items-center gap-1 text-[12.5px] transition-colors"
+          >
+            <ArrowLeft size={12} /> {t('common.back')}
+          </button>
+        }
         extra={
           features.chatCompare ? (
             <SegmentedControl
@@ -1819,12 +1877,11 @@ export function ChatPage() {
           activeConv={activeConv}
           onOpen={(id) => {
             /* 点当前会话无操作（主流聊天语义——toggle 回首页被实测用户当 bug 报）；
-             * 回首页走「新建对话」按钮或侧栏「对话」导航 */
+             * 回首页走侧栏「新建对话」导航或页头返回键 */
             if (id === activeConv) return;
             setStarted(true);
             setSearchParams({ conv: id });
           }}
-          onNew={goHome}
           onRemove={removeChat}
         />
 

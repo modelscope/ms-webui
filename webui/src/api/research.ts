@@ -1,7 +1,7 @@
 /**
  * Research 研究会话的 TrainBench 后端客户端。
  *
- * 后端是 vite 中间件（~/.swift/research.json 持久化 + watcher 状态跃迁 +
+ * 后端是 vite 中间件（~/.trainbench/research.json 持久化 + watcher 状态跃迁 +
  * 事件队列）。事件「取走即删」：对话页轮询 consume=1，拿到即注入合成消息
  * 唤醒主模型；页面关闭期间事件积压在服务端，回来时一次交付。
  */
@@ -24,6 +24,8 @@ export interface ResearchTrainConfig {
   params: Record<string, string | number | boolean>;
   gpus?: number[];
   gpuCount?: number;
+  /** Ray 集群地址（params.mode='ray' 时生效）：留空 = 本机集群 (auto) */
+  rayAddress?: string;
   plugins?: string[];
 }
 

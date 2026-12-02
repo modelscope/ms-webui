@@ -1,5 +1,5 @@
 /**
- * 外部数据目录登记的 TrainBench 后端客户端（~/.swift/data-roots.json）。
+ * 外部数据目录登记的 TrainBench 后端客户端（~/.trainbench/data-roots.json）。
  *
  * 登记的是运行机器上的目录，agent 文件工具对它们只读放行——原始数据探查用，
  * 不给写权限。偏好设置的「外部数据目录」组是它的管理界面。

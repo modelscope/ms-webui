@@ -2,7 +2,7 @@
  * 模型配置与对话的后端客户端。
  *
  * 后端是 vite dev server 里的 swift-api 中间件（见 vite.config.ts）：
- * 配置存在运行机器的 ~/.swift/models.json（SWIFT_HOME 可覆盖根路径），
+ * 配置存在运行机器的 ~/.trainbench/models.json（TRAINBENCH_HOME 可覆盖根路径），
  * key 只在服务端出现——列表接口返回掩码，聊天走服务端转发。
  */
 

@@ -1,7 +1,7 @@
 /**
  * agent 工具（文件读写 / shell）的后端客户端。
  *
- * 执行面在 vite 中间件（运行机器）：文件读写限定 ~/.swift/workspace，
+ * 执行面在 vite 中间件（运行机器）：文件读写限定 ~/.trainbench/workspace，
  * shell 的 cwd 也钉在那里；只读白名单命令直接执行，其余先拿 needApproval
  * 回执——由 ChatPage 弹审批卡片，用户允许后带 ack 重发才真正执行。
  */

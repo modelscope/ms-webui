@@ -52,7 +52,7 @@ import { useSettings } from '@/settings/SettingsContext';
  * fused-linear-CE（opt-in 双开关）不物化 logits——这些场景 Accuracy 早退返回空。
  * 后续训练侧往 record 多打一个数值键，这里补一项（或用户自由输入）即可上图。
  */
-const MODEL_PLACEHOLDER = 'Qwen/Qwen2.5-7B-Instruct';
+const MODEL_PLACEHOLDER = 'Qwen/Qwen3.8-27B';
 /** 并行规格缺省：复用同一个空对象，避免每次 render 打穿结构面板的 memo。 */
 const NO_PARALLEL = {};
 
@@ -105,7 +105,7 @@ function parseExtraKv(extraArgs: string): Record<string, string> {
 /**
  * 新建训练。命令行表单（POST /api/train，核心字段结构化、其余旋钮以
  * params KV 携带）。表单没暴露的参数在「将要执行」的附加参数框直写。
- * 产物固定落 ~/.swift/train/<任务 id>/output/。
+ * 产物固定落 ~/.trainbench/train/<任务 id>/output/。
  */
 export function TrainNewPage() {
   const navigate = useNavigate();
@@ -314,8 +314,8 @@ export function TrainNewPage() {
         setGpuSel(
           src.gpus?.length
             ? { ...EMPTY_GPU_SELECTION, mode: 'local', cards: src.gpus }
-            : src.gpuCount
-              ? { ...EMPTY_GPU_SELECTION, mode: 'cluster', count: src.gpuCount }
+            : src.gpuCount || src.rayAddress
+              ? { ...EMPTY_GPU_SELECTION, mode: 'cluster', count: src.gpuCount, rayAddress: src.rayAddress ?? '' }
               : EMPTY_GPU_SELECTION,
         );
       })
@@ -347,6 +347,10 @@ export function TrainNewPage() {
     }
     if (Array.isArray(f.gpus) && f.gpus.length) {
       setGpuSel({ ...EMPTY_GPU_SELECTION, mode: 'local', cards: f.gpus.map(Number).filter(Number.isInteger) });
+    }
+    /* AI 预填的 Ray 集群地址：独立分支（可与卡数同传），函数式更新不覆盖上面装配的档位 */
+    if (typeof f.ray_address === 'string' && f.ray_address.trim()) {
+      setGpuSel((prev) => ({ ...prev, rayAddress: f.ray_address as string }));
     }
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, []);
@@ -399,6 +403,8 @@ export function TrainNewPage() {
     }
     if (next !== 'ray') {
       setParam('ray_exp_name', undefined);
+      /* 集群地址与 ray_exp_name 同属 ray 形态：切离时一并清掉（GPU 区输入框的值） */
+      setGpuSel((prev) => (prev.rayAddress ? { ...prev, rayAddress: '' } : prev));
     }
   };
 
@@ -422,8 +428,29 @@ export function TrainNewPage() {
     }
   }, [launch, token]);
 
-  /* 卡池总量：本机取勾选数，集群取声明的张数 */
-  const totalGpus = gpuSel.mode === 'local' ? gpuSel.cards.length : (gpuSel.count ?? 0);
+  /*
+   * 运行位置与显卡分配联动：local（缺省）= 本机选卡/声明卡数两档；ray = 只声明
+   * 卡数（实际落卡由 ray 调度器分配，本机卡号 CUDA_VISIBLE_DEVICES 不适用）；
+   * remote（Twinkle Server）= 训练在远端 server 执行，本机无卡可分配，整组隐藏。
+   */
+  const isRemoteMode = params.mode === 'remote';
+  const isRayMode = params.mode === 'ray';
+  /* 切运行模式时收敛 GPU 档位：ray 强制 cluster、local 强制 local，残留的另一档
+   * 选择（卡号/张数）一并清空——否则不可见的旧值会串台进命令预览与提交。
+   * 只挂运行模式依赖：local 下两档本就自由切换，监听 gpuSel.mode 会把用户
+   * 手动切到「声明卡数」的档位立即拉回（等于点不动） */
+  useEffect(() => {
+    if (isRemoteMode) return;
+    const wanted = isRayMode ? 'cluster' : 'local';
+    if (gpuSel.mode !== wanted) setGpuSel({ ...EMPTY_GPU_SELECTION, mode: wanted });
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [isRemoteMode, isRayMode]);
+  /* 卡池总量：remote 恒 0（远端执行本机不占卡）；本机档取勾选数，声明档取张数 */
+  const totalGpus = isRemoteMode
+    ? 0
+    : gpuSel.mode === 'local'
+      ? gpuSel.cards.length
+      : (gpuSel.count ?? 0);
   /* 在线 RL（rollout 走独立采样器的 6 个算法）需要 actor/sampler 双组配卡；
    * 离线族与 sft/pt 仍是单组：进程数 = 卡池全部 */
   const isOnlineRl = taskType === 'rl' && ONLINE_RL_TYPES.includes(rlType);
@@ -477,7 +504,10 @@ export function TrainNewPage() {
     ormRules: ormRules.orm,
     prmRules: ormRules.prm,
   });
-  const planFlagMap = planFlags(plan, groups);
+  /* remote 下并行布局由 server 侧部署配置全权拥有（CLI 的 build_dp_mesh 只服务
+   * local/ray，辅助 spec 如 teacher_parallel_spec 在 remote 下 fail-loud 拒绝）——
+   * 并行计划 flag 一律不进 remote 命令，切回本地时 plan 状态原样恢复 */
+  const planFlagMap = isRemoteMode ? {} : planFlags(plan, groups);
   /* 用户需填的物理段数（RlGpuPlanner 对齐校验）：colocate = 训练 1 段，独立分片 = 训练+采样；
    * 辅助组按 count 展开（spread K 教师 / N orm 模型各占一段） */
   const expectedSegments = (rlPlacement.placement === 'colocate' ? 1 : 2)
@@ -546,14 +576,19 @@ export function TrainNewPage() {
     ];
     return [
       t('tn.cmdComment'),
-      ...(gpuSel.mode === 'local' && gpuSel.cards.length
+      /* 本机卡号只对本机直跑有意义：ray 由集群调度器分卡、remote 在远端执行，
+       * 两种模式下残留的本机选卡不进命令 */
+      ...(gpuSel.mode === 'local' && gpuSel.cards.length && !isRemoteMode && !isRayMode
         ? [`CUDA_VISIBLE_DEVICES=${gpuSel.cards.join(',')} \\`]
         : []),
+      /* ray 模式指定了集群地址：spawn 经 RAY_ADDRESS 注入（预览如实展示）。留空不显示
+       * ——后端同样只在有值时注入，CLI 缺省连本机集群（auto） */
+      ...(isRayMode && gpuSel.rayAddress.trim() ? [`RAY_ADDRESS=${gpuSel.rayAddress.trim()} \\`] : []),
       `USE_SWIFT_V5=1 swift ${taskType} \\`,
       ...flagLines.map((l) => `    ${l}`),
     ].join(' \\\n');
   }, [model, taskType, rlType, datasets, valDatasets, tuner, plugins, nproc, params, extraArgs, gpuSel, launch, token,
-    isOnlineRl, rlPlacement, planFlagMap, t]);
+    isOnlineRl, rlPlacement, planFlagMap, isRemoteMode, isRayMode, t]);
 
   /*
    * 提交：失败时返回原因文案（供 AI 助手的 submit_form 回喂模型，它能据此
@@ -643,14 +678,19 @@ export function TrainNewPage() {
           : { params: filteredParams }),
         ...(extraArgs.trim() ? { extraArgs: extraArgs.trim() } : {}),
         ...(watchMetrics.length ? { watchMetrics } : {}),
-        /* 展览模式不占本机卡（训练在远端 server 上跑） */
-        ...(launch !== 'expo' && gpuSel.mode === 'local'
+        /* 展览模式不占本机卡（训练在远端 server 上跑）；Twinkle Server 模式同理，
+         * 本机的卡号/张数对远端训练无意义，不随任务提交 */
+        ...(launch !== 'expo' && !isRemoteMode && gpuSel.mode === 'local'
           ? gpuSel.cards.length
             ? { gpus: gpuSel.cards }
             : {}
-          : launch !== 'expo' && gpuSel.count
+          : launch !== 'expo' && !isRemoteMode && gpuSel.count
             ? { gpuCount: gpuSel.count }
             : {}),
+        /* ray 模式的集群地址：任务级快照字段（env 通道注入，不进 params/args） */
+        ...(launch !== 'expo' && !isRemoteMode && isRayMode && gpuSel.rayAddress.trim()
+          ? { rayAddress: gpuSel.rayAddress.trim() }
+          : {}),
       });
       pushRecent({
         id: `train:${id}`,
@@ -718,16 +758,24 @@ export function TrainNewPage() {
      */
     {
       key: 'gpus',
-      label: `gpus（${gpuSel.mode === 'local' ? '本机卡号，逗号分隔，如 0,2,3；避开被占用的卡' : '集群卡数'}）`,
+      label: `gpus（${gpuSel.mode === 'local' ? '本机卡号，逗号分隔，如 0,2,3；避开被占用的卡' : '声明卡数，如 4'}）`,
       value: gpuSel.mode === 'local' ? gpuSel.cards.join(',') : String(gpuSel.count ?? ''),
       apply: (v) => {
         const nums = v.split(/[\s,]+/).map(Number).filter(Number.isInteger);
         setGpuSel(
           gpuSel.mode === 'cluster'
-            ? { ...EMPTY_GPU_SELECTION, mode: 'cluster', count: nums[0] }
+            ? { ...EMPTY_GPU_SELECTION, mode: 'cluster', count: nums[0], rayAddress: gpuSel.rayAddress }
             : { ...EMPTY_GPU_SELECTION, mode: 'local', cards: nums },
         );
       },
+    },
+    {
+      key: 'ray_address',
+      label: 'ray_address（Ray 集群地址；mode=ray 时生效，留空 = 本机集群 auto）',
+      value: gpuSel.rayAddress,
+      active: (v) => v.mode === 'ray',
+      scopeNote: 'mode=ray',
+      apply: (v: string) => setGpuSel((prev) => ({ ...prev, rayAddress: v.trim() })),
     },
     {
       key: 'sampler_mode',
@@ -1051,6 +1099,8 @@ export function TrainNewPage() {
               placeholder={MODEL_PLACEHOLDER}
               display={ckptField.display}
               onEditingChange={setModelEditing}
+              /* 注册表上千条：空输入不弹全量清单，键入后展示搜索结果 */
+              searchOnly
             />
           </Field>
           {/*
@@ -1061,7 +1111,7 @@ export function TrainNewPage() {
             <Input
               value={String(params.adapters ?? '')}
               onChange={(e) => setParam('adapters', e.target.value)}
-              placeholder="/root/.swift/train/<任务>/output/<run>/checkpoints/checkpoint"
+              placeholder="/root/.trainbench/train/<任务>/output/<run>/checkpoints/checkpoint"
             />
           </Field>
           <Field label={t('tn.datasetLabel')} hint={t('tn.datasetHint')}>
@@ -1171,15 +1221,19 @@ export function TrainNewPage() {
      * critic 面板）；未来训练行多打的指标可自由输入补进来，前端解析器是通用的。
      */
     watchMetricsSection,
-    /* 显卡分配：展览模式整组隐藏——训练锁 remote，本机无卡可分配 */
-    ...(launch !== 'expo'
+    /*
+     * 显卡分配：展览模式整组隐藏（训练锁 remote，本机无卡可分配）；运行模式选
+     * Twinkle Server 时同样整组隐藏（训练在远端 server 执行，本机卡号/张数无效）。
+     * 本地档位 = 本机选卡 + 声明卡数两档；ray 只留声明卡数（落卡由集群调度器分配）。
+     */
+    ...(launch !== 'expo' && !isRemoteMode
       ? [
           {
             title: t('tn.secGpu'),
-            hint: t('tn.gpuPickHint'),
+            hint: isRayMode ? t('tn.gpuPickHintRay') : t('tn.gpuPickHint'),
             content: (
               <FieldStack>
-                <GpuPicker value={gpuSel} onChange={setGpuSel} />
+                <GpuPicker value={gpuSel} onChange={setGpuSel} allowLocal={!isRayMode} allowRayAddress={isRayMode} />
                 {isOnlineRl && (
                   <RlGpuPlanner totalGpus={totalGpus} value={rlPlacement} onChange={setRlPlacement} teacherOpts={teacherOpts} expectedSegments={expectedSegments} />
                 )}

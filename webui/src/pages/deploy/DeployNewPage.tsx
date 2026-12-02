@@ -15,18 +15,21 @@ import { useSettings } from '@/settings/SettingsContext';
 import { MODULES } from '@/theme/modules';
 import { listCatalog, modelOption, listCkptCatalog, ckptOption, ckptPick, type CatalogEntry, type CkptEntry } from '@/api/catalog';
 import { listPlugins } from '@/api/plugins';
-import { listDeploys, startDeploy } from '@/api/deploy';
+import { listDeploys, parallelFlags, startDeploy } from '@/api/deploy';
 import { pushRecent } from '@/store/recent';
 import { prefillIntro, usePrefill } from '@/store/prefill';
 import { useT } from '@/i18n';
+import { ParallelPlanner, type ParallelValue } from './ParallelPlanner';
 
 /**
  * 新建部署：表单直连 vite 任务执行器（POST /api/deploy）。
  * attached 模式（无 --detach）：任务由 TrainBench 持有，停止=SIGTERM 优雅关停；
  * 多部署各占一个端口、路径都是标准 /v1。就绪后 endpoint 自动进模型配置页。
- * 显卡分配两模式：本机选卡走 CUDA_VISIBLE_DEVICES；集群卡数只声明张数
- * （远端卡由集群调度，本机不设 CUDA 限制）。卡数统一进 --nproc_per_node——
+ * 显卡分配两模式：本机选卡走 CUDA_VISIBLE_DEVICES；声明卡数只声明张数
+ * （不挑具体卡：本机由驱动分配，远端卡由集群调度）。卡数统一进 --nproc_per_node——
  * Ray 据此给 sampler 分 N 张卡，张量并行由引擎从可见卡自动推出。
+ * 集群档可另填 Ray 集群地址（--ray_address）连接已有集群；留空 = 任务内
+ * 独立集群（RAY_TMPDIR 隔离，见 rayTmpDir）。
  */
 export function DeployNewPage() {
   const { t } = useT();
@@ -47,6 +50,8 @@ export function DeployNewPage() {
   const [adapters, setAdapters] = useState<string[]>([]);
   /* 合并单个 LoRA 进权重（--merge_lora）：与 adapters 直挂二选一——勾了它启动慢但请求免 adapter 路由 */
   const [mergeLora, setMergeLora] = useState(false);
+  /* 并行度（TP/PP/EP 抽象字段，按引擎映射旗标）：TP/PP 为 1、EP 关闭时命令行不输出 */
+  const [parallel, setParallel] = useState<ParallelValue>({ tp: 1, pp: 1, ep: false });
   const [extraArgs, setExtraArgs] = useState('');
   const [submitting, setSubmitting] = useState(false);
   const [modelOptions, setModelOptions] = useState<SearchOption[]>([]);
@@ -128,10 +133,11 @@ export function DeployNewPage() {
         setGpuSel(
           src.gpus?.length
             ? { ...EMPTY_GPU_SELECTION, mode: 'local', cards: src.gpus }
-            : src.gpuCount
-              ? { ...EMPTY_GPU_SELECTION, mode: 'cluster', count: src.gpuCount }
+            : src.gpuCount || src.rayAddress
+              ? { ...EMPTY_GPU_SELECTION, mode: 'cluster', count: src.gpuCount, rayAddress: src.rayAddress ?? '' }
               : EMPTY_GPU_SELECTION,
         );
+        setParallel({ tp: src.tp ?? 1, pp: src.pp ?? 1, ep: src.ep ?? false });
       })
       .catch(() => {
         /* 后端暂不可达：保持空表单 */
@@ -164,6 +170,16 @@ export function DeployNewPage() {
     } else if (Number.isInteger(f.gpuCount) && (f.gpuCount as number) > 0) {
       setGpuSel({ ...EMPTY_GPU_SELECTION, mode: 'cluster', count: f.gpuCount as number });
     }
+    /* AI 预填的 Ray 集群地址：独立分支（可与卡数同传），函数式更新不覆盖上面装配的档位 */
+    if (typeof f.ray_address === 'string' && f.ray_address.trim()) {
+      setGpuSel((prev) => ({ ...prev, rayAddress: f.ray_address as string }));
+    }
+    /* AI 预填的并行度：>1/true 才收，函数式合并不覆盖上面已装配的值 */
+    setParallel((prev) => ({
+      tp: Number.isInteger(f.tp) && (f.tp as number) > 1 ? (f.tp as number) : prev.tp,
+      pp: Number.isInteger(f.pp) && (f.pp as number) > 1 ? (f.pp as number) : prev.pp,
+      ep: f.ep === true ? true : prev.ep,
+    }));
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, []);
 
@@ -173,6 +189,7 @@ export function DeployNewPage() {
   const merging = mergeLora && adapters.length > 0;
 
   const preview = useMemo(() => {
+    const pFlags = parallelFlags(engine, parallel);
     const lines = [
       t('dp.cmdComment'),
       ...(gpuSel.mode === 'local' && gpuSel.cards.length
@@ -188,11 +205,16 @@ export function DeployNewPage() {
       ...(merging ? ['    --merge_lora true \\'] : []),
       ...(plugins.length ? [`    --external_plugins ${plugins.join(' ')} \\`] : []),
       ...(nproc > 1 ? [`    --nproc_per_node ${nproc} \\`] : []),
+      ...pFlags.map((f) => `    ${f} \\`),
+      /* 集群档指定了 Ray 地址：--ray_address 连接已有集群（空 = 任务内独立集群，不显示） */
+      ...(gpuSel.mode === 'cluster' && gpuSel.rayAddress.trim()
+        ? [`    --ray_address ${gpuSel.rayAddress.trim()} \\`]
+        : []),
       `    --port ${port || t('dp.cmdPort')}`,
       ...(extraArgs.trim() ? [`    ${extraArgs.trim()}`] : []),
     ];
     return lines.join('\n');
-  }, [model, servedName, engine, port, gpuSel, nproc, plugins, adapters, merging, extraArgs, t]);
+  }, [model, servedName, engine, port, gpuSel, nproc, plugins, adapters, merging, extraArgs, parallel, t]);
 
   const submit = async () => {
     if (!model.trim()) {
@@ -218,6 +240,14 @@ export function DeployNewPage() {
           : gpuSel.count
             ? { gpuCount: gpuSel.count }
             : {}),
+        /* 集群档的 Ray 集群地址：填了才传（空 = 任务内独立集群） */
+        ...(gpuSel.mode === 'cluster' && gpuSel.rayAddress.trim()
+          ? { rayAddress: gpuSel.rayAddress.trim() }
+          : {}),
+        /* 并行度：TP/PP >1、EP 开启才传（服务端按引擎映射旗标） */
+        ...(parallel.tp > 1 ? { tp: parallel.tp } : {}),
+        ...(parallel.pp > 1 ? { pp: parallel.pp } : {}),
+        ...(parallel.ep ? { ep: true } : {}),
       });
       /* 启动即记入侧栏「最近」；任务 id 作去重键，重复启动别的部署不挤掉它 */
       pushRecent({
@@ -261,6 +291,10 @@ export function DeployNewPage() {
             : '',
       apply: () => {},
     },
+    { key: 'ray_address', label: t('gpu.rayAddress'), value: gpuSel.rayAddress, apply: (v) => setGpuSel((prev) => ({ ...prev, rayAddress: v.trim() })) },
+    { key: 'tp', label: t('dp.parallelTp'), value: String(parallel.tp), apply: (v) => setParallel((prev) => ({ ...prev, tp: Math.max(1, Number(v) || 1) })) },
+    { key: 'pp', label: t('dp.parallelPp'), value: String(parallel.pp), apply: (v) => setParallel((prev) => ({ ...prev, pp: Math.max(1, Number(v) || 1) })) },
+    { key: 'ep', label: t('dp.parallelEp'), value: parallel.ep ? 'true' : 'false', apply: (v) => setParallel((prev) => ({ ...prev, ep: v === 'true' })) },
   ];
 
   return (
@@ -308,6 +342,8 @@ export function DeployNewPage() {
                   options={modelOptions}
                   placeholder="Qwen/Qwen3-8B"
                   display={pickedCkpt || undefined}
+                  /* 注册表上千条：空输入不弹全量清单，键入后展示搜索结果（与训练页同款） */
+                  searchOnly
                 />
               </Field>
               <Field label={t('dp.servedName')} hint={t('dp.servedNameHint')}>
@@ -370,7 +406,16 @@ export function DeployNewPage() {
               : t('dp.gpuClusterHint'),
           content: (
             <FieldStack>
-              <GpuPicker value={gpuSel} onChange={setGpuSel} />
+              <GpuPicker value={gpuSel} onChange={setGpuSel} allowRayAddress />
+              <ParallelPlanner
+                model={model}
+                engine={engine}
+                onEngineChange={setEngine}
+                value={parallel}
+                onChange={setParallel}
+                cards={gpuSel.mode === 'local' ? gpuSel.cards : []}
+                nproc={nproc}
+              />
             </FieldStack>
           ),
         },

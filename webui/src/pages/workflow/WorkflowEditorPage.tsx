@@ -1,7 +1,8 @@
 import { useEffect, useMemo, useRef, useState } from 'react';
 import { Link, useNavigate, useParams } from 'react-router-dom';
 import { toast } from 'sonner';
-import { Bot, ChevronDown, ChevronLeft, Code, FileText, Pause, Play, PowerOff, Save, Settings2, Square, Terminal, TriangleAlert, Workflow } from 'lucide-react';
+import { Bot, ChevronDown, ChevronLeft, Code, Download, FileText, Pause, Play, PowerOff, Save, Settings2, Square, Terminal, TriangleAlert, Workflow } from 'lucide-react';
+import { stringify as stringifyYaml } from 'yaml';
 import { NodeCanvas } from './NodeCanvas';
 import { NodePalette } from './NodePalette';
 import { NodeInspector } from './NodeInspector';
@@ -505,6 +506,57 @@ export function WorkflowEditorPage() {
    * /workflow/new（无 id）先落一条新记录，再原地跳转到它的编辑地址——
    * 此后同一实例继续编辑，保存就稳定在「覆盖」这一档。
    */
+  /*
+   * 分享：导出 YAML 工程文件（导入入口在编排列表页，与新建编排并排）。
+   * 走的是 graphOut 的全量形态（坐标/口位/slot/循环框都在），round-trip
+   * 完整还原；运行定义 YAML（YAML 预览 tab）是给 python 会话的，不含
+   * 画布几何，不承担分享职责。
+   */
+  const exportYamlFile = async () => {
+    const text = stringifyYaml({ name: displayName, ...graphOut() });
+    const fileName = `${displayName.replace(/[\\/:*?"<>|]/g, '_')}.yaml`;
+    /*
+     * 优先走 File System Access API：弹原生保存框，用户自己改文件名、选
+     * 目录（Chromium 系可用）。用户取消保存框（AbortError）到此为止，
+     * 不再落下载；环境不支持（Firefox/Safari/非安全上下文）退回直接下载
+     * 兑底。
+     */
+    const picker = (window as unknown as {
+      showSaveFilePicker?: (opts: {
+        suggestedName?: string;
+        types?: { description?: string; accept: Record<string, string[]> }[];
+      }) => Promise<{
+        createWritable: () => Promise<{ write: (d: string) => Promise<void>; close: () => Promise<void> }>;
+      }>;
+    }).showSaveFilePicker;
+    if (picker) {
+      let handle: Awaited<ReturnType<NonNullable<typeof picker>>>;
+      try {
+        handle = await picker.call(window, {
+          suggestedName: fileName,
+          types: [{ description: 'YAML', accept: { 'application/x-yaml': ['.yaml'] } }],
+        });
+      } catch {
+        return;
+      }
+      try {
+        const writable = await handle.createWritable();
+        await writable.write(text);
+        await writable.close();
+        toast.success(t('wf.exportedToast', { name: fileName }));
+      } catch (error) {
+        toast.error(String(error));
+      }
+      return;
+    }
+    const blob = new Blob([text], { type: 'application/x-yaml' });
+    const url = URL.createObjectURL(blob);
+    const a = document.createElement('a');
+    a.href = url;
+    a.download = fileName;
+    a.click();
+    URL.revokeObjectURL(url);
+  };
   const saveFlowNow = () => {
     const name = flowName.trim();
     if (flowId) {
@@ -1263,6 +1315,9 @@ export function WorkflowEditorPage() {
           </span>
           <Button variant="outline" size="sm" className="rounded-full" onClick={saveFlowNow}>
             <Save /> {t('wf.saveFlow')}
+          </Button>
+          <Button variant="outline" size="sm" className="rounded-full" onClick={exportYamlFile}>
+            <Download /> {t('wf.exportYaml')}
           </Button>
           <Hint title={t('wf.askGraphHint')}>
             <Button

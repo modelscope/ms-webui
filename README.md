@@ -36,7 +36,7 @@ the page is closed.
 🤖 <b>Agent Chat</b>: tool calling with per-session approval control, side-by-side multi-model comparison with per-model token usage counters, streaming responses.<br>
 🔬 <b>Research Sessions</b>: the agent iterates over a research goal across turns, with every iteration's tool calls and conclusions recorded in per-session research records plus a structured event stream.<br>
 🕸️ <b>Workflow Editor</b>: compose training, eval, merge and deploy steps as a node graph; each run is a separate instance with its own logs and snapshot.<br>
-📁 <b>File-Based State</b>: task state is derived from files under <code>TRAINBENCH_HOME</code> (default <code>~/.swift</code>); jobs keep running when the TrainBench stops, and every task directory contains a <code>run.sh</code> that can be replayed without the TrainBench.<br>
+📁 <b>File-Based State</b>: task state is derived from files under <code>TRAINBENCH_HOME</code> (default <code>~/.trainbench</code>); jobs keep running when the TrainBench stops, and every task directory contains a <code>run.sh</code> that can be replayed without the TrainBench.<br>
 🌍 <b>Bilingual Interface</b>: English and Chinese, with light / dark themes.<br>
 
 ## Installation
@@ -97,7 +97,7 @@ npm run dev
   surface colors are matched automatically. Enter or leaving the field commits
   a valid HEX value; Escape cancels the draft. Choosing a preset clears that
   group's custom colors without switching appearance mode. Preferences use
-  the host settings file (~/.swift/trainbench-settings.json); expo mode keeps them
+  the host settings file (~/.trainbench/trainbench-settings.json); expo mode keeps them
   only in the browser session. Task status colors and the dark workflow canvas
   remain unchanged.
 

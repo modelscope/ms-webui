@@ -9,7 +9,7 @@ import type { MessageKey } from '@/i18n';
  * 这里不再有强调色：整站单一强调色，模块不各用一色（学 unsloth 的做法），
  * 于是那个色值就是 --primary 本身，写在 CSS 变量里，不需要每个模块各存一份。
  */
-export type ModuleKey = 'chat' | 'train' | 'eval' | 'export' | 'deploy' | 'workflow' | 'research' | 'scripts' | 'plugins' | 'models';
+export type ModuleKey = 'chat' | 'train' | 'eval' | 'export' | 'deploy' | 'workflow' | 'research' | 'scripts' | 'plugins';
 
 export interface ModuleMeta {
   key: ModuleKey;
@@ -22,6 +22,9 @@ export interface ModuleMeta {
   /** 有没有可承接「以此为模板新建」的新建页（路由 /xxx/new）；缺省 false——
       共壳的任务列表/详情菜单按它隐藏该项，避免跳进兑底路由原地踏步 */
   hasNew?: boolean;
+  /** 侧栏条目可与 label 不同措辞（i18n key）；缺省回落 label——chat 的侧栏
+      入口语义是「新建一段对话」，而页头标题与品牌 tooltip 仍用 label「对话」 */
+  navLabel?: MessageKey;
 }
 
 export const MODULES: Record<ModuleKey, ModuleMeta> = {
@@ -30,6 +33,7 @@ export const MODULES: Record<ModuleKey, ModuleMeta> = {
     label: 'nav.chat',
     path: '/chat',
     desc: 'nav.chat.desc',
+    navLabel: 'nav.chatNew',
   },
   train: {
     key: 'train',
@@ -88,32 +92,21 @@ export const MODULES: Record<ModuleKey, ModuleMeta> = {
     path: '/plugins',
     desc: 'nav.plugins.desc',
   },
-  models: {
-    key: 'models',
-    label: 'nav.models',
-    path: '/models',
-    desc: 'nav.models.desc',
-  },
 };
 
 /** 侧边导航顺序 */
-export const MODULE_ORDER: ModuleKey[] = ['chat', 'train', 'eval', 'export', 'deploy', 'workflow', 'research', 'scripts', 'plugins', 'models'];
+export const MODULE_ORDER: ModuleKey[] = ['chat', 'train', 'eval', 'export', 'deploy', 'workflow', 'research', 'scripts', 'plugins'];
 
 /*
- * 侧边导航的分组排布：对话是主入口单独置顶，其余按工作流语义三组各三项
- * ——训练（把模型变好的三条路：表单训练 / 自动研究 / 可视化编排）、交付
- * （上线与验证：部署 / 导出 / 评测）、资源（支撑材料：脚本 / 插件 / 模型）。
- * 与 MODULE_ORDER 各自独立：顺序表管「有哪些」，分组表管「怎么摆」。
+ * 侧边导航的罗列次序：对话是主入口单独置顶（Sidebar 硬编码，不在此列），
+ * 其余九项不分组成一列。历史上按工作流语义分三组（训练 / 交付 / 资源），
+ * 组标题已移除，三段嵌套只为保留次序来源与未来恢复分组的余地。
+ * 与 MODULE_ORDER 各自独立：本表管「怎么摆」，MODULE_ORDER 供 path 反查。
  */
-export interface NavGroup {
-  label: MessageKey;
-  items: ModuleKey[];
-}
-
-export const NAV_GROUPS: NavGroup[] = [
-  { label: 'sidebar.groupTrain', items: ['train', 'workflow', 'research'] },
-  { label: 'sidebar.groupDeliver', items: ['deploy', 'export', 'eval'] },
-  { label: 'sidebar.groupAssets', items: ['scripts', 'plugins', 'models'] },
+export const NAV_GROUPS: ModuleKey[][] = [
+  ['train', 'workflow', 'research'],
+  ['export', 'deploy', 'eval'],
+  ['scripts', 'plugins'],
 ];
 
 /** 根据当前 pathname 反查所属模块，找不到时回落到 chat */

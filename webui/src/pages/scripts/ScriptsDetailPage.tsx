@@ -105,7 +105,7 @@ export function ScriptsDetailPage() {
             </ActionButton>
           ) : undefined
         }
-        extraMeta={<MetaCell label={t('sc.workspace')} value="~/.swift/workspace" />}
+        extraMeta={<MetaCell label={t('sc.workspace')} value="~/.trainbench/workspace" />}
         onRefresh={refresh}
         onRename={
           id
