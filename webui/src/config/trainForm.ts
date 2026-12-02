@@ -104,8 +104,8 @@ export const TRAIN_PARAMS: { group: MessageKey; fields: ParamField[] }[] = [
         placeholderKey: 'tf.modePh',
         options: [
           { value: 'local', label: 'local', labelKey: 'tf.optLocal' },
-          { value: 'remote', label: 'twinkle-server' },
-          { value: 'ray', label: 'ray' },
+          { value: 'remote', label: 'Twinkle Server' },
+          { value: 'ray', label: 'Ray' },
         ],
         hint: 'tf.modeHint',
       },

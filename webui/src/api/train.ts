@@ -42,6 +42,8 @@ export interface TrainTaskInfo {
   plugins: string[];
   gpus?: number[];
   gpuCount?: number;
+  /** Ray 集群地址（params.mode='ray' 时生效）：spawn 经 RAY_ADDRESS 注入，不进 args/params */
+  rayAddress?: string;
   params: Record<string, string | number | boolean>;
   /** 关注指标（创建页预选）：不传/空 = 展示全部实际出现的指标 */
   watchMetrics?: string[];
@@ -78,6 +80,8 @@ export async function startTrain(input: {
   plugins?: string[];
   gpus?: number[];
   gpuCount?: number;
+  /** Ray 集群地址（params.mode='ray' 时生效）：留空 = 本机集群 (auto) */
+  rayAddress?: string;
   /** 训练旋钮（key = CLI flag 名） */
   params?: Record<string, string | number | boolean>;
   /**
@@ -177,7 +181,7 @@ export function trainCreateCommand(t: TrainTaskInfo): string {
     return `USE_SWIFT_V5=1 python ${t.args[0]}`;
   }
   return [
-    `USE_SWIFT_V5=1 swift ${t.taskType}`,
+    `${t.rayAddress ? `RAY_ADDRESS=${t.rayAddress} ` : ''}USE_SWIFT_V5=1 swift ${t.taskType}`,
     ...t.args
       .slice(2)
       .map((a) => `    ${a}`),

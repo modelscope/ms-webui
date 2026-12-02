@@ -9,7 +9,7 @@ import { defaultColorSchemes, normalizeColorSchemes, type ColorSchemes } from '@
  * 引入它的理由很具体：tips 条的开关要在设置页里改、在 footbar 上生效，
  * 两个组件隔着整个组件树，靠 props 传不过去。
  *
- * 持久化在机器侧（~/.swift/trainbench-settings.json，与 models.json 同目录），
+ * 持久化在机器侧（~/.trainbench/trainbench-settings.json，与 models.json 同目录），
  * 经 /api/settings 全量读写：偏好要在 TrainBench 停止、换浏览器之后仍然可用，
  * localStorage 给不了这个保证。写是乐观的——本地先改、防抖后 POST，
  * 服务端写失败只影响下次启动回读，不回滚本次会话。
@@ -69,7 +69,7 @@ export interface Settings {
   /** 对话默认采样参数 */
   chatDefaults: ChatDefaults;
   /**
-   * ModelScope 个人访问令牌（PAT）：research 对话的默认模型与 tinker 服务
+   * ModelScope 个人访问令牌（PAT）：research 对话的默认模型与 Tinker 服务
    * 的鉴权凭据。本地模式存本机设置文件；展览模式只留浏览器会话内存。
    */
   msToken: string;

@@ -30,7 +30,7 @@ function quantBits(method: Exclude<QuantMethod, 'none'>): number {
 /**
  * 新建导出。表单直连 vite 任务执行器（POST /api/export）：一个任务 = 一次
  * `swift export` 子进程，LoRA 合并 / 量化 / 推送 Hub 可组合（CLI 支持链式：
- * 先合并再量化再推送）。产物固定落 ~/.swift/export/<任务 id>/output/。
+ * 先合并再量化再推送）。产物固定落 ~/.trainbench/export/<任务 id>/output/。
  *
  * 源是单模型输入：hub 模型或训练产物 checkpoint——命中本机 ckpt 时自动分流
  * （full 直接用；LoRA 经 lineage.json 自动配出训练底座，断点路径写进
@@ -290,6 +290,8 @@ export function ExportNewPage() {
                   options={modelOptions}
                   placeholder="Qwen/Qwen2.5-0.5B-Instruct"
                   display={pickedCkpt || undefined}
+                  /* 注册表上千条：空输入不弹全量清单，键入后展示搜索结果（与训练页同款） */
+                  searchOnly
                 />
               </Field>
               <Field

@@ -30,7 +30,7 @@ export async function listCatalog(): Promise<{ models: CatalogEntry[]; datasets:
 
 /*
  * 本机训练 checkpoint（/api/ckpt-catalog）：server 每次请求实时扫
- * ~/.swift/train，删了即消失——与 /api/catalog 的探测缓存职责分开。
+ * ~/.trainbench/train，删了即消失——与 /api/catalog 的探测缓存职责分开。
  */
 export interface CkptEntry {
   /** 断点目录绝对路径（落进 --model / --adapters 的值） */

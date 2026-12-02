@@ -1,7 +1,7 @@
 /**
  * 插件登记的 TrainBench 后端客户端。
  *
- * 后端是 ~/.swift/plugins.json（vite 中间件 CRUD）。一条登记 = 一个
+ * 后端是 ~/.trainbench/plugins.json（vite 中间件 CRUD）。一条登记 = 一个
  * external_plugins 来源（本地 .py / 本地文件夹 / hub id），训练等页面的
  * 插件选择读它，选中即把 source 放进命令行 --external_plugins。
  */

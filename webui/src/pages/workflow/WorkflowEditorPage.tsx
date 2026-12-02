@@ -1,7 +1,8 @@
 import { useEffect, useMemo, useRef, useState } from 'react';
 import { Link, useNavigate, useParams } from 'react-router-dom';
 import { toast } from 'sonner';
-import { Bot, ChevronDown, ChevronLeft, Code, FileText, Pause, Play, PowerOff, Save, Settings2, Square, Terminal, TriangleAlert, Workflow } from 'lucide-react';
+import { Bot, ChevronDown, ChevronLeft, Code, Download, FileText, Pause, Play, PowerOff, Save, Settings2, Square, Terminal, TriangleAlert, Workflow } from 'lucide-react';
+import { stringify as stringifyYaml } from 'yaml';
 import { NodeCanvas } from './NodeCanvas';
 import { NodePalette } from './NodePalette';
 import { NodeInspector } from './NodeInspector';
@@ -230,7 +231,7 @@ const VIEWS = [
  */
 export function WorkflowEditorPage() {
   const mod = MODULES.workflow;
-  const { settings, update } = useSettings();
+  const { settings, update, mode } = useSettings();
   const { t } = useT();
   const navigate = useNavigate();
   /** 路由上的实验 id（/workflow/:id/edit）。/workflow/new 没有它：脚手架即初始画布，保存时才落第一条记录 */
@@ -466,6 +467,15 @@ export function WorkflowEditorPage() {
       ? { mode: 'remote', server_url: gpuSel.serverUrl.trim(), server_api_key: gpuSel.serverApiKey.trim() }
       : { mode: 'local', cards: gpuSel.cards };
 
+  /* 展览模式锁档：local 档整档不可选（服务端档位守卫同样会拒），落盘图
+   * 或会话快照恢复出的 local 声明在挂载时收敛到集群档。依赖只挂 mode，
+   * 一次性收敛不持续强制——之后用户手动切档不会被拉回。 */
+  useEffect(() => {
+    if (mode === 'expo') {
+      setGpuSel((s) => (s.mode === 'local' ? { ...s, mode: 'cluster' } : s));
+    }
+  }, [mode]);
+
   /** 画布三件套 + 资源声明的持久化形态（frames 为空时不带键；version 写画布真实版本——
    * 未升级的旧图存回去仍是旧版本，重读时升级流会再次接管，而不是被盖成 v5） */
   const graphOut = (): FlowGraph => ({
@@ -505,6 +515,57 @@ export function WorkflowEditorPage() {
    * /workflow/new（无 id）先落一条新记录，再原地跳转到它的编辑地址——
    * 此后同一实例继续编辑，保存就稳定在「覆盖」这一档。
    */
+  /*
+   * 分享：导出 YAML 工程文件（导入入口在编排列表页，与新建编排并排）。
+   * 走的是 graphOut 的全量形态（坐标/口位/slot/循环框都在），round-trip
+   * 完整还原；运行定义 YAML（YAML 预览 tab）是给 python 会话的，不含
+   * 画布几何，不承担分享职责。
+   */
+  const exportYamlFile = async () => {
+    const text = stringifyYaml({ name: displayName, ...graphOut() });
+    const fileName = `${displayName.replace(/[\\/:*?"<>|]/g, '_')}.yaml`;
+    /*
+     * 优先走 File System Access API：弹原生保存框，用户自己改文件名、选
+     * 目录（Chromium 系可用）。用户取消保存框（AbortError）到此为止，
+     * 不再落下载；环境不支持（Firefox/Safari/非安全上下文）退回直接下载
+     * 兑底。
+     */
+    const picker = (window as unknown as {
+      showSaveFilePicker?: (opts: {
+        suggestedName?: string;
+        types?: { description?: string; accept: Record<string, string[]> }[];
+      }) => Promise<{
+        createWritable: () => Promise<{ write: (d: string) => Promise<void>; close: () => Promise<void> }>;
+      }>;
+    }).showSaveFilePicker;
+    if (picker) {
+      let handle: Awaited<ReturnType<NonNullable<typeof picker>>>;
+      try {
+        handle = await picker.call(window, {
+          suggestedName: fileName,
+          types: [{ description: 'YAML', accept: { 'application/x-yaml': ['.yaml'] } }],
+        });
+      } catch {
+        return;
+      }
+      try {
+        const writable = await handle.createWritable();
+        await writable.write(text);
+        await writable.close();
+        toast.success(t('wf.exportedToast', { name: fileName }));
+      } catch (error) {
+        toast.error(String(error));
+      }
+      return;
+    }
+    const blob = new Blob([text], { type: 'application/x-yaml' });
+    const url = URL.createObjectURL(blob);
+    const a = document.createElement('a');
+    a.href = url;
+    a.download = fileName;
+    a.click();
+    URL.revokeObjectURL(url);
+  };
   const saveFlowNow = () => {
     const name = flowName.trim();
     if (flowId) {
@@ -1264,6 +1325,9 @@ export function WorkflowEditorPage() {
           <Button variant="outline" size="sm" className="rounded-full" onClick={saveFlowNow}>
             <Save /> {t('wf.saveFlow')}
           </Button>
+          <Button variant="outline" size="sm" className="rounded-full" onClick={exportYamlFile}>
+            <Download /> {t('wf.exportYaml')}
+          </Button>
           <Hint title={t('wf.askGraphHint')}>
             <Button
               variant={assistantOpen ? 'secondary' : 'ghost'}
@@ -1332,7 +1396,8 @@ export function WorkflowEditorPage() {
                 {t('wf.globalConfigHint')}
               </p>
               <div className="mt-2">
-                <GpuPicker value={gpuSel} onChange={setGpuSel} allowRemote />
+                {/* 展览模式锁档：本机选卡档不展示（收敛 effect + 服务端守卫双保险） */}
+                <GpuPicker value={gpuSel} onChange={setGpuSel} allowRemote allowLocal={mode !== 'expo'} />
                 {gpuSel.mode === 'cluster' && (
                   <label className="mt-2.5 block">
                     <span className="text-muted-foreground mb-1 block text-xs">{t('wf.clusterAddress')}</span>

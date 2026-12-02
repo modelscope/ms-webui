@@ -29,32 +29,32 @@ const TRAIN_OWNED_KEYS = new Set([
  * （start_train，带审批）、Challenger 组件库（list/install）。
  *
  * 与 WORKBENCH_GUIDE 并列的 RESEARCH_GUIDE 在下方导出，由 ChatPage
- * 在研究模式注入。执行面全部走 vite 中间件；watcher 负责状态跃迁与事件。
+ * 在Auto Research 模式注入。执行面全部走 vite 中间件；watcher 负责状态跃迁与事件。
  */
 
 /*
- * Research 行为指引（研究模式常驻注入）。访谈四步 + 护栏——metric
+ * Research 行为指引（Auto Research 模式常驻注入）。访谈四步 + 护栏——metric
  * 不设限但必须机械可执行（冻结数据 + 判分方式 + 阈值 + 方向），评测耗时
  * 是设计义务；Challenger 组件优先、继承次之、现写最后。
  */
 export const RESEARCH_GUIDE = [
-  '## Research 指引',
+  '## Auto Research 指引',
   '- 访谈四步收敛：①目标与数据现状（原始数据在哪、什么格式）②达标标准量化为 metric——必须机械可执行：冻结的 held-out 评测数据 + 判分方式（evalscope 基准或自定义判分脚本）+ 阈值 + 方向；主观标准就提议 rubric 让用户确认。评测耗时是设计义务：样本量（limit）、评测时机、基准大小都要权衡，宁可小而快。③评测时机三选一：during=训练自带评测省一次起卡（数据量小时）；parallel=有空卡时边训边评看中期趋势；checkpoint=训完对最新 ckpt 评（默认）。④预算（迭代轮数上限）与决策规则：达标收工 / 未达标 Challenger 迭代 / 预算耗尽或平台期上报用户。',
-  '- 访谈完成后用 create_research 落研究会话（此后训练期间挂起，事件会自动唤醒你），然后准备第一版数据（预处理脚本 run_script / Challenger 组件），数据就绪后 start_train 首轮训练（会弹一次启动审批）。',
-  '- 任务启动形态分界：研究循环内的迭代训练用 start_train（审批后启动，事件自动接续）；但用户不在研究循环里发的普通请求（闲聊、问询、让建一次性任务）一律走 create_* —— 出"前往查看"按钮由用户自己跳转后点启动，不要代替用户启动，也不要绕到后台脚本直跑。只有用户明确说"直接启动/不用等我确认"才升级为自动执行。',
-  '- 训练方式在访谈时与用户对齐，例如 SFT 或偏好对训练（start_train 的 task_type=rl 配 dpo 等，从轨迹或同题多次尝试构造 chosen/rejected）与在线 RL（grpo 等，需 reward 进训练环——orm 通道或 verifier，与研究 metric 是两回事）都在方案空间；研究评测始终训后对 checkpoint 离线做，不要求嵌进训练环。要代码而非命令行时用 swift.dev.recipe 的 run_* 入口（read_skill recipe-guide.md）。',
-  '- 回合结束前必须处于三态之一，否则研究会停摆且无人唤醒你：①有后台任务在飞（run_script 脚本 / start_train 训练，终态事件会自动叫醒你）；②审批卡正在等用户点（直接调工具触发，如 start_train——不要用文字说"等用户审批"，那样既不弹卡也不会有任何事件）；③研究已达终态（done / escalated / stopped）并给出总结。需要用户拍板的决策用提问落进回复内容，但本轮能推进的动作（跑脚本、起训练）一律先挂上。启动后台脚本后回合就自然收尾等唤醒——不要留在回合里反复 read_script_log 盯进度，它只用于中途诊断（怀疑跑偏/失败归因）。',
+  '- 访谈完成后用 create_research 落Auto Research 会话（此后训练期间挂起，事件会自动唤醒你），然后准备第一版数据（预处理脚本 run_script / Challenger 组件），数据就绪后 start_train 首轮训练（会弹一次启动审批）。',
+  '- 任务启动形态分界：Auto Research 循环内的迭代训练用 start_train（审批后启动，事件自动接续）；但用户不在Auto Research 循环里发的普通请求（闲聊、问询、让建一次性任务）一律走 create_* —— 出"前往查看"按钮由用户自己跳转后点启动，不要代替用户启动，也不要绕到后台脚本直跑。只有用户明确说"直接启动/不用等我确认"才升级为自动执行。',
+  '- 训练方式在访谈时与用户对齐，例如 SFT 或偏好对训练（start_train 的 task_type=rl 配 dpo 等，从轨迹或同题多次尝试构造 chosen/rejected）与在线 RL（grpo 等，需 reward 进训练环——orm 通道或 verifier，与Auto Research metric 是两回事）都在方案空间；Auto Research 评测始终训后对 checkpoint 离线做，不要求嵌进训练环。要代码而非命令行时用 swift.dev.recipe 的 run_* 入口（read_skill recipe-guide.md）。',
+  '- 回合结束前必须处于三态之一，否则Auto Research 会停摆且无人唤醒你：①有后台任务在飞（run_script 脚本 / start_train 训练，终态事件会自动叫醒你）；②审批卡正在等用户点（直接调工具触发，如 start_train——不要用文字说"等用户审批"，那样既不弹卡也不会有任何事件）；③Auto Research 已达终态（done / escalated / stopped）并给出总结。需要用户拍板的决策用提问落进回复内容，但本轮能推进的动作（跑脚本、起训练）一律先挂上。启动后台脚本后回合就自然收尾等唤醒——不要留在回合里反复 read_script_log 盯进度，它只用于中途诊断（怀疑跑偏/失败归因）。',
   '- 每轮迭代用 update_research 记 note（改了什么、为什么）并维护 iterations 数组（index/dataVersion/trainTaskId/score 原样带回再加新条目）。事件文本里带的记录信息以服务端为准，改动前先读最新 session。',
   '- metric 用自建判分（metric_kind=custom）时：训练完成事件会把评测交还给你——对最新 checkpoint 用 run_script 跑自己的判分脚本（脚本完成会自动通知），分数写进该迭代的 score，达标与否由你对照阈值判断；evalscope 基准则由平台自动起评。',
   '- Challenger 数据生成组件优先：list_challengers 看可用组件，install_challenger 装进工作空间后 run_script 跑（带参）；不合适才 read_file 读组件源码、edit_file 继承改写。护栏不可拆：评测集冻结（生成组件绝不读评测数据）；新数据必须落新版本目录；生成数据过行级校验才进训练。',
-  '- 控制调研面，别把研究做成源码考古：swift 的模板/loss/数据管线是框架既有能力，直接信任使用——不 read_swift_source 自证内部行为，数据验证三条即止（可编码、带监督 token、不超 max_length）；评测基准在数据集注册表里就交给平台自动评（evalscope），只有平台没有的指标才自建判分脚本。调研型脚本（探针/审计）累计超过三四个就停下来先推进主线训练。',
-  '- 里程碑必须记录：每完成一版数据（构造+验证通过）、每次关键诊断结论，都用 update_research 记进 iterations（可只填 index/dataVersion/note）再继续下一步——研究页的进展可见性、停摆后的断点恢复、stall 唤醒的定位全部依赖这份记录，埋头干活不记录等于把进度藏起来。',
-  '- 踩坑与结论沉淀进 workspace/EXPERIMENTS.md：排障确认根因后把"现象/根因/修法"三行 prepend 到文件头（先读再整写或 edit_file 顶部插入），研究收口时把实验结论（数据版本×分数×取舍）也补记——该文件头部会常驻注入你的上下文、跨研究跨会话生效，开新迭代前先看它避免重蹈已修过的坑。',
+  '- 控制调研面，别把Auto Research 做成源码考古：swift 的模板/loss/数据管线是框架既有能力，直接信任使用——不 read_swift_source 自证内部行为，数据验证三条即止（可编码、带监督 token、不超 max_length）；评测基准在数据集注册表里就交给平台自动评（evalscope），只有平台没有的指标才自建判分脚本。调研型脚本（探针/审计）累计超过三四个就停下来先推进主线训练。',
+  '- 里程碑必须记录：每完成一版数据（构造+验证通过）、每次关键诊断结论，都用 update_research 记进 iterations（可只填 index/dataVersion/note）再继续下一步——Auto Research 页的进展可见性、停摆后的断点恢复、stall 唤醒的定位全部依赖这份记录，埋头干活不记录等于把进度藏起来。',
+  '- 踩坑与结论沉淀进 workspace/EXPERIMENTS.md：排障确认根因后把"现象/根因/修法"三行 prepend 到文件头（先读再整写或 edit_file 顶部插入），Auto Research 收口时把实验结论（数据版本×分数×取舍）也补记——该文件头部会常驻注入你的上下文、跨Auto Research 跨会话生效，开新迭代前先看它避免重蹈已修过的坑。',
   '- 训练失败/失联先 list_checkpoints 查断点，倾向 --resume_from_checkpoint 续跑（start_train 的 params 里传 resume_from_checkpoint=<ckpt 绝对路径>）；事件里嵌的日志尾不够用时 read_task_log 深读归因；连续失败或无断点停止并上报。',
-  '- 上报与收工同样走对话：达标总结（最终 checkpoint 路径、各轮分数、数据版本谱系），并可用 deploy_checkpoint 把最佳 checkpoint 直接部署成可对话服务（LoRA 免合并，就绪后对话页即可与它对话）或 export_checkpoint 固化/推 Hub；预算耗尽给出判断（数据问题还是方案上限）。研究随时可在"研究"页停止。',
+  '- 上报与收工同样走对话：达标总结（最终 checkpoint 路径、各轮分数、数据版本谱系），并可用 deploy_checkpoint 把最佳 checkpoint 直接部署成可对话服务（LoRA 免合并，就绪后对话页即可与它对话）或 export_checkpoint 固化/推 Hub；预算耗尽给出判断（数据问题还是方案上限）。Auto Research 随时可在"Auto Research"页停止。',
 ].join('\n');
 
-/** Research 工具集（首页研究模式挂载；conv/model 来自当前会话与所选模型列） */
+/** Research 工具集（首页Auto Research 模式挂载；conv/model 来自当前会话与所选模型列） */
 export function researchTools(conv: string, model: string): AgentTool[] {
   const str = (v: unknown): string => String(v ?? '').trim();
 
@@ -64,13 +64,13 @@ export function researchTools(conv: string, model: string): AgentTool[] {
       function: {
         name: 'create_research',
         description:
-          '访谈收敛后创建研究会话：此后训练期间会话挂起，训练/评测的状态跃迁会以事件自动唤醒你继续决策。' +
-          '研究短名（name）与评测要素齐备再调（详见指引）：量化 metric、评测时机、阈值方向、预算。短名是列表标题，要一目了然',
+          '访谈收敛后创建Auto Research 会话：此后训练期间会话挂起，训练/评测的状态跃迁会以事件自动唤醒你继续决策。' +
+          'Auto Research 短名（name）与评测要素齐备再调（详见指引）：量化 metric、评测时机、阈值方向、预算。短名是列表标题，要一目了然',
         parameters: {
           type: 'object',
           properties: {
-            name: { type: 'string', description: '研究短名（2~16 字、一目了然，如"数学推理蒸馏对比"）——研究列表的标题；完整目标写 goal' },
-            goal: { type: 'string', description: '研究目标（一句话，研究页与事件里引用）' },
+            name: { type: 'string', description: 'Auto Research 短名（2~16 字、一目了然，如"数学推理蒸馏对比"）——Auto Research 列表的标题；完整目标写 goal' },
+            goal: { type: 'string', description: 'Auto Research 目标（一句话，Auto Research 页与事件里引用）' },
             base_model: { type: 'string', description: '被训练的底座模型（hub id 或本地路径）' },
             eval_mode: {
               type: 'string',
@@ -99,13 +99,14 @@ metric_name: {
               type: 'object',
               description:
                 '首轮训练配置（可选；不填则从用户在训练页手动启动的首轮任务自动快照）：' +
-                '{ task_type, tuner, params: {flag: value}, gpus?: [卡号], gpu_count?, plugins? }',
+                '{ task_type, tuner, params: {flag: value}, gpus?: [卡号], gpu_count?, ray_address?, plugins? }',
               properties: {
                 task_type: { type: 'string', enum: ['sft', 'pt', 'rl'] },
                 tuner: { type: 'string', enum: ['full', 'lora', 'trainable_tokens'] },
                 params: { type: 'object', description: '训练旋钮，key = CLI flag 名' },
                 gpus: { type: 'array', items: { type: 'integer' }, description: '本机卡号列表' },
-                gpu_count: { type: 'integer', description: '集群卡数（与 gpus 互斥）' },
+                gpu_count: { type: 'integer', description: '声明卡数（不挑具体卡，与 gpus 互斥）' },
+                ray_address: { type: 'string', description: 'Ray 集群地址（params.mode=ray 时生效）：连接已有集群，留空 = 本机集群 auto' },
                 plugins: { type: 'array', items: { type: 'string' } },
               },
             },
@@ -156,13 +157,14 @@ metric_name: {
                     ? { gpus: tc.gpus.map(Number).filter((n: number) => Number.isInteger(n) && n >= 0) }
                     : {}),
                   ...(Number.isInteger(tc.gpu_count) && Number(tc.gpu_count) > 0 ? { gpuCount: Number(tc.gpu_count) } : {}),
+                  ...(typeof tc.ray_address === 'string' && tc.ray_address.trim() ? { rayAddress: tc.ray_address.trim() } : {}),
                   ...(Array.isArray(tc.plugins) ? { plugins: tc.plugins.map(String).filter(Boolean) } : {}),
                 } satisfies ResearchTrainConfig,
               }
             : {}),
         });
         return [
-          `研究会话已创建：${session.id}（状态 preparing）。"研究"页可见。`,
+          `Auto Research 会话已创建：${session.id}（状态 preparing）。"Auto Research"页可见。`,
           `接下来：准备第一版数据 → start_train 首轮（会弹一次启动审批）→ update_research 挂接 iterations[{index:0, train_task_id, data_version}] 并置 training。`,
           `训练期间你会被事件自动唤醒（完成→自动评测；失败/失联→附日志）；事件驱动的决策都回这个会话。`,
         ].join('\n');
@@ -178,13 +180,13 @@ metric_name: {
       function: {
         name: 'update_research',
         description:
-          '维护研究会话：追加/更新迭代条目（iterations 整组回传，先读最新再改）、置状态、更新训练配置或预算。' +
+          '维护Auto Research 会话：追加/更新迭代条目（iterations 整组回传，先读最新再改）、置状态、更新训练配置或预算。' +
           '每轮迭代必须记 note（改了什么、为什么）',
         parameters: {
           type: 'object',
           properties: {
-            session_id: { type: 'string', description: '研究会话 id' },
-            name: { type: 'string', description: '研究短名（用户要求改研究名时传；2~16 字、一目了然）' },
+            session_id: { type: 'string', description: 'Auto Research 会话 id' },
+            name: { type: 'string', description: 'Auto Research 短名（用户要求改Auto Research 名时传；2~16 字、一目了然）' },
             status: {
               type: 'string',
               enum: ['preparing', 'training', 'evaluating', 'deciding', 'done', 'escalated', 'stopped'],
@@ -192,7 +194,7 @@ metric_name: {
             },
             iterations: {
               type: 'array',
-              description: '研究记录整组（把服务端已有的原样带回 + 新条目/修改）；index 必填',
+              description: 'Auto Research 记录整组（把服务端已有的原样带回 + 新条目/修改）；index 必填',
               items: {
                 type: 'object',
                 properties: {
@@ -243,7 +245,7 @@ metric_name: {
           : current.iterations;
         const s = await updateResearch(id, {
           /* 绑定跟随维护动作：本工具挂在当前会话/列上，改绑让训练/脚本完成事件
-           * 投到这里（用户换会话续研究时唤醒不再投给旧会话） */
+           * 投到这里（用户换会话续Auto Research 时唤醒不再投给旧会话） */
           convId: conv,
           modelId: model,
           ...(typeof args.status === 'string' ? { status: args.status as never } : {}),
@@ -262,6 +264,7 @@ metric_name: {
                     ? { gpus: tc.gpus.map(Number).filter((n: number) => Number.isInteger(n) && n >= 0) }
                     : {}),
                   ...(Number.isInteger(tc.gpu_count) && Number(tc.gpu_count) > 0 ? { gpuCount: Number(tc.gpu_count) } : {}),
+                  ...(typeof tc.ray_address === 'string' && tc.ray_address.trim() ? { rayAddress: tc.ray_address.trim() } : {}),
                   ...(Array.isArray(tc.plugins) ? { plugins: tc.plugins.map(String).filter(Boolean) } : {}),
                 } satisfies ResearchTrainConfig,
               }
@@ -362,20 +365,21 @@ metric_name: {
       function: {
         name: 'start_train',
         description:
-          '启动一轮研究训练（Research 循环内的迭代）。首次调用会弹用户审批' +
+          '启动一轮Auto Research 训练（Auto Research 循环内的迭代）。首次调用会弹用户审批' +
           '（勾"会话内总是允许"后循环内全自动）。启动成功后记得用 update_research ' +
           '把 iterations 加上 {index, train_task_id, data_version} 并置 training',
         parameters: {
           type: 'object',
           properties: {
-            session_id: { type: 'string', description: '研究会话 id（挂接研究记录）' },
-            data_version: { type: 'string', description: '本轮数据版本（工作空间路径，记进研究记录）' },
+            session_id: { type: 'string', description: 'Auto Research 会话 id（挂接Auto Research 记录）' },
+            data_version: { type: 'string', description: '本轮数据版本（工作空间路径，记进Auto Research 记录）' },
             iteration_index: { type: 'integer', description: '迭代序号（从 0 起）' },
             model: { type: 'string', description: '底座模型；缺省用会话的 base_model' },
             datasets: { type: 'array', items: { type: 'string' }, description: '训练数据（本轮数据版本路径）' },
             params: { type: 'object', description: '训练旋钮 key=flag 名（如 max_steps/learning_rate/resume_from_checkpoint）；缺省用会话快照。output_dir/model/dataset/tuner 等执行器属地键不可配（传了会被忽略——目录由任务执行器分配）' },
             gpus: { type: 'array', items: { type: 'integer' }, description: '本机卡号；缺省用会话快照' },
-            gpu_count: { type: 'integer', description: '集群卡数（与 gpus 互斥）' },
+            gpu_count: { type: 'integer', description: '声明卡数（不挑具体卡，与 gpus 互斥）' },
+            ray_address: { type: 'string', description: 'Ray 集群地址（params.mode=ray 时生效）：留空用会话快照（缺省本机集群 auto）' },
             note: { type: 'string', description: '本轮注记（改了什么）' },
           },
           required: ['session_id'],
@@ -408,6 +412,7 @@ metric_name: {
           ? args.gpus.map(Number).filter((n: number) => Number.isInteger(n) && n >= 0)
           : tc?.gpus;
         const gpuCount = Number.isInteger(args.gpu_count) ? Number(args.gpu_count) : tc?.gpuCount;
+        const rayAddress = str(args.ray_address) || tc?.rayAddress;
         const iterationIndex = Number.isInteger(args.iteration_index) ? Number(args.iteration_index) : session.iterations.length;
         const dataVersion = str(args.data_version) || datasets[0];
 
@@ -415,7 +420,7 @@ metric_name: {
         const command = 'start_train';
         if (!ctx.allowedCommands?.has(command)) {
           const ok = await ctx.requestApproval(
-            `启动研究迭代 ${iterationIndex} 的训练`,
+            `启动Auto Research 迭代 ${iterationIndex} 的训练`,
             `${model} · ${datasets.join(' ')}${Object.keys(params).length ? ` · ${Object.keys(params).slice(0, 5).join(' ')}…` : ''}`,
             command,
           );
@@ -432,9 +437,10 @@ metric_name: {
           params,
           ...(gpus?.length ? { gpus } : {}),
           ...(gpuCount ? { gpuCount } : {}),
+          ...(rayAddress ? { rayAddress } : {}),
           ...(tc?.plugins?.length ? { plugins: tc.plugins } : {}),
         });
-        /* 挂接研究记录：已有条目原样带回 + 本条 */
+        /* 挂接Auto Research 记录：已有条目原样带回 + 本条 */
         const iterations = [
           ...session.iterations.filter((x) => x.index !== iterationIndex),
           {
@@ -502,9 +508,9 @@ metric_name: {
   );
 
   /*
-   * 研究收口工具（达标后）：deploy 让最佳 checkpoint 直接变成可对话的服务
+   * Auto Research 收口工具（达标后）：deploy 让最佳 checkpoint 直接变成可对话的服务
    * （LoRA 以 adapter 挂载、免合并），export 把它固化成完整模型（merge /
-   * 量化 / 推 Hub）。研究产出从「报告一段文字」变成「可分享的模型」。
+   * 量化 / 推 Hub）。Auto Research 产出从「报告一段文字」变成「可分享的模型」。
    * 与 start_train 同一套审批门（勾「总是允许」后免审批）。
    */
   const deployCheckpoint = defineTool(
@@ -520,7 +526,7 @@ metric_name: {
           type: 'object',
           properties: {
             checkpoint: { type: 'string', description: 'checkpoint 目录的绝对路径（list_checkpoints 给出的）' },
-            session_id: { type: 'string', description: '研究会话 id（取底座模型与 tuner 形态；研究收口部署用它）' },
+            session_id: { type: 'string', description: 'Auto Research 会话 id（取底座模型与 tuner 形态；Auto Research 收口部署用它）' },
             model: { type: 'string', description: '底座模型（LoRA adapter 的母模型）；缺省用会话 base_model' },
             served_name: { type: 'string', description: '部署模型名（可选，留空自动取 checkpoint 目录名）——就绪后对话页/评测按它请求' },
             engine: { type: 'string', enum: ['vllm', 'sglang'], description: '推理引擎（默认 vllm）' },
@@ -578,13 +584,13 @@ metric_name: {
       function: {
         name: 'export_checkpoint',
         description:
-          '把研究产出的 checkpoint 固化成完整模型：LoRA 合并进底座（merge），full 训练直接整理导出；' +
-          '可选量化与推送 ModelScope Hub。研究收口的可分享交付物。执行前需用户审批',
+          '把Auto Research 产出的 checkpoint 固化成完整模型：LoRA 合并进底座（merge），full 训练直接整理导出；' +
+          '可选量化与推送 ModelScope Hub。Auto Research 收口的可分享交付物。执行前需用户审批',
         parameters: {
           type: 'object',
           properties: {
             checkpoint: { type: 'string', description: 'checkpoint 目录的绝对路径（list_checkpoints 给出的）' },
-            session_id: { type: 'string', description: '研究会话 id（取底座模型与 tuner 形态）' },
+            session_id: { type: 'string', description: 'Auto Research 会话 id（取底座模型与 tuner 形态）' },
             model: { type: 'string', description: '底座模型（LoRA 合并的母模型）；缺省用会话 base_model' },
             quant_method: { type: 'string', enum: ['awq', 'gptq', 'bnb'], description: '量化方式（不传=不量化）' },
             push_to_hub: { type: 'boolean', description: '完成后推送 ModelScope Hub（需 hub_model_id）' },

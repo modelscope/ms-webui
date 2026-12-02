@@ -106,6 +106,24 @@ function errorText(reason: unknown): string {
   return reason instanceof Error ? reason.message : String(reason);
 }
 
+/*
+ * 原始报错 → 用户语言的主文案 + 折叠的原始细节。分类只认错误文本里的稳定
+ * 模式（python 异常类名、hub 404、连接失败）；服务端超时文案本身已完整，
+ * 原样展示不加壳；其余兜底通用文案。分类顺序有讲究：DNS 类错误文本里也含
+ * "not found"（Name or service not found），网络判据必须在模型不存在之前。
+ * 原始文本始终折叠保留，不丢诊断信息。
+ */
+function wrapStructureError(raw: string, model: string, t: TFn): { message: string; detail: string } {
+  if (raw.includes('模型结构检查超时')) return { message: raw, detail: '' };
+  if (/No module named|ModuleNotFoundError|webui\.inspection|cannot import name/.test(raw))
+    return { message: t('wf.structErrModule'), detail: raw };
+  if (/ConnectionError|Connection refused|Max retries|SSLError|getaddrinfo failed|Temporary failure|Network is unreachable|timed out|TimeoutError/.test(raw))
+    return { message: t('wf.structErrNetwork'), detail: raw };
+  if (/EntryNotFoundError|is not a local folder|does not appear to have a file|Repo id must be|not found|不存在|404/.test(raw))
+    return { message: t('wf.structErrNotFound', { model }), detail: raw };
+  return { message: t('wf.structErrGeneric'), detail: raw };
+}
+
 function partIcon(part: string) {
   if (part === 'vit') return <Eye />;
   if (part === 'llm') return <Brain />;
@@ -214,6 +232,9 @@ export function ModelStructurePanel({ node }: { node: GraphNode }) {
         : t('wf.structUnknown');
   const trainable = measurement?.summary.training?.trainable_params;
   const warnings = [...(structure?.warnings ?? []), ...(measurement?.warnings ?? [])];
+  /* 报错呈现：包装后的主文案 + 折叠的原始报错（无错时 null，不引额外 hooks） */
+  const model = String(declaration.params.model ?? '');
+  const wrapped = error ? wrapStructureError(error, model, t) : null;
   const parallel = Object.entries(structure?.model.parallel ?? {})
     .filter(([, value]) => value === true || (typeof value === 'number' && value > 1));
 
@@ -237,9 +258,18 @@ export function ModelStructurePanel({ node }: { node: GraphNode }) {
 
   return (
     <div className="flex min-h-0 flex-1 flex-col px-3 pt-3 pb-4">
-      {error && (
+      {wrapped && (
         <div className="border-destructive/30 bg-destructive/5 text-destructive mb-2 flex items-start gap-2 rounded-md border px-2.5 py-2 text-xs leading-5">
-          <span className="min-w-0 flex-1 break-all">{error}</span>
+          <div className="min-w-0 flex-1">
+            <div className="break-all">{wrapped.message}</div>
+            {wrapped.detail && (
+              /* 原始报错默认收起：主文案说人话，细节给排查（长 traceback 限高滚动） */
+              <details className="mt-1">
+                <summary className="cursor-pointer select-none text-[10px] opacity-80">{t('wf.structErrDetail')}</summary>
+                <pre className="mt-1 max-h-28 overflow-auto whitespace-pre-wrap break-all text-[10px] opacity-80">{wrapped.detail}</pre>
+              </details>
+            )}
+          </div>
           <button
             className="border-destructive/40 hover:bg-destructive/10 flex-none rounded border px-1.5 py-0.5"
             onClick={() => setAttempt((n) => n + 1)}

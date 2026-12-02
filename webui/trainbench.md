@@ -29,7 +29,7 @@ web-ui 和所有的命令、功能的交互完全由文件来管理。每个租�
 - **status 不落盘**。它是 TrainBench 从 exit_code + 查活推导出来的，存下来就会有两个真相。任务进程完全不知道 sqlite 的存在，也不负责报告自己的状态
 - **meta.json 和 runtime.json 分开**。meta.json 由 TrainBench 独占写（label、runner、handle 等）；任务进程只写 runtime.json（它只能自己知道的事实，如 deploy 实际 bind 的 endpoint）。两边各自单写，不争同一个文件
 文件类型：
-租户文件夹根目录由环境变量 TRAINBENCH_HOME 或启动参数指定，默认 ~/.swift。不放在 MODELSCOPE_CACHE（那是 modelscope 的模型缓存，混放会被清缓存波及），模型权重仍走 MODELSCOPE_CACHE
+租户文件夹根目录由环境变量 TRAINBENCH_HOME 或启动参数指定，默认 ~/.trainbench。不放在 MODELSCOPE_CACHE（那是 modelscope 的模型缓存，混放会被清缓存波及），模型权重仍走 MODELSCOPE_CACHE
 多机模式假定 TRAINBENCH_HOME 在共享盘上（NFS/CPFS），启动时检测并提示
 各租户文件夹：
 harness：

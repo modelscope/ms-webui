@@ -19,13 +19,13 @@ import type { ChatMessage } from './src/api/models';
  * swift 侧 API：模型配置管理与 OpenAI 协议代理。
  *
  * 为什么长在 dev server 里：TrainBench 当前没有独立后端进程，vite 的中间件就是
- * 运行机器上唯一的服务面；配置必须落在运行机器的 ~/.swift（key 不能进浏览器），
+ * 运行机器上唯一的服务面；配置必须落在运行机器的 ~/.trainbench（key 不能进浏览器），
  * 对远端模型的请求也必须由服务端转发（否则 key 泄漏 + CORS）。
- * 路径根可用环境变量 SWIFT_HOME 覆盖。
+ * 路径根可用环境变量 TRAINBENCH_HOME 覆盖。
  *
  * 协议刻意用标准 OpenAI 形状（/chat/completions、messages、SSE stream），
  * 这样任何 OpenAI 兼容服务（vLLM / twinkle-server / 商用 API）都能直接接。
- * 联网搜索（Tavily）同理：key 落在 ~/.swift/search.json，未配 key 时走
+ * 联网搜索（Tavily）同理：key 落在 ~/.trainbench/search.json，未配 key 时走
  * Tavily 的免 key 免费通道（X-Tavily-Access-Mode: keyless），搜索调用
  * 由服务端转发——浏览器既不该拿到 key，也常常直连不了 api.tavily.com。
  */
@@ -44,7 +44,7 @@ const MASK = '***';
 /*
  * swift 任务子进程的解释器：必须是装了 ray/vllm/twinkle 的那份 python（容器里
  * PATH 前排的解释器未必有）。优先级：SWIFT_PYTHON 环境变量 > 偏好设置里的
- * pythonPath（~/.swift/trainbench-settings.json，偏好页可改）> 内置默认。每次 spawn
+ * pythonPath（~/.trainbench/trainbench-settings.json，偏好页可改）> 内置默认。每次 spawn
  * 现读——设置页改完即生效，无需重启。
  */
 function resolvePython(): string {
@@ -82,12 +82,13 @@ function spawnEnv(): NodeJS.ProcessEnv {
 
 function swiftHome(): string {
   /*
-   * TRAINBENCH_HOME 给 TrainBench 数据面单独一个根（优先于 SWIFT_HOME）：同机跑
-   * 多个 TrainBench（或与他人旧版 web-ui）共用 root 账户时，锁与单写者文件
-   * 在各自 home 里互不打架——启动报错文案承诺的「换 TRAINBENCH_HOME」由
-   * 这里兑现。不设则沿用 SWIFT_HOME/~/.swift，行为同旧版。
+   * TRAINBENCH_HOME 给 TrainBench 数据面单独一个根：同机跑多个 TrainBench
+   * （或与他人旧版 web-ui）共用 root 账户时，锁与单写者文件在各自 home 里
+   * 互不打架——启动报错文案承诺的「换 TRAINBENCH_HOME」由这里兑现。
+   * 兕底 ~/.trainbench：数据面不再落 ms-swift 生态的 ~/.swift（环境变量
+   * SWIFT_HOME 指向的正是它），两套数据各回各家。
    */
-  return process.env.TRAINBENCH_HOME || process.env.SWIFT_HOME || join(homedir(), '.swift');
+  return process.env.TRAINBENCH_HOME || join(homedir(), '.trainbench');
 }
 
 function modelsFile(): string {
@@ -111,7 +112,7 @@ function saveModels(models: StoredModel[]): void {
 }
 
 /*
- * TrainBench 全局偏好：机器侧持久（与 models.json 同一个 ~/.swift 目录）——TrainBench
+ * TrainBench 全局偏好：机器侧持久（与 models.json 同一个 ~/.trainbench 目录）——TrainBench
  * 停止/换浏览器后仍然可用。UI 偏好、pythonPath、对话默认采样、system 提示词
  * 库都在这一份文件里；systemPrompts 的内部结构由前端定义，服务端只透传。
  */
@@ -321,7 +322,7 @@ async function listMsDefaultModels(): Promise<{ models: MsModel[]; default: stri
 }
 
 /*
- * 插件登记（~/.swift/plugins.json）。一条登记 = 一个 external_plugins 来源
+ * 插件登记（~/.trainbench/plugins.json）。一条登记 = 一个 external_plugins 来源
  * （本地 .py / 本地文件夹 / hub id），训练等页面的插件选择下拉读它。
  */
 interface StoredPlugin {
@@ -355,7 +356,7 @@ function savePlugins(plugins: StoredPlugin[]): void {
 }
 
 /*
- * 外部数据根登记（~/.swift/data-roots.json）：用户原始数据所在的本机目录。
+ * 外部数据根登记（~/.trainbench/data-roots.json）：用户原始数据所在的本机目录。
  * agent 的文件工具对它们只读放行（list/read），写与编辑恒 403——登记的目的
  * 是让模型能探查原始数据来写前处理脚本，不是给它写盘权限。GB 级数据靠它
  * 免掉拷进工作空间这一步。
@@ -382,7 +383,7 @@ function saveDataRoots(roots: string[]): void {
 }
 
 /*
- * 编排实验的持久层（~/.swift/flows.json）：脚手架只是初始状态，用户真正
+ * 编排实验的持久层（~/.trainbench/flows.json）：脚手架只是初始状态，用户真正
  * 的工作是「实验」——画布状态（nodes/edges/frames）连同名称与来源脚手架
  * 落盘，跨浏览器刷新与 dev server 重启存活。读取遇损坏降级为空列表。
  */
@@ -648,7 +649,7 @@ function saveSearch(search: StoredSearch): void {
 }
 
 /**
- * agent 工具的工作空间：文件读写只允许落在这一棵子树里（SWIFT_HOME 可改根）。
+ * agent 工具的工作空间：文件读写只允许落在这一棵子树里（TRAINBENCH_HOME 可改根）。
  * shell 的工作目录也钉在这里——「当前空间」之外一概无权限。
  */
 function workspaceRoot(): string {
@@ -1176,7 +1177,7 @@ function sanitizeSpecialTokens(body: { messages?: unknown[] }): number {
  * --detach）：进程由本服务持有，停止=SIGTERM（driver 收到信号优雅关停 Serve 与 进程内
  * Ray 集群）。多部署各是独立进程内集群，天然各占一个端口、路径都是标准 /v1。
  * 任务表在内存里——attached 部署的生命周期与本服务一致，无需落盘状态机。
- * 就绪后自动把 endpoint 登记进 ~/.swift/models.json（对话页/模型页立即可用），
+ * 就绪后自动把 endpoint 登记进 ~/.trainbench/models.json（对话页/模型页立即可用），
  * 停止或失败时摘除。
  */
 interface DeployTask {
@@ -1200,6 +1201,14 @@ interface DeployTask {
   gpus?: number[];
   /** 集群模式的卡数（远端资源只声明数量，与 gpus 互斥） */
   gpuCount?: number;
+  /** Ray 集群地址（--ray_address）：留空 = 任务内独立集群 */
+  rayAddress?: string;
+  /** 张量并行（>1 生效）：spawn 按 engine 映射 --vllm_tensor_parallel_size / --sglang_tp_size */
+  tp?: number;
+  /** 流水并行（>1 生效）：--vllm_pipeline_parallel_size / --sglang_pp_size */
+  pp?: number;
+  /** 专家并行（MoE）：--vllm_enable_expert_parallel / --sglang_enable_ep_moe */
+  ep?: boolean;
   /** 插件来源（--external_plugins），登记于 plugins.json */
   plugins?: string[];
   /** LoRA adapter（--adapters）：训练产出的 checkpoint 目录，支持 name=path 形态 */
@@ -1695,6 +1704,12 @@ interface TrainTask {
   gpus?: number[];
   /** 集群卡数（--nproc_per_node） */
   gpuCount?: number;
+  /*
+   * Ray 集群地址（params.mode='ray' 时生效）：spawn 经 RAY_ADDRESS 环境变量注入
+   * （训练侧 CLI 无 --ray_address 旗标）。不进 params/args——params 的 key 是
+   * CLI flag 名会拼进命令行、args 是创建时拼好的命令行，地址走 env 通道。
+   */
+  rayAddress?: string;
   /** 表单训练旋钮（key = CLI flag 名，value 为标量） */
   params: Record<string, string | number | boolean>;
   /*
@@ -1901,7 +1916,7 @@ function publicTrainTask(t: TrainTask) {
 }
 
 /*
- * ckpt 血缘（~/.swift/train/<id>/lineage.json，TrainBench 独占写）：创建时记来源
+ * ckpt 血缘（~/.trainbench/train/<id>/lineage.json，TrainBench 独占写）：创建时记来源
  * （底座/数据集/旋钮/父任务），终态时补产出 checkpoint 清单。agent 经
  * list_checkpoints 读它——「这个 ckpt 从哪来、能不能续」不靠翻目录猜。
  */
@@ -1996,7 +2011,7 @@ const TRAIN_OWNED_KEYS = new Set([
 /* remote（twinkle-server）端点解析与 server API 转发                     */
 /* ------------------------------------------------------------------ */
 
-/** 全局端点偏好：与 pythonPath 同一份 ~/.swift/trainbench-settings.json，spawn 时现读 */
+/** 全局端点偏好：与 pythonPath 同一份 ~/.trainbench/trainbench-settings.json，spawn 时现读 */
 function remoteEndpointPref(): { baseUrl: string; apiKey: string } {
   const saved = loadTrainbenchSettings();
   return { baseUrl: String(saved.serverBaseUrl ?? '').trim(), apiKey: String(saved.serverApiKey ?? '').trim() };
@@ -2161,12 +2176,15 @@ function buildTrainArgs(task: Omit<TrainTask, 'args' | 'status' | 'startedAt' | 
 
 function runTrainTask(task: TrainTask): void {
   task.status = 'running';
-  pushTrainLog(task, `$ ${resolvePython()} ${task.args.join(' ')}`);
+  /* 首行带 RAY_ADDRESS 前缀（与部署 pushLog 的 CUDA 前缀同式）：连的哪个集群如实可见 */
+  pushTrainLog(task, `${task.rayAddress ? `RAY_ADDRESS=${task.rayAddress} ` : ''}$ ${resolvePython()} ${task.args.join(' ')}`);
   const proc = spawn(resolvePython(), task.args, {
     cwd: taskCwd(),
     env: {
       ...spawnEnv(),
       USE_SWIFT_V5: '1',
+      /* ray 模式指定了集群地址：训练侧 CLI 无 --ray_address 旗标，走 RAY_ADDRESS 注入 */
+      ...(task.rayAddress ? { RAY_ADDRESS: task.rayAddress } : {}),
       ...(task.gpus?.length ? { CUDA_VISIBLE_DEVICES: task.gpus.join(',') } : {}),
     },
     stdio: ['ignore', 'pipe', 'pipe'],
@@ -2239,6 +2257,10 @@ interface ScriptTask {
   modelId?: string;
   /** 发起任务的研究会话（会话里 run_script 时按 conv 反查关联；列表展示名实时查表） */
   researchId?: string;
+  /** 用户在研究详情脚本面板勾的保存标记：脚本列表只显示勾选保存的任务 */
+  saved?: boolean;
+  /** AI 发起脚本时自述的用途（run_script 的 purpose）：概括第一优先级，保存参考面 */
+  purpose?: string;
   /** 收编任务没有子进程句柄，只有记下的 pid */
   pid?: number;
 }
@@ -2246,7 +2268,7 @@ interface ScriptTask {
 const scriptTasks = new Map<string, ScriptTask>();
 
 /*
- * 脚本任务的落盘面（~/.swift/scripts/<id>/）：meta.json（TrainBench 独占写）+
+ * 脚本任务的落盘面（~/.trainbench/scripts/<id>/）：meta.json（TrainBench 独占写）+
  * output.log（逐行追加）+ exit_code（退出回调写）。对齐训练/部署的任务目录
  * 约定，使 TrainBench 重启后能收编：活脚本重建进列表；重启期间结束的脚本把
  * 唤醒补推给发起对话（wakeDelivered 防重复推）。
@@ -2271,6 +2293,8 @@ function writeScriptMeta(task: ScriptTask): void {
     ...(task.conv ? { conv: task.conv } : {}),
     ...(task.modelId ? { modelId: task.modelId } : {}),
     ...(task.researchId ? { researchId: task.researchId } : {}),
+    ...(task.saved ? { saved: true } : {}),
+    ...(task.purpose ? { purpose: task.purpose } : {}),
     ...(task.pid ? { pid: task.pid } : {}),
     wakeDelivered: scriptWakeDelivered.get(task.id) ?? false,
   };
@@ -2595,6 +2619,135 @@ function recordHistory(kind: HistoryEntry['kind'], snapshot: Record<string, unkn
   }
 }
 
+/*
+ * 保存标记切换（研究详情脚本面板勾选）：meta 与 history 快照同步写——终态
+ * 任务的重启恢复走 history 回放，只改内存+meta 会让保存标记重启即丢。
+ */
+function updateScriptSaved(id: string, saved: boolean): void {
+  const task = scriptTasks.get(id);
+  if (!task) return;
+  task.saved = saved || undefined;
+  writeScriptMeta(task);
+  try {
+    const entries: HistoryEntry[] = (() => {
+      try {
+        const raw = JSON.parse(readFileSync(historyFile(), 'utf-8')) as HistoryEntry[];
+        return Array.isArray(raw) ? raw : [];
+      } catch {
+        return [];
+      }
+    })();
+    const hit = entries.find((e) => e.kind === 'script' && e.snapshot.id === id);
+    if (!hit) return;
+    hit.snapshot = { ...hit.snapshot, saved: saved || undefined };
+    /* JSON.stringify 丢 undefined 键 = 从快照摘除；原子写同 recordHistory */
+    const tmp = `${historyFile()}.tmp`;
+    writeFileSync(tmp, JSON.stringify(entries));
+    renameSync(tmp, historyFile());
+  } catch {
+    /* 历史写失败不影响内存态 */
+  }
+}
+
+/*
+ * 未保存脚本条目的时限清理（保存 = 免于清理）：终态后超过 SCRIPT_TTL_DAYS
+ * 仍未勾选保存的脚本任务，连同任务目录（output.log 等执行残留）一起清掉
+ * ——一次性胶水脚本不值得永久留档，工作区的脚本源文件不动。勾选保存
+ * （saved）的永久保留；running 条目豁免（收编后终态会重新登记刷新时限）；
+ * sh 这类不可勾选的任务形态天然到期即清。endedAt 由 toISOString() 生成
+ * （UTC），解析补 'Z' 对齐；缺字段或解析失败一律保守跳过。
+ */
+const SCRIPT_TTL_DAYS = 7;
+const SCRIPT_TTL_MS = SCRIPT_TTL_DAYS * 24 * 60 * 60 * 1000;
+
+function pruneScriptHistory(): void {
+  let entries: HistoryEntry[];
+  try {
+    const raw = JSON.parse(readFileSync(historyFile(), 'utf-8')) as HistoryEntry[];
+    entries = Array.isArray(raw) ? raw : [];
+  } catch {
+    return;
+  }
+  const cutoff = Date.now() - SCRIPT_TTL_MS;
+  const stale = new Set<string>();
+  const kept = entries.filter((e) => {
+    if (e.kind !== 'script') return true;
+    const id = typeof e.snapshot.id === 'string' ? e.snapshot.id : '';
+    if (!id) return true;
+    if (e.snapshot.status === 'running' || e.snapshot.saved === true) return true;
+    const ended = Date.parse(`${String(e.endedAt ?? '').replace(' ', 'T')}Z`);
+    if (!Number.isFinite(ended) || ended > cutoff) return true;
+    stale.add(id);
+    return false;
+  });
+  if (!stale.size) return;
+  for (const id of stale) {
+    try {
+      rmSync(scriptTaskDir(id), { recursive: true, force: true });
+    } catch {
+      /* 目录清理失败不阻塞索引清理 */
+    }
+    scriptTasks.delete(id);
+  }
+  try {
+    const tmp = `${historyFile()}.tmp`;
+    writeFileSync(tmp, JSON.stringify(kept));
+    renameSync(tmp, historyFile());
+  } catch {
+    /* 历史写失败不影响目录清理 */
+  }
+}
+
+/*
+ * 脚本概括：读脚本文件头部的注释块（# / // 注释、docstring 首行）拼一句话
+ * ——脚本作者（对话里的 agent 或用户）写在文件头的说明就是「这脚本干嘛」
+ * 的最佳描述，供研究详情脚本面板给用户参考是否保存。确定性提取零成本；
+ * 无注释回落参数清单，再无则 undefined（前端显示占位）。进程内缓存：头部
+ * 不随运行变化，GET 列表高频轮询不重复读文件；重启后重新计算。
+ */
+const scriptSummaryCache = new Map<string, string | undefined>();
+function scriptSummary(t: ScriptTask): string | undefined {
+  const cached = scriptSummaryCache.get(t.id);
+  if (scriptSummaryCache.has(t.id)) return cached;
+  let out: string | undefined;
+  const abs = confineWorkspace(t.script);
+  if (abs) {
+    try {
+      const parts: string[] = [];
+      const add = (text: string): void => {
+        const v = text.trim();
+        /* jsdoc 骨架行（/**、*、收尾斜杠星）剥不出内容，不当作概括素材 */
+        if (v && !/^[*/]+$/.test(v) && !/coding[:=]/i.test(v) && parts.length < 5) parts.push(v);
+      };
+      for (const raw of readFileSync(abs, 'utf-8').split('\n').slice(0, 24)) {
+        const l = raw.trim();
+        if (!l || l.startsWith('#!') || l === '"""' || l === "'''" || l === '*/' || l === '*') continue;
+        const m = l.match(/^(?:#+|\/\/+|\*+)\s*(.+?)\s*(?:\*\/)?$/);
+        const d = l.match(/^['"]{3}\s*(.+?)\s*['"]{3}/);
+        if (m) {
+          add(m[1]);
+          continue;
+        }
+        if (d) {
+          add(d[1]);
+          continue;
+        }
+        if (l.startsWith('"""') || l.startsWith("'''") || l.startsWith('/*')) {
+          add(l.replace(/^['"]{3}\s*/, '').replace(/^(?:\/\*)\s*/, '').replace(/\*\/\s*$/, '').replace(/['"]{3}\s*$/, ''));
+          continue;
+        }
+        break; /* 第一条普通代码行：头注释区结束 */
+      }
+      if (parts.length) out = parts.join('；').slice(0, 160);
+    } catch {
+      /* 读不到（已删/越界）：留空走参数兜底 */
+    }
+  }
+  if (!out && t.args.length) out = `参数：${t.args.join(' ')}`.slice(0, 160);
+  scriptSummaryCache.set(t.id, out);
+  return out;
+}
+
 /** 任务目录里 output.log 的尾部（重启恢复日志缓冲用；无文件返回空） */
 function readTaskLogTail(dir: string, cap = 500): string[] {
   try {
@@ -2775,6 +2928,19 @@ function pushScriptLog(task: ScriptTask, line: string): void {
   pushTaskLog(task, line, (l) => appendFileSync(join(scriptTaskDir(task.id), 'output.log'), `${l}\n`));
 }
 
+/*
+ * 按扩展名分派解释器：python 走 -u 无缓冲（日志实时），shell/node 族各回
+ * 各家，其余后缀直接执行——交给 shebang 与执行位（失败原因进 output.log）。
+ * 新建页的命令预览按同一分派复刻，两边展示形态一致。
+ */
+function scriptCommand(abs: string): { cmd: string; args: string[] } {
+  const ext = extname(abs).toLowerCase();
+  if (ext === '.sh' || ext === '.bash') return { cmd: 'bash', args: [abs] };
+  if (ext === '.js' || ext === '.mjs' || ext === '.cjs') return { cmd: 'node', args: [abs] };
+  if (ext !== '.py') return { cmd: abs, args: [] };
+  return { cmd: resolvePython(), args: ['-u', abs] };
+}
+
 function runScriptTask(task: ScriptTask, abs: string): void {
   task.status = 'running';
   /* 先落 meta 建出任务目录：output.log 与首行命令行日志都依赖它存在 */
@@ -2786,7 +2952,8 @@ function runScriptTask(task: ScriptTask, abs: string): void {
    * 问题同时消失。
    */
   const out = openSync(join(scriptTaskDir(task.id), 'output.log'), 'a');
-  const proc = spawn(resolvePython(), ['-u', abs, ...task.args], {
+  const { cmd, args: interpreterArgs } = scriptCommand(abs);
+  const proc = spawn(cmd, [...interpreterArgs, ...task.args], {
     cwd: taskCwd(),
     env: spawnEnv(),
     stdio: ['ignore', out, out],
@@ -2796,7 +2963,7 @@ function runScriptTask(task: ScriptTask, abs: string): void {
   task.pid = proc.pid;
   /* 二写补 pid（首写建目录时 spawn 还没回来）：收编探活与唤醒钉列都依赖它 */
   writeScriptMeta(task);
-  pushScriptLog(task, `$ ${resolvePython()} -u ${task.script}${task.args.length ? ` ${task.args.join(' ')}` : ''}`);
+  pushScriptLog(task, `$ ${[cmd, ...interpreterArgs.filter((a) => a !== abs)].join(' ')} ${task.script}${task.args.length ? ` ${task.args.join(' ')}` : ''}`);
   proc.on('error', (e) => pushScriptLog(task, `[TrainBench] script spawn 失败: ${e}`));
   proc.on('exit', (code) => {
     task.proc = undefined;
@@ -2894,6 +3061,8 @@ function adoptOrphanScriptTasks(): void {
       ...(typeof meta.conv === 'string' && meta.conv ? { conv: meta.conv } : {}),
       ...(typeof meta.modelId === 'string' && meta.modelId ? { modelId: meta.modelId } : {}),
       ...(typeof meta.researchId === 'string' && meta.researchId ? { researchId: meta.researchId } : {}),
+      ...(meta.saved === true ? { saved: true } : {}),
+      ...(typeof meta.purpose === 'string' && meta.purpose ? { purpose: meta.purpose } : {}),
       ...(typeof meta.pid === 'number' ? { pid: meta.pid } : {}),
     };
     if (status === 'running' && alive) {
@@ -2961,6 +3130,8 @@ interface ResearchTrainConfig {
   params: Record<string, string | number | boolean>;
   gpus?: number[];
   gpuCount?: number;
+  /** Ray 集群地址（params.mode='ray' 时生效）：留空 = 本机集群 (auto) */
+  rayAddress?: string;
   plugins?: string[];
 }
 
@@ -3062,6 +3233,18 @@ function mutateResearch(
     () => undefined,
   );
   return next;
+}
+
+/*
+ * 研究终态总结（达标 pass / 预算尽 budget）的脚本保存提醒：本研究确实跑过
+ * 脚本才拼这段——模型在总结末尾提醒用户去研究详情的「脚本」页签勾选保存，
+ * 并附直达锚链接（#scripts 让详情页滚到脚本面板而非落在页头）。这是给模型
+ * 的回合指令（借模型之口提醒，只在终态推一次），不是 UI-only 通知。
+ */
+function scriptSaveReminder(sessionId: string): string {
+  const has = [...scriptTasks.values()].some((t) => t.researchId === sessionId);
+  if (!has) return '';
+  return `如果总结里提到用脚本（run_script）完成的工作，在末尾提醒用户：值得长期保留的脚本可以去研究详情的「脚本」页签勾选保存（未保存的条目 7 天后自动清理），并用 markdown 链接给出入口：[研究详情 · 脚本](/research/${sessionId}/scripts#scripts)。`;
 }
 
 function researchNow(): string {
@@ -3382,6 +3565,7 @@ async function watchResearchTrain(session: ResearchSession): Promise<void> {
         params: Object.fromEntries(Object.entries(task.params).filter(([k]) => !TRAIN_OWNED_KEYS.has(k))),
         ...(task.gpus?.length ? { gpus: task.gpus } : {}),
         ...(task.gpuCount ? { gpuCount: task.gpuCount } : {}),
+        ...(task.rayAddress ? { rayAddress: task.rayAddress } : {}),
         ...(task.plugins.length ? { plugins: task.plugins } : {}),
       };
     });
@@ -3579,7 +3763,7 @@ async function finalizeResearchIteration(
     await pushResearchEvent(
       session.id,
       'pass',
-      `${label}：${session.evalPlan.metric.metricName} = ${score}${delta}，达到阈值 ${session.evalPlan.threshold}。研究达标——总结成果（最终 checkpoint 路径、各轮分数、数据版本谱系）给用户；可用 deploy_checkpoint 把最佳 checkpoint 直接部署成可对话服务（LoRA 免合并）或 export_checkpoint 固化/推 Hub，并用 update_research 置 done。`,
+      `${label}：${session.evalPlan.metric.metricName} = ${score}${delta}，达到阈值 ${session.evalPlan.threshold}。研究达标——总结成果（最终 checkpoint 路径、各轮分数、数据版本谱系）给用户；可用 deploy_checkpoint 把最佳 checkpoint 直接部署成可对话服务（LoRA 免合并）或 export_checkpoint 固化/推 Hub，并用 update_research 置 done。${scriptSaveReminder(session.id)}`,
     );
     await mutateResearch(session.id, (s) => {
       s.status = 'done';
@@ -3591,7 +3775,7 @@ async function finalizeResearchIteration(
     await pushResearchEvent(
       session.id,
       'budget',
-      `${label}：${session.evalPlan.metric.metricName} = ${score}${delta}，未达阈值 ${session.evalPlan.threshold}，且预算（${usedIter}/${session.budget.maxIterations} 轮）已用尽。停止迭代，向用户汇报各轮分数与判断（是数据问题还是方案上限），并用 update_research 置 escalated。`,
+      `${label}：${session.evalPlan.metric.metricName} = ${score}${delta}，未达阈值 ${session.evalPlan.threshold}，且预算（${usedIter}/${session.budget.maxIterations} 轮）已用尽。停止迭代，向用户汇报各轮分数与判断（是数据问题还是方案上限），并用 update_research 置 escalated。${scriptSaveReminder(session.id)}`,
     );
     await mutateResearch(session.id, (s) => {
       s.status = 'escalated';
@@ -3611,7 +3795,7 @@ async function finalizeResearchIteration(
 /*
  * 训练任务孤儿收编（对齐部署收编）：任务表随 vite 重启清零，训练子进程是
  * 独立进程继续在跑。pgrep 还原活任务（torchrun 各 rank 同命令行，按
- * --output_dir 去重；只收编 TrainBench 启动的 ~/.swift/train 下的任务）；死任务
+ * --output_dir 去重；只收编 TrainBench 启动的 ~/.trainbench/train 下的任务）；死任务
  * 不重建——研究 watcher 会以「失联」事件交给模型决策 resume。
  */
 function pgrepTrainLines(pattern: string): Promise<Array<{ pid: number; cmdline: string }>> {
@@ -4271,6 +4455,7 @@ function swiftApiPlugin(): Plugin {
       void (async () => {
         await adoptOrphanDeploys();
         await adoptOrphanTrainTasks();
+        pruneScriptHistory();
         adoptOrphanScriptTasks();
         loadHistory();
       })();
@@ -4284,6 +4469,9 @@ function swiftApiPlugin(): Plugin {
       /* 收编训练的运行期探活：5s 一拍（终态翻转不需要 2s 级敏捷），同上防叠加 */
       const trainAdoptTimer = setInterval(() => adoptTrainTick(), 5000);
       server.httpServer?.on('close', () => clearInterval(trainAdoptTimer));
+      /* 未保存脚本条目的时限兜底：6h 一拍（启动时已跑过一次），同上防叠加 */
+      const scriptPruneTimer = setInterval(pruneScriptHistory, 6 * 60 * 60 * 1000);
+      server.httpServer?.on('close', () => clearInterval(scriptPruneTimer));
       /*
        * 事件唤醒 tick：5s 一拍消费积压事件（研究事件 + 脚本事件）并交给回合
        * 引擎续轮。回合执行全在 server，不再有「浏览器在场让位」的分支——
@@ -4635,6 +4823,12 @@ function swiftApiPlugin(): Plugin {
               !gpus?.length && Number.isInteger(body.gpuCount) && body.gpuCount > 0
                 ? body.gpuCount
                 : undefined;
+            /* Ray 集群地址（--ray_address）：留空 = 任务内独立集群（RAY_TMPDIR 隔离） */
+            const rayAddress = String(body.rayAddress ?? '').trim() || undefined;
+            /* 并行度（抽象字段，按 engine 映射真实旗标；TP/PP >1、EP true 才生效） */
+            const parallelTp = Number.isInteger(body.tp) && body.tp > 1 ? body.tp : undefined;
+            const parallelPp = Number.isInteger(body.pp) && body.pp > 1 ? body.pp : undefined;
+            const parallelEp = body.ep === true;
             const nproc = gpus?.length ?? gpuCount ?? 0;
             /* 卡位与磁盘守卫：冲突/水位不足在提交时挡下（409），不留给 OOM 事后排障 */
             const gpuConflict = gpuConflictError(gpus);
@@ -4668,6 +4862,10 @@ function swiftApiPlugin(): Plugin {
               registered: false,
               ...(gpus?.length ? { gpus } : {}),
               ...(gpuCount ? { gpuCount } : {}),
+              ...(rayAddress ? { rayAddress } : {}),
+              ...(parallelTp ? { tp: parallelTp } : {}),
+              ...(parallelPp ? { pp: parallelPp } : {}),
+              ...(parallelEp ? { ep: true } : {}),
               ...(plugins.length ? { plugins } : {}),
               ...(adapters.length ? { adapters } : {}),
               ...(mergeLora ? { mergeLora: true } : {}),
@@ -4685,6 +4883,12 @@ function swiftApiPlugin(): Plugin {
               ...(mergeLora ? ['--merge_lora', 'true'] : []),
               '--port', String(port),
               ...(nproc > 1 ? ['--nproc_per_node', String(nproc)] : []),
+              /* 显式指定则连接已有集群；留空由 RAY_TMPDIR 隔离出任务内独立集群 */
+              ...(rayAddress ? ['--ray_address', rayAddress] : []),
+              /* 并行度按引擎映射（与前端 parallelFlags 同源）：TP/PP >1、EP 开启才输出 */
+              ...(parallelTp ? [engine === 'vllm' ? '--vllm_tensor_parallel_size' : '--sglang_tp_size', String(parallelTp)] : []),
+              ...(parallelPp ? [engine === 'vllm' ? '--vllm_pipeline_parallel_size' : '--sglang_pp_size', String(parallelPp)] : []),
+              ...(parallelEp ? [engine === 'vllm' ? '--vllm_enable_expert_parallel' : '--sglang_enable_ep_moe', 'true'] : []),
               ...(plugins.length ? ['--external_plugins', ...plugins] : []),
               ...extraArgs,
             ];
@@ -4693,10 +4897,14 @@ function swiftApiPlugin(): Plugin {
               env: {
                 ...spawnEnv(),
                 USE_SWIFT_V5: '1',
-                /* 独立 Ray 集群（见 rayTmpDir）；日志实时：Python 对管道输出全缓冲，
-                   不设这个部署日志要等进程退出才一次性可见 */
+                /* 日志实时：Python 对管道输出全缓冲，不设这个部署日志要等进程退出才一次性可见 */
                 PYTHONUNBUFFERED: '1',
-                RAY_TMPDIR: rayTmpDir(id),
+                /*
+                 * 独立 Ray 集群（见 rayTmpDir）；显式指定地址时不设——ray.init(address=...)
+                 * 直接 attach 目标集群（含 auto 连本机默认集群，RAY_TMPDIR 隔离会让 auto
+                 * 找不到 /tmp/ray 的 current_cluster），留空才隔离出任务内集群。
+                 */
+                ...(rayAddress ? {} : { RAY_TMPDIR: rayTmpDir(id) }),
                 ...(gpus?.length ? { CUDA_VISIBLE_DEVICES: gpus.join(',') } : {}),
               },
               stdio: ['ignore', 'pipe', 'pipe'],
@@ -5249,7 +5457,7 @@ function swiftApiPlugin(): Plugin {
 
 
       /*
-       * 全局偏好：GET 全量读 / POST 全量写（~/.swift/trainbench-settings.json）。
+       * 全局偏好：GET 全量读 / POST 全量写（~/.trainbench/trainbench-settings.json）。
        * 全量语义最简单——前端持整份状态，改一个字段也 POST 整份；无并发写方，
        * 无需局部更新。路径无前缀撞车（没有其它 /api/settings* 端点）。
        */
@@ -5724,7 +5932,7 @@ function swiftApiPlugin(): Plugin {
         failInspections('模型检查服务已停止');
       });
 
-      /* 编排实验 CRUD：脚手架是初始状态，实验本体持久在 ~/.swift/flows.json */
+      /* 编排实验 CRUD：脚手架是初始状态，实验本体持久在 ~/.trainbench/flows.json */
       server.middlewares.use('/api/flows', async (req, res) => {
         try {
 
@@ -5824,6 +6032,20 @@ function swiftApiPlugin(): Plugin {
           res.end(JSON.stringify({ error: String(error) }));
         }
       });
+
+/* 展览模式的编排档位守卫：local（本机选卡规划 DeviceGroup）与空地址
+ * cluster（留空 = 任务内在展览机起独立 ray 集群）都会吃展览机资源，
+ * 一律拒；带外部集群地址的 cluster 与 remote（引擎全是 served objects）
+ * 放行——判据与训练「仅 mode=remote」同源（能否逃逸出展览机），编排
+ * 多一条真正的 ray 集群通道。prewarm 与运行提交共用本守卫：预热 spawn
+ * 的就是同一个会话进程。resource 段缺省按 local 拦（没声明资源 = 必然
+ * 要本机规划）。 */
+function expoWorkflowBlocked(graph: { resource?: { mode?: unknown; cluster_address?: unknown } }): boolean {
+  const resource = graph?.resource;
+  const mode = String(resource?.mode ?? 'local');
+  return mode === 'local'
+    || (mode === 'cluster' && !String(resource?.cluster_address ?? '').trim());
+}
 
       server.middlewares.use('/api/workflow', async (req, res) => {
         try {
@@ -5943,6 +6165,12 @@ function swiftApiPlugin(): Plugin {
               res.end(JSON.stringify({ error: '画布声明不完整：需要至少一个节点' }));
               return;
             }
+            if (launchMode() === 'expo' && expoWorkflowBlocked(graph)) {
+              res.statusCode = 403;
+              res.setHeader('Content-Type', 'application/json');
+              res.end(JSON.stringify({ error: '展览模式仅支持 ray 集群或 remote 的编排' }));
+              return;
+            }
             const session = ensureSession(key, graph);
             res.setHeader('Content-Type', 'application/json');
             res.end(JSON.stringify({ id: session.id, state: session.state }));
@@ -5959,6 +6187,13 @@ function swiftApiPlugin(): Plugin {
               res.statusCode = 400;
               res.setHeader('Content-Type', 'application/json');
               res.end(JSON.stringify({ error: '画布声明不完整：需要至少一个节点' }));
+              return;
+            }
+            /* 档位守卫先于 ensureSession：被拒档位绝不能把会话进程 spawn 出来 */
+            if (launchMode() === 'expo' && expoWorkflowBlocked(graph)) {
+              res.statusCode = 403;
+              res.setHeader('Content-Type', 'application/json');
+              res.end(JSON.stringify({ error: '展览模式仅支持 ray 集群或 remote 的编排' }));
               return;
             }
             const target = String(body?.target ?? '').trim() || undefined;
@@ -6523,6 +6758,8 @@ if (req.method === 'POST' && !seg0) {
               .map((g: unknown) => Number(g))
               .filter((g: number) => Number.isInteger(g) && g >= 0);
             const gpuCount = Number.isInteger(body.gpuCount) && body.gpuCount > 0 ? body.gpuCount : undefined;
+            /* Ray 集群地址（params.mode='ray' 时生效）：env 通道，留空 = CLI 缺省连本机集群 */
+            const rayAddress = String(body.rayAddress ?? '').trim() || undefined;
             /* 卡位与磁盘守卫：本机选卡才查冲突（集群卡数是远端资源）；水位两类都查 */
             const guardErr = gpuConflictError(gpus) ?? diskGuardError();
             if (guardErr) {
@@ -6615,6 +6852,7 @@ if (req.method === 'POST' && !seg0) {
               plugins,
               ...(gpus.length ? { gpus } : {}),
               ...(gpuCount ? { gpuCount } : {}),
+              ...(rayAddress ? { rayAddress } : {}),
               params,
               ...(watchMetrics.length ? { watchMetrics } : {}),
               ...(extraArgs ? { extraArgs } : {}),
@@ -6751,15 +6989,24 @@ if (req.method === 'POST' && !seg0) {
               tasks: tasks.map((t) => {
                 const s = t.researchId ? sessions.find((x) => x.id === t.researchId) : undefined;
                 const researchName = s ? s.name || s.goal : undefined;
-                return { ...publicScriptTask(t), ...(researchName ? { researchName } : {}) };
+                /* 概括只对研究关联任务生成（研究详情脚本面板的保存参考面），
+                 * 其余任务无人消费，不为它们读文件。优先 AI 发起时自述的用途
+                 * （purpose），缺了回落脚本头注释提取。 */
+                const summary = s ? (t.purpose ?? scriptSummary(t)) : undefined;
+                return {
+                  ...publicScriptTask(t),
+                  ...(researchName ? { researchName } : {}),
+                  ...(summary ? { summary } : {}),
+                };
               }),
             }));
             return;
           }
           if (req.method === 'GET' && seg0 === 'candidates') {
-            /* 新建页路径框的下拉候选：工作空间里的脚本文件（.py/.sh）。递归
-               限深、跳过隐藏与依赖目录、截尾——候选是捷径不是全量清单，用户
-               仍可手填任意工作空间路径。返回绝对路径，与任务 script 字段同形态。 */
+            /* 新建页路径框的下拉候选：工作空间里的脚本文件（常见脚本后缀，
+               语言不限——python/shell/node/shebang 类）。递归限深、跳过隐藏
+               与依赖目录、截尾——候选是捷径不是全量清单，用户仍可手填任意
+               工作空间路径。返回绝对路径，与任务 script 字段同形态。 */
             const root = workspaceRoot();
             const found: string[] = [];
             const walk = (dir: string, depth: number) => {
@@ -6775,7 +7022,7 @@ if (req.method === 'POST' && !seg0) {
                 if (e.name.startsWith('.') || e.name === 'node_modules' || e.name === '__pycache__') continue;
                 const p = join(dir, e.name);
                 if (e.isDirectory()) walk(p, depth + 1);
-                else if (/\.(py|sh)$/.test(e.name)) found.push(p);
+                else if (/\.(?:py|sh|bash|js|mjs|cjs|rb|pl|lua|jl|sql|ps1|awk)$/i.test(e.name)) found.push(p);
               }
             };
             walk(root, 0);
@@ -6799,7 +7046,7 @@ if (req.method === 'POST' && !seg0) {
             return;
           }
           if (req.method === 'POST' && !seg0) {
-            const body = (await readJsonBody(req)) as { script?: string; args?: unknown; conv?: unknown; modelId?: unknown; name?: unknown };
+            const body = (await readJsonBody(req)) as { script?: string; args?: unknown; conv?: unknown; modelId?: unknown; name?: unknown; purpose?: unknown };
             const script = String(body.script ?? '').trim();
             if (!script) {
               res.statusCode = 400;
@@ -6815,7 +7062,7 @@ if (req.method === 'POST' && !seg0) {
             if (!abs || !withinRealRoots(abs, [workspaceRoot()])) {
               res.statusCode = 400;
               res.setHeader('Content-Type', 'application/json');
-              res.end(JSON.stringify({ error: '脚本路径超出工作空间（只能在 ~/.swift/workspace 内执行）' }));
+              res.end(JSON.stringify({ error: '脚本路径超出工作空间（只能在 ~/.trainbench/workspace 内执行）' }));
               return;
             }
             if (!existsSync(abs)) {
@@ -6825,21 +7072,26 @@ if (req.method === 'POST' && !seg0) {
               return;
             }
             /*
-             * 脚本可以是一个多文件目录：按约定找入口（main.py / run.py /
-             * __main__.py），找不到报错指出可填完整文件路径。script 改写成
-             * 「目录/入口」形态——列表、日志命令行、详情 createCommand 显示的
-             * 就是实际执行的那个文件，不再误导。
+             * 脚本可以是一个多文件目录：按约定文件名找入口（python 系 main.py /
+             * run.py / __main__.py 优先，shell/node 系 main.sh / run.sh /
+             * main.bash / main.js / index.js / main.mjs / index.mjs 次之），
+             * 找不到报错指出可填完整文件路径。script 改写成「目录/入口」形态
+             * ——列表、日志命令行、详情 createCommand 显示的就是实际执行的
+             * 那个文件，不再误导。
              */
             let target = abs;
             let displayScript = script;
             if (statSync(abs).isDirectory()) {
-              const entry = ['main.py', 'run.py', '__main__.py'].find((n) => existsSync(join(abs, n)));
+              const entry = [
+                'main.py', 'run.py', '__main__.py',
+                'main.sh', 'run.sh', 'main.bash', 'main.js', 'index.js', 'main.mjs', 'index.mjs',
+              ].find((n) => existsSync(join(abs, n)));
               if (!entry) {
                 res.statusCode = 400;
                 res.setHeader('Content-Type', 'application/json');
                 res.end(
                   JSON.stringify({
-                    error: `目录 ${script} 里没有入口文件（main.py / run.py / __main__.py）；或改填脚本文件的完整路径`,
+                    error: `目录 ${script} 里没有约定入口文件（main.py / run.py / main.sh / main.js / index.js 等）；或改填脚本文件的完整路径`,
                   }),
                 );
                 return;
@@ -6855,6 +7107,8 @@ if (req.method === 'POST' && !seg0) {
             const researchId = conv ? loadResearch().find((s) => s.convId === conv)?.id : undefined;
             /* 新建页填的显示名（重跑预填链同源）：空串回落裸脚本名展示 */
             const name = String(body.name ?? '').trim() || undefined;
+            /* AI 发起（run_script）自述的脚本用途：概括第一优先级（保存参考面） */
+            const purpose = String(body.purpose ?? '').trim() || undefined;
             const task: ScriptTask = {
               id,
               script: displayScript,
@@ -6866,6 +7120,7 @@ if (req.method === 'POST' && !seg0) {
               ...(conv ? { conv } : {}),
               ...(modelId ? { modelId } : {}),
               ...(researchId ? { researchId } : {}),
+              ...(purpose ? { purpose } : {}),
             };
             scriptTasks.set(id, task);
             runScriptTask(task, target);
@@ -6881,16 +7136,29 @@ if (req.method === 'POST' && !seg0) {
               res.end(JSON.stringify({ error: 'unknown script task' }));
               return;
             }
-            const body = (await readJsonBody(req)) as { name?: string };
+            const body = (await readJsonBody(req)) as { name?: string; saved?: boolean };
+            const hasSaved = typeof body.saved === 'boolean';
+            const hasName = typeof body.name === 'string';
             const name = String(body.name ?? '').trim();
-            if (!name) {
+            if (!hasName && !hasSaved) {
               res.statusCode = 400;
-              res.end(JSON.stringify({ error: 'name is required' }));
+              res.end(JSON.stringify({ error: 'name or saved is required' }));
               return;
             }
-            task.name = name;
-            task.updatedAt = touchStamp();
-            writeScriptMeta(task);
+            /* shell 命令脚本不进保存体系：一次性胶水没有保存价值，勾选面里不该出现 */
+            if (hasSaved && ['.sh', '.bash'].includes(extname(task.script).toLowerCase())) {
+              res.statusCode = 400;
+              res.end(JSON.stringify({ error: 'shell 脚本不参与保存' }));
+              return;
+            }
+            if (hasName) {
+              /* 显式空串 = 清除显示名回落裸脚本名（与研究短名 PATCH 同语义）；非空即改名 */
+              task.name = name || undefined;
+              task.updatedAt = touchStamp();
+            }
+            /* 保存标记：meta + history 快照同步（updateScriptSaved 内部写盘） */
+            if (hasSaved) updateScriptSaved(seg0, body.saved as boolean);
+            else writeScriptMeta(task);
             res.setHeader('Content-Type', 'application/json');
             res.end(JSON.stringify({ ok: true }));
             return;
@@ -7112,6 +7380,7 @@ if (req.method === 'POST' && !seg0) {
                     ? { gpus: tc.gpus.map(Number).filter((g: number) => Number.isInteger(g) && g >= 0) }
                     : {}),
                   ...(Number.isInteger(tc.gpuCount) && Number(tc.gpuCount) > 0 ? { gpuCount: Number(tc.gpuCount) } : {}),
+                  ...(typeof tc.rayAddress === 'string' && tc.rayAddress.trim() ? { rayAddress: tc.rayAddress.trim() } : {}),
                   ...(Array.isArray(tc.plugins) ? { plugins: tc.plugins.map(String).filter(Boolean) } : {}),
                 };
               }
@@ -7144,7 +7413,7 @@ if (req.method === 'POST' && !seg0) {
               await pushResearchEvent(
                 seg0,
                 'budget',
-                `预算兜底：迭代已记 ${updated.iterations.length}/${updated.budget.maxIterations} 轮，预算用尽。不要再开新一轮（start_train）；在飞的任务照常跑完，评测结束后读分，向用户总结各轮分数与判断，并用 update_research 补记结论。`,
+                `预算兜底：迭代已记 ${updated.iterations.length}/${updated.budget.maxIterations} 轮，预算用尽。不要再开新一轮（start_train）；在飞的任务照常跑完，评测结束后读分，向用户总结各轮分数与判断，并用 update_research 补记结论。${scriptSaveReminder(seg0)}`,
               );
             }
             res.setHeader('Content-Type', 'application/json');
@@ -7887,7 +8156,7 @@ if (req.method === 'POST' && !seg0) {
 
       /**
        * agent 工具——文件读写：POST /api/tools/fs，body { op, path, content?, root? }。
-       * op ∈ list / read / write / edit。默认路径收进 ~/.swift/workspace；root='swift'
+       * op ∈ list / read / write / edit。默认路径收进 ~/.trainbench/workspace；root='swift'
        * 时收进当前 python 环境安装的 swift 包根（只读——文档查不到时回源码
        * 核实的仲裁通道）；root='external' 时收进用户登记的外部数据根（只读
        * ——原始数据探查）。三种根都越界 403，两个只读根的 write/edit 恒 403。

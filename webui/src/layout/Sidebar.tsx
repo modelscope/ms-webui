@@ -1,14 +1,14 @@
 import type { ReactNode } from 'react';
 import { Link, useLocation, useNavigate } from 'react-router-dom';
-import { Boxes,
+import {
   Check,
   CircleHelp,
   FlaskConical,
   Globe,
   KeyRound,
-  MessageSquare,
   Network,
   Package,
+  Plus,
   Plug,
   Rocket,
   Settings,
@@ -25,7 +25,7 @@ import {
 } from '@/components/ui/dropdown-menu';
 import { Tooltip, TooltipContent, TooltipTrigger } from '@/components/ui/tooltip';
 import type { ModuleKey } from '@/theme/modules';
-import { MODULES, NAV_GROUPS, moduleOf } from '@/theme/modules';
+import { MODULES, NAV_GROUPS } from '@/theme/modules';
 import { features } from '@/config/features';
 import { useSettings } from '@/settings/SettingsContext';
 import { useRecent } from '@/store/recent';
@@ -33,7 +33,7 @@ import { LOCALES, useT, type MessageKey } from '@/i18n';
 import { ChromeIconButton } from './ChromeIconButton';
 
 const ICONS: Record<ModuleKey, ReactNode> = {
-  chat: <MessageSquare size={14} />,
+  chat: <Plus size={14} />,
   train: <Zap size={14} />,
   eval: <Network size={14} />,
   export: <Package size={14} />,
@@ -42,7 +42,6 @@ const ICONS: Record<ModuleKey, ReactNode> = {
   research: <FlaskConical size={14} />,
   scripts: <SquareTerminal size={14} />,
   plugins: <Plug size={14} />,
-  models: <Boxes size={14} />,
 };
 
 /**
@@ -69,7 +68,7 @@ type TFn = (key: MessageKey) => string;
 
 /**
  * 底部的 ModelScope 令牌状态行：图标 + 「MS Token · 已配置/未配置」，
- * 点击去设置页配置（PAT 是 research 对话默认模型与 tinker 服务的凭据）。
+ * 点击去设置页配置（PAT 是 research 对话默认模型与 Tinker 服务的凭据）。
  * 折叠时只剩图标，悬停 tooltip 出全名。
  */
 function tokenRow(
@@ -123,7 +122,6 @@ export function Sidebar({ collapsed }: { collapsed: boolean }) {
   /* search 一起取：最近项的 path 带 ?conv= 这类参数，只比 pathname 会全部失配 */
   const { pathname, search } = useLocation();
   const navigate = useNavigate();
-  const current = moduleOf(pathname);
   const { t, locale, setLocale } = useT();
 
   /** 「最近」分组：用户真实发生过的操作（新对话、新部署…），见 store/recent.ts */
@@ -145,17 +143,19 @@ export function Sidebar({ collapsed }: { collapsed: boolean }) {
 
   /** 一个模块的导航行：折叠态包 tooltip（悬停见全名） */
   const renderModule = (m: (typeof MODULES)[ModuleKey]) => {
-    const active = current.key === m.key;
+    /* 选中态按真实前缀命中判定，不走 moduleOf：/settings 这类独立路由会被
+     * 兜底回落成 chat，新建对话行就会在设置页亮起（Titlebar 同口径） */
+    const active = pathname === m.path || pathname.startsWith(`${m.path}/`);
     const link = (
       <Link to={m.path} data-tour={m.key} className={row(active)}>
         <span className="inline-flex text-current opacity-90">{ICONS[m.key]}</span>
-        {!collapsed && t(m.label)}
+        {!collapsed && t(m.navLabel ?? m.label)}
       </Link>
     );
     return collapsed ? (
       <Tooltip key={m.key}>
         <TooltipTrigger asChild>{link}</TooltipTrigger>
-        <TooltipContent side="right">{t(m.label)}</TooltipContent>
+        <TooltipContent side="right">{t(m.navLabel ?? m.label)}</TooltipContent>
       </Tooltip>
     ) : (
       <div key={m.key}>{link}</div>
@@ -178,7 +178,6 @@ export function Sidebar({ collapsed }: { collapsed: boolean }) {
           /* 品牌标即回首页入口：首页是 /chat（index 与 404 兜底一致） */
           <Link
             to="/chat"
-            title={t('nav.chat')}
             className="transition-opacity hover:opacity-75"
           >
             <img src="/logo.png" alt="TrainBench" className="h-5 w-5" />
@@ -187,7 +186,6 @@ export function Sidebar({ collapsed }: { collapsed: boolean }) {
           <>
             <Link
               to="/chat"
-              title={t('nav.chat')}
               className="text-sidebar-foreground inline-flex cursor-pointer items-center gap-1.5 text-[15px] font-semibold tracking-wide transition-opacity hover:opacity-75"
             >
               <img src="/logo.png" alt="" className="h-5 w-5" />
@@ -221,25 +219,15 @@ export function Sidebar({ collapsed }: { collapsed: boolean }) {
 
       <div className="flex-1 overflow-y-auto px-2 py-0.5">
         {/*
-         * 模块导航：对话是主入口单独置顶；其余按工作流三组（训练 / 交付 /
-         * 资源），组标题复用「最近」的低对比小字——视觉上是一套语言。折叠态
-         * 不渲染组标题，纯图标列与分组前完全一致。
+         * 模块导航：对话是主入口单独置顶，其余九项不分组成一列——NAV_GROUPS
+         * 只承担罗列次序，组标题不再渲染（「最近」分组标签不受影响）。
          */}
         {features.modules.includes('chat') && (
           <div className="mb-1">{renderModule(MODULES.chat)}</div>
         )}
-        {NAV_GROUPS.map((group) => {
-          const groupItems = group.items
-            .filter((k) => features.modules.includes(k))
-            .map((k) => MODULES[k]);
-          if (!groupItems.length) return null;
-          return (
-            <div key={group.label}>
-              {!collapsed && <SectionLabel>{t(group.label)}</SectionLabel>}
-              {groupItems.map(renderModule)}
-            </div>
-          );
-        })}
+        {NAV_GROUPS.flat()
+          .filter((k) => features.modules.includes(k))
+          .map((k) => renderModule(MODULES[k]))}
 
         {/* 最近：用户真实操作过的对象（对话、部署……），来自 store/recent.ts */}
         {!collapsed && recent.length > 0 && (

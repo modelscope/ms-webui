@@ -9,6 +9,8 @@ import { Button } from '@/components/ui/button';
 import { MODULES } from '@/theme/modules';
 import { listPlugins, savePlugin } from '@/api/plugins';
 import { useT } from '@/i18n';
+import { useSettings } from '@/settings/SettingsContext';
+import { Tooltip, TooltipContent, TooltipTrigger } from '@/components/ui/tooltip';
 
 /**
  * 类型标签候选：swift 插件扩展点的常用 kind——PluginRegistry 内置 kind（reward/prm/
@@ -35,10 +37,12 @@ const TAG_OPTIONS = [
  * 与脚本模块的 NewPage 同壳（ConfigFormShell：返回键/页头/宽列全自动）。
  *
  * id 是主键：编辑态只读（改名等于新增一份登记）；保存成功回列表。
+ * 展览模式下保存是写接口（服务端 403），保存按钮置灰悬停说明。
  */
 export function PluginsNewPage() {
   const { t } = useT();
   const navigate = useNavigate();
+  const { mode } = useSettings();
   const { id: editId } = useParams();
   const [id, setId] = useState('');
   const [source, setSource] = useState('');
@@ -107,9 +111,22 @@ export function PluginsNewPage() {
       fields={[]}
       onSubmit={() => void submit()}
       actions={
-        <Button onClick={() => void submit()} disabled={saving || (!!editId && !source)}>
-          {t('common.save')}
-        </Button>
+        /* 展览模式保存置灰：登记写运行机器共享面，服务端已 403；直连
+         * /plugins/new 的 URL 也要拦住（列表页入口置灰是第一道）。 */
+        mode === 'expo' ? (
+          <Tooltip>
+            <TooltipTrigger asChild>
+              <span className="inline-flex cursor-not-allowed">
+                <Button disabled>{t('common.save')}</Button>
+              </span>
+            </TooltipTrigger>
+            <TooltipContent>{t('pg.expoDisabled')}</TooltipContent>
+          </Tooltip>
+        ) : (
+          <Button onClick={() => void submit()} disabled={saving || (!!editId && !source)}>
+            {t('common.save')}
+          </Button>
+        )
       }
       sections={[
         {

@@ -1,7 +1,7 @@
 /**
  * 编排实验的 TrainBench 后端客户端。
  *
- * 后端是 vite 中间件的 flows 持久层（~/.swift/flows.json）：脚手架只是
+ * 后端是 vite 中间件的 flows 持久层（~/.trainbench/flows.json）：脚手架只是
  * 新建时的初始状态，实验本体（画布 nodes/edges/frames + 名称）落盘、
  * 跨浏览器刷新与 dev server 重启存活。
  */

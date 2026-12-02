@@ -55,6 +55,7 @@ function paramRows(tasks: TrainTaskInfo[]): ParamRow[] {
     { key: 'external_plugins', get: (t) => t.plugins },
     { key: 'gpus', get: (t) => t.gpus },
     { key: 'gpu_count', get: (t) => t.gpuCount },
+    { key: 'ray_address', get: (t) => t.rayAddress },
     { key: 'extra_args', get: (t) => t.extraArgs },
   ];
   /* params 键并集（含 rl_type，但 fixed 已单独列一行——并集里剔除避免重复） */

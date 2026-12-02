@@ -50,6 +50,7 @@ export function SearchSelect({
   allowCustom = true,
   display,
   onEditingChange,
+  searchOnly = false,
 }: {
   value: string;
   onChange: (v: string) => void;
@@ -67,6 +68,11 @@ export function SearchSelect({
   display?: string;
   /** 聚焦/键入时为 true，选中候选或失焦为 false（面板据此暂停远端探测）。 */
   onEditingChange?: (editing: boolean) => void;
+  /**
+   * true = 纯搜索形态：候选清单太大（如上千个 hub 模型），空输入弹全量前 50 条
+   * 只是噪音——聚焦不弹下拉、清空输入即收起，键入后才展示按输入过滤的搜索结果。
+   */
+  searchOnly?: boolean;
 }) {
   const [open, setOpen] = useState(false);
   const rootRef = useRef<HTMLDivElement>(null);
@@ -94,6 +100,8 @@ export function SearchSelect({
   };
 
   const openMenu = () => {
+    /* 纯搜索形态：空输入没有可展示的「搜索结果」，聚焦不弹（键入后 onChange 再开） */
+    if (searchOnly && !value.trim()) return;
     setRect(inputRef.current?.getBoundingClientRect() ?? null);
     setOpen(true);
     document.addEventListener('mousedown', closeOnOutside);
@@ -143,7 +151,8 @@ export function SearchSelect({
         }}
         className="h-8 text-[13px]"
       />
-      {open && filtered.length > 0 && rect && createPortal(
+      {/* searchOnly 下输入被删光时一并收起（open 状态留着，再键入即恢复展示搜索结果） */}
+      {open && filtered.length > 0 && rect && (!searchOnly || !!value.trim()) && createPortal(
         <div
           ref={panelRef}
           className="bg-popover border-border fixed z-50 max-h-64 overflow-auto rounded-md border shadow-md"

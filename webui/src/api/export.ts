@@ -3,7 +3,7 @@
  *
  * 后端是 vite dev server 的任务执行器（见 vite.config.ts）：一个导出任务 =
  * 一次 `swift export` 子进程（LoRA 合并 / 量化 / 推送 Hub 的组合），attached
- * 生命周期与部署/评测同构。产物落 ~/.swift/export/<id>/output/，完成后浅层
+ * 生命周期与部署/评测同构。产物落 ~/.trainbench/export/<id>/output/，完成后浅层
  * 扫描进 artifacts 供详情页展示。
  */
 

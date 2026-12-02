@@ -1,7 +1,7 @@
 /**
  * System 提示词库：对话页的基础 system 与「研究」胶囊的 system 都从这里取。
  *
- * 状态本体存在全局设置里（Settings.systemPrompts，机器侧 ~/.swift/trainbench-settings.json），
+ * 状态本体存在全局设置里（Settings.systemPrompts，机器侧 ~/.trainbench/trainbench-settings.json），
  * 本文件只提供类型、两条预设和纯函数——不再自带存储。
  */
 
@@ -36,9 +36,9 @@ const DEFAULT_PROMPT: SystemPrompt = {
 /** 预设：Research 协助（英文；研究胶囊的默认绑定） */
 const RESEARCH_PROMPT: SystemPrompt = {
   id: 'research',
-  name: 'Research',
+  name: 'Auto Research',
   text: [
-    'You are a Research assistant running on a Linux workstation inside the swift workbench.',
+    'You are an Auto Research assistant running on a Linux workstation inside the swift workbench.',
     'Your job is to help design, run, and analyze ML experiments end to end: propose hypotheses and',
     'experiment plans, prepare data and training scripts, launch and monitor runs, inspect logs and',
     'artifacts, and summarize results with concrete numbers.',
@@ -59,11 +59,18 @@ const LEGACY_RESEARCH_PROMPT_ID = 'auto-research';
 /** default 预设改名（'通用助手' → '通用'）前的旧显示名：仍是出厂原名的历史副本据此升级 */
 const LEGACY_DEFAULT_PROMPT_NAME = '通用助手';
 
-/** 改名前落盘的旧预设副本：旧 id 直命中，或已是新 id 但正文仍是旧文案（早期迁移只换过 id） */
+/*
+ * 改名前落盘的旧预设副本：旧 id 直命中，或已是新 id 但正文仍是历史文案
+ * （早期迁移只换过 id）——两个正文形态都算：auto-research 时代原文、以及
+ * 那轮只换 id 时保留的 'You are a Research assistant' 原文。命中即整体
+ * 替换为出厂形态（name + text 一起对齐 Auto Research），用户改过的正文
+ * 不含特征、天然保留。
+ */
 function isLegacyResearchCopy(p: SystemPrompt): boolean {
   return (
     p.id === LEGACY_RESEARCH_PROMPT_ID ||
-    (p.id === RESEARCH_PROMPT.id && p.text.includes('auto-research'))
+    (p.id === RESEARCH_PROMPT.id &&
+      (p.text.includes('auto-research') || p.text.includes('You are a Research assistant')))
   );
 }
 
