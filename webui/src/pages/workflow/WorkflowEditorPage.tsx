@@ -231,7 +231,7 @@ const VIEWS = [
  */
 export function WorkflowEditorPage() {
   const mod = MODULES.workflow;
-  const { settings, update } = useSettings();
+  const { settings, update, mode } = useSettings();
   const { t } = useT();
   const navigate = useNavigate();
   /** 路由上的实验 id（/workflow/:id/edit）。/workflow/new 没有它：脚手架即初始画布，保存时才落第一条记录 */
@@ -466,6 +466,15 @@ export function WorkflowEditorPage() {
     : gpuSel.mode === 'remote'
       ? { mode: 'remote', server_url: gpuSel.serverUrl.trim(), server_api_key: gpuSel.serverApiKey.trim() }
       : { mode: 'local', cards: gpuSel.cards };
+
+  /* 展览模式锁档：local 档整档不可选（服务端档位守卫同样会拒），落盘图
+   * 或会话快照恢复出的 local 声明在挂载时收敛到集群档。依赖只挂 mode，
+   * 一次性收敛不持续强制——之后用户手动切档不会被拉回。 */
+  useEffect(() => {
+    if (mode === 'expo') {
+      setGpuSel((s) => (s.mode === 'local' ? { ...s, mode: 'cluster' } : s));
+    }
+  }, [mode]);
 
   /** 画布三件套 + 资源声明的持久化形态（frames 为空时不带键；version 写画布真实版本——
    * 未升级的旧图存回去仍是旧版本，重读时升级流会再次接管，而不是被盖成 v5） */
@@ -1387,7 +1396,8 @@ export function WorkflowEditorPage() {
                 {t('wf.globalConfigHint')}
               </p>
               <div className="mt-2">
-                <GpuPicker value={gpuSel} onChange={setGpuSel} allowRemote />
+                {/* 展览模式锁档：本机选卡档不展示（收敛 effect + 服务端守卫双保险） */}
+                <GpuPicker value={gpuSel} onChange={setGpuSel} allowRemote allowLocal={mode !== 'expo'} />
                 {gpuSel.mode === 'cluster' && (
                   <label className="mt-2.5 block">
                     <span className="text-muted-foreground mb-1 block text-xs">{t('wf.clusterAddress')}</span>

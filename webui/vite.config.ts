@@ -6033,6 +6033,20 @@ function swiftApiPlugin(): Plugin {
         }
       });
 
+/* 展览模式的编排档位守卫：local（本机选卡规划 DeviceGroup）与空地址
+ * cluster（留空 = 任务内在展览机起独立 ray 集群）都会吃展览机资源，
+ * 一律拒；带外部集群地址的 cluster 与 remote（引擎全是 served objects）
+ * 放行——判据与训练「仅 mode=remote」同源（能否逃逸出展览机），编排
+ * 多一条真正的 ray 集群通道。prewarm 与运行提交共用本守卫：预热 spawn
+ * 的就是同一个会话进程。resource 段缺省按 local 拦（没声明资源 = 必然
+ * 要本机规划）。 */
+function expoWorkflowBlocked(graph: { resource?: { mode?: unknown; cluster_address?: unknown } }): boolean {
+  const resource = graph?.resource;
+  const mode = String(resource?.mode ?? 'local');
+  return mode === 'local'
+    || (mode === 'cluster' && !String(resource?.cluster_address ?? '').trim());
+}
+
       server.middlewares.use('/api/workflow', async (req, res) => {
         try {
           const url = new URL(req.url ?? '/', 'http://local');
@@ -6151,6 +6165,12 @@ function swiftApiPlugin(): Plugin {
               res.end(JSON.stringify({ error: '画布声明不完整：需要至少一个节点' }));
               return;
             }
+            if (launchMode() === 'expo' && expoWorkflowBlocked(graph)) {
+              res.statusCode = 403;
+              res.setHeader('Content-Type', 'application/json');
+              res.end(JSON.stringify({ error: '展览模式仅支持 ray 集群或 remote 的编排' }));
+              return;
+            }
             const session = ensureSession(key, graph);
             res.setHeader('Content-Type', 'application/json');
             res.end(JSON.stringify({ id: session.id, state: session.state }));
@@ -6167,6 +6187,13 @@ function swiftApiPlugin(): Plugin {
               res.statusCode = 400;
               res.setHeader('Content-Type', 'application/json');
               res.end(JSON.stringify({ error: '画布声明不完整：需要至少一个节点' }));
+              return;
+            }
+            /* 档位守卫先于 ensureSession：被拒档位绝不能把会话进程 spawn 出来 */
+            if (launchMode() === 'expo' && expoWorkflowBlocked(graph)) {
+              res.statusCode = 403;
+              res.setHeader('Content-Type', 'application/json');
+              res.end(JSON.stringify({ error: '展览模式仅支持 ray 集群或 remote 的编排' }));
               return;
             }
             const target = String(body?.target ?? '').trim() || undefined;
