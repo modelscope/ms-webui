@@ -7,6 +7,7 @@ import { EngineApprovalCard } from '@/components/EngineApprovalCard';
 import { SegmentedControl } from '@/components/FormField';
 import { Button } from '@/components/ui/button';
 import { Input } from '@/components/ui/input';
+import { Select, SelectContent, SelectItem, SelectTrigger, SelectValue } from '@/components/ui/select';
 import { Textarea } from '@/components/ui/textarea';
 import type { GraphEdge, GraphFrame, GraphNode } from './nodeTypes';
 import { NODE_TYPES, nodeDefOf, nodeDisplayName, nodeLabel } from './nodeTypes';
@@ -274,6 +275,24 @@ export function NodeInspector({
                           value={p.value}
                           onChange={(e) => onParamChange(node.id, i, e.target.value)}
                         />
+                      ) : p.options?.length ? (
+                        /* registry 声明了枚举的参数（数据格式、损失 kind、估计器…）给下拉：
+                         * 手敲字面量既容易拼错，也看不出有哪些合法值 */
+                        <Select
+                          value={p.value}
+                          onValueChange={(v) => onParamChange(node.id, i, v)}
+                        >
+                          <SelectTrigger className="h-8 w-full">
+                            <SelectValue />
+                          </SelectTrigger>
+                          <SelectContent>
+                            {p.options.map((o) => (
+                              <SelectItem key={o} value={o}>
+                                {o}
+                              </SelectItem>
+                            ))}
+                          </SelectContent>
+                        </Select>
                       ) : (
                         <Input
                           className="h-8"

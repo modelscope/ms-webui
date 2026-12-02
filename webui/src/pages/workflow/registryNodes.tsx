@@ -78,6 +78,7 @@ function paramFromRegistry(p: RegistryParam): NodeParam {
     label: p.name,
     value: defaultToText(p.default),
     ptype: p.type,
+    options: p.options?.length ? p.options.map((o) => String(o)) : undefined,
     group: p.group ? (GROUP_KEYS[p.group] ?? (p.group as MessageKey)) : undefined,
   };
 }
