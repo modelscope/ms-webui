@@ -3176,6 +3176,12 @@ interface ResearchSession {
   lastStallAt?: number;
   /** 已推过失联事件的 taskId（train:xxx / eval:xxx）：真失联也只报一次，防模型处理前每拍重推轰炸 */
   lostNotified?: string[];
+  /*
+   * 终态脚本保存提醒已推过的标志：注入点共四处（watcher 的 pass/budget 事件、
+   * PATCH 的预算兜底与终态迁移钩子），本标志保证同一研究会话终态只提醒一次——
+   * watcher 路径的提醒在事件里，模型补账 PATCH 若再命中钩子会借回执复读链接。
+   */
+  saveReminded?: boolean;
   createdAt: string;
   /** 最近活动时间（事件推入/状态记账与跃迁/改绑维护时刷新；取走事件不刷）；列表按它倒序，缺省兜底 createdAt */
   updatedAt?: string;
@@ -3240,6 +3246,11 @@ function mutateResearch(
  * 脚本才拼这段——模型在总结末尾提醒用户去研究详情的「脚本」页签勾选保存，
  * 并附直达锚链接（#scripts 让详情页滚到脚本面板而非落在页头）。这是给模型
  * 的回合指令（借模型之口提醒，只在终态推一次），不是 UI-only 通知。
+ *
+ * 注入点共四处：watcher 收口的 pass/budget 事件（总结生成前的通道）、PATCH
+ * 的预算兜底与终态迁移钩子——后两者覆盖 custom 判分 + run_script 的模型自驱
+ * 研究（不经 watcher 收口，update_research 直接置终态），提醒只能借工具回执
+ * 送达。saveReminded 标志防同一终态双份提醒。
  */
 function scriptSaveReminder(sessionId: string): string {
   const has = [...scriptTasks.values()].some((t) => t.researchId === sessionId);
@@ -3760,25 +3771,29 @@ async function finalizeResearchIteration(
     if (target) target.score = score;
   });
   if (researchScorePasses(score, session.evalPlan)) {
+    const saveReminder = scriptSaveReminder(session.id);
     await pushResearchEvent(
       session.id,
       'pass',
-      `${label}：${session.evalPlan.metric.metricName} = ${score}${delta}，达到阈值 ${session.evalPlan.threshold}。研究达标——总结成果（最终 checkpoint 路径、各轮分数、数据版本谱系）给用户；可用 deploy_checkpoint 把最佳 checkpoint 直接部署成可对话服务（LoRA 免合并）或 export_checkpoint 固化/推 Hub，并用 update_research 置 done。${scriptSaveReminder(session.id)}`,
+      `${label}：${session.evalPlan.metric.metricName} = ${score}${delta}，达到阈值 ${session.evalPlan.threshold}。研究达标——总结成果（最终 checkpoint 路径、各轮分数、数据版本谱系）给用户；可用 deploy_checkpoint 把最佳 checkpoint 直接部署成可对话服务（LoRA 免合并）或 export_checkpoint 固化/推 Hub，并用 update_research 置 done。${saveReminder}`,
     );
     await mutateResearch(session.id, (s) => {
       s.status = 'done';
+      if (saveReminder) s.saveReminded = true;
     });
     return;
   }
   const usedIter = session.iterations.length;
   if (usedIter >= session.budget.maxIterations) {
+    const saveReminder = scriptSaveReminder(session.id);
     await pushResearchEvent(
       session.id,
       'budget',
-      `${label}：${session.evalPlan.metric.metricName} = ${score}${delta}，未达阈值 ${session.evalPlan.threshold}，且预算（${usedIter}/${session.budget.maxIterations} 轮）已用尽。停止迭代，向用户汇报各轮分数与判断（是数据问题还是方案上限），并用 update_research 置 escalated。${scriptSaveReminder(session.id)}`,
+      `${label}：${session.evalPlan.metric.metricName} = ${score}${delta}，未达阈值 ${session.evalPlan.threshold}，且预算（${usedIter}/${session.budget.maxIterations} 轮）已用尽。停止迭代，向用户汇报各轮分数与判断（是数据问题还是方案上限），并用 update_research 置 escalated。${saveReminder}`,
     );
     await mutateResearch(session.id, (s) => {
       s.status = 'escalated';
+      if (saveReminder) s.saveReminded = true;
     });
     return;
   }
@@ -7327,6 +7342,8 @@ if (req.method === 'POST' && !seg0) {
             let prevStatus: ResearchSession['status'] | undefined;
             const updated = await mutateResearch(seg0, (s) => {
               prevStatus = s.status;
+              /* 应用前的迭代快照：回调末尾据此识别本次 PATCH 新记的分（落事件史用） */
+              const prevIters = s.iterations;
               /* 唤醒绑定改绑：研究常被换会话/换列续跑，绑定点跟随最近一次维护动作
                * （update_research 工具自动附带当前 conv/model），事件才不会投到
                * 已被弃置的旧会话——那正是「研究停摆、只能手动发继续」的形态 */
@@ -7384,6 +7401,44 @@ if (req.method === 'POST' && !seg0) {
                   ...(Array.isArray(tc.plugins) ? { plugins: tc.plugins.map(String).filter(Boolean) } : {}),
                 };
               }
+              /*
+               * 全自驱研究的事件流骨架：custom 判分 + run_script 形态不经 watcher
+               * 收口（对 script-* watcher 直接放手），事件流原本一条不剩——模型经
+               * 本端点的记分与状态迁移落成事件史，研究页事件流才有骨架可看。
+               * 只进 eventLog 不进 events 唤醒队列：模型自己的维护动作不需要唤醒
+               * 自己（推队列会让 turnTimer 为它再起一轮回合）。watcher 记分走自己
+               * 的 mutateResearch 不经 PATCH，模型整组回传时原样带回同值 → 天然
+               * 无双记；score 回退成缺省（整组回传与 watcher 记分的竞态伪影）不算
+               * 记分，不落事件。
+               */
+              const prevByIndex = new Map(prevIters.map((it) => [it.index, it]));
+              const pushLog = (kind: string, text: string) => {
+                s.eventLog.push({ at: researchNow(), kind, text });
+                if (s.eventLog.length > 200) s.eventLog.splice(0, s.eventLog.length - 200);
+              };
+              for (const it of s.iterations) {
+                const prev = prevByIndex.get(it.index);
+                if (typeof it.score !== 'number' || (prev && prev.score === it.score)) continue;
+                const threshold = s.evalPlan.threshold;
+                const verdict = Number.isFinite(threshold)
+                  ? `（阈值 ${threshold}，${
+                      s.evalPlan.direction === 'lower'
+                        ? it.score <= threshold
+                          ? '达标'
+                          : '未达标'
+                        : it.score >= threshold
+                          ? '达标'
+                          : '未达标'
+                    }）`
+                  : '';
+                const note = (it.note ?? '').trim();
+                pushLog(
+                  'record',
+                  `记分：迭代 ${it.index} = ${it.score}${verdict}` +
+                    (note ? ` · ${note.slice(0, 80)}${note.length > 80 ? '…' : ''}` : ''),
+                );
+              }
+              if (s.status !== prevStatus) pushLog('status', `状态：${prevStatus} → ${s.status}`);
             });
             if (!updated) {
               res.statusCode = 404;
@@ -7406,18 +7461,44 @@ if (req.method === 'POST' && !seg0) {
               updated.status !== 'stopped' &&
               updated.iterations.length >= updated.budget.maxIterations
             ) {
+              const saveReminder = scriptSaveReminder(seg0);
               sessionOut =
                 (await mutateResearch(seg0, (s) => {
                   s.status = 'escalated';
+                  if (saveReminder) s.saveReminded = true;
                 })) ?? updated;
               await pushResearchEvent(
                 seg0,
                 'budget',
-                `预算兜底：迭代已记 ${updated.iterations.length}/${updated.budget.maxIterations} 轮，预算用尽。不要再开新一轮（start_train）；在飞的任务照常跑完，评测结束后读分，向用户总结各轮分数与判断，并用 update_research 补记结论。${scriptSaveReminder(seg0)}`,
+                `预算兜底：迭代已记 ${updated.iterations.length}/${updated.budget.maxIterations} 轮，预算用尽。不要再开新一轮（start_train）；在飞的任务照常跑完，评测结束后读分，向用户总结各轮分数与判断，并用 update_research 补记结论。${saveReminder}`,
               );
             }
+            /*
+             * 终态保存提醒钩子：模型自驱研究（custom 判分 + run_script 全程
+             * run_script）不经 watcher 的 pass/budget 收口，update_research 直接
+             * 置终态——提醒借工具回执送达，模型当轮回复即可带链接。仅命中
+             * 「非终态 → done/escalated」迁移；prevStatus 已终态（watcher 先收口）、
+             * saveReminded 已置（budget 兜底刚推过提醒）或本研究无关联脚本时
+             * 都不推，终态只提醒一次。stopped 无总结回合，不在提醒范围。
+             */
+            let scriptSaveHint: string | undefined;
+            if (
+              prevStatus &&
+              prevStatus !== 'done' &&
+              prevStatus !== 'escalated' &&
+              prevStatus !== 'stopped' &&
+              (sessionOut.status === 'done' || sessionOut.status === 'escalated') &&
+              !sessionOut.saveReminded
+            ) {
+              scriptSaveHint = scriptSaveReminder(seg0) || undefined;
+              if (scriptSaveHint) {
+                sessionOut = (await mutateResearch(seg0, (s) => {
+                  s.saveReminded = true;
+                })) ?? sessionOut;
+              }
+            }
             res.setHeader('Content-Type', 'application/json');
-            res.end(JSON.stringify({ session: sessionOut }));
+            res.end(JSON.stringify({ session: sessionOut, scriptSaveHint }));
             return;
           }
           /*
