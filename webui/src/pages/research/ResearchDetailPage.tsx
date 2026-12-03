@@ -4,6 +4,7 @@ import { MetaCell, TaskDetailShell } from '@/components/TaskDetailShell';
 import { MODULES } from '@/theme/modules';
 import type { TaskItem } from '@/mock/types';
 import { getResearch, listResearch, updateResearch, stopResearch, type ResearchSession } from '@/api/research';
+import { useTrCtx, useTrMap } from '@/hooks/useTrCtx';
 import { EVAL_MODE_LABELS, EventLogPanel, IterationsPanel, ScorePanel, ScriptsPanel } from './panels';
 import { useT } from '@/i18n';
 import { researchTaskItem } from './ResearchListPage';
@@ -18,6 +19,17 @@ export function ResearchDetailPage({ tab }: { tab: 'iterations' | 'events' | 'sc
   const { id } = useParams();
   const [tasks, setTasks] = useState<TaskItem[]>([]);
   const [session, setSession] = useState<ResearchSession | null>(null);
+  /*
+   * 数据面翻译上下文（面板数据/标题/goal）：研究页没有模型选择器，用
+   * 共用 hook 取全局 AI 模型记忆；清单不可达时保持空，显示原文。
+   * hooks 全在下方早返回之前。
+   */
+  const trCtx = useTrCtx();
+  /* 研究目标全文的显示层翻译：与面板数据同一批量协议与全站缓存；trCtx 空则保持原文 */
+  const goalTr = useTrMap(session?.goal ? [session.goal] : [], trCtx);
+  /* 列表/页头标题（AI 取的中文短名/旧会话回落 goal）显示层翻译：按原文
+   * 键填 labelTr，搜索/预填/确认弹窗都跟界面语言走 */
+  const nameTr = useTrMap(tasks.filter((x) => x.nameTr !== false).map((x) => x.label), trCtx);
 
   const refresh = useCallback(async () => {
     try {
@@ -52,24 +64,27 @@ export function ResearchDetailPage({ tab }: { tab: 'iterations' | 'events' | 'sc
     };
   }, [id]);
 
+  /* 标题译文注入（labelTr）：Shell 内标题渲染消费，未翻回落 label 原文 */
+  const viewTasks = tasks.map((x) => ({ ...x, labelTr: nameTr.get(x.label) }));
+
   if (!id) return null;
   if (!session) {
     return (
-      <TaskDetailShell module={MODULES.research} tasks={tasks} tabs={[]} activeTab={tab} onRefresh={refresh} />
+      <TaskDetailShell module={MODULES.research} tasks={viewTasks} tabs={[]} activeTab={tab} onRefresh={refresh} />
     );
   }
 
   const tabs = [
-    { key: 'iterations', label: t('rs.iterationsTab'), content: <IterationsPanel s={session} /> },
-    { key: 'events', label: t('rs.eventsTab'), content: <EventLogPanel s={session} /> },
+    { key: 'iterations', label: t('rs.iterationsTab'), content: <IterationsPanel s={session} trCtx={trCtx} /> },
+    { key: 'events', label: t('rs.eventsTab'), content: <EventLogPanel s={session} trCtx={trCtx} /> },
     { key: 'scores', label: t('rs.scoresTab'), content: <ScorePanel s={session} /> },
-    { key: 'scripts', label: t('rs.scriptsTab'), content: <ScriptsPanel s={session} /> },
+    { key: 'scripts', label: t('rs.scriptsTab'), content: <ScriptsPanel s={session} trCtx={trCtx} /> },
   ];
 
   return (
     <TaskDetailShell
       module={MODULES.research}
-      tasks={tasks}
+      tasks={viewTasks}
       tabs={tabs}
       activeTab={tab}
       onRefresh={refresh}
@@ -96,7 +111,7 @@ export function ResearchDetailPage({ tab }: { tab: 'iterations' | 'events' | 'sc
           <div className="min-w-0 basis-full">
             <div className="text-muted-foreground mb-1 text-xs">{t('rs.goal')}</div>
             <div className="text-foreground text-[13.5px] leading-5 whitespace-pre-wrap break-words">
-              {session.goal}
+              {goalTr.get(session.goal) ?? session.goal}
             </div>
           </div>
           <MetaCell

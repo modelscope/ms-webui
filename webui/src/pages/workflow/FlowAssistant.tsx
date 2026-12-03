@@ -5,6 +5,7 @@ import { EngineApprovalCard } from '@/components/EngineApprovalCard';
 import { AiChatPanel } from '@/components/AiChatPanel';
 import { Sheet, SheetContent, SheetHeader, SheetTitle } from '@/components/ui/sheet';
 import { useChats } from '@/store/chats';
+import { useTrMap } from '@/hooks/useTrCtx';
 import type { GraphEdge, GraphFrame, GraphNode } from './nodeTypes';
 import type { AiAction, FlowMessage } from './aiAssist';
 import { describeAction, flowIntro, useFlowAiChat } from './aiAssist';
@@ -63,7 +64,7 @@ export function FlowAssistant({
 }) {
   const [draft, setDraft] = useState('');
   const running = runState === 'running';
-  const { t } = useT();
+  const { t, locale } = useT();
   const chats = useChats();
   const {
     messages, setMessages, streaming, send, stop, convId, switchConv,
@@ -87,6 +88,13 @@ export function FlowAssistant({
     }
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [open, messages.length]);
+
+  /* 会话切换下拉的会话名显示层翻译：执行模型与本面回合提交同口径
+   * （model 空时不翻，保持原文） */
+  const titleTr = useTrMap(
+    chats.filter((c) => c.page === 'workflow' || c.id === convId).map((c) => c.title),
+    model ? { locale, model, apiKey } : null,
+  );
 
   const sendNow = () => {
     const text = draft.trim();
@@ -146,7 +154,7 @@ export function FlowAssistant({
                  清单里的（首页 AI 创建带来的续聊）补一项，切走后还能切回 */
               ...chats
                 .filter((c) => c.page === 'workflow' || c.id === convId)
-                .map((c) => ({ value: c.id, label: c.title })),
+                .map((c) => ({ value: c.id, label: titleTr.get(c.title) ?? c.title })),
             ]}
             disabled={streaming}
             className="text-muted-foreground h-7 flex-1 gap-1.5 truncate border-0 px-2 text-xs shadow-none"

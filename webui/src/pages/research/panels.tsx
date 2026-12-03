@@ -9,7 +9,17 @@ import { listScripts, setScriptSaved, type ScriptTaskInfo } from '@/api/scripts'
 import { LineChart } from '@/components/charts/LineChart';
 import { logo } from '@/theme/theme';
 import { useT, type MessageKey } from '@/i18n';
+import type { PanelTrCtx } from '@/api/translate';
+import { useTrMap } from '@/hooks/useTrCtx';
 import type { ResearchIteration, ResearchSession } from '@/api/research';
+
+/*
+ * 面板数据文本的显示层翻译上下文：与对话历史同一翻译通道（translate.ts，
+ * 译文缓存键=语种+原文哈希，跨面板共享命中）。研究页无模型选择器，由
+ * 页面层供给执行模型（全局 AI 模型记忆优先）；null = 无可用模型，面板
+ * 显示原文。
+ */
+export type { PanelTrCtx } from '@/api/translate';
 
 /** 评测时机的展示文案（研究页元信息与对话页研究面板共用）：i18n key，渲染处 t() */
 export const EVAL_MODE_LABELS: Record<ResearchSession['evalPlan']['mode'], MessageKey> = {
@@ -19,8 +29,14 @@ export const EVAL_MODE_LABELS: Record<ResearchSession['evalPlan']['mode'], Messa
 };
 
 /** 研究记录：轮次 / 数据版本 / 训练任务 / 评分 / Δ / 注记。Δ 相对上一个有分数的迭代 */
-export function IterationsPanel({ s }: { s: ResearchSession }) {
+export function IterationsPanel({ s, trCtx }: { s: ResearchSession; trCtx: PanelTrCtx | null }) {
   const { t } = useT();
+  /* 注记列显示层翻译：与概括列/事件文本同一批量协议与全站缓存；trCtx 空
+   * 则保持原文 */
+  const noteTr = useTrMap(
+    s.iterations.map((it) => it.note).filter((v): v is string => !!v && !!v.trim()),
+    trCtx,
+  );
   if (!s.iterations.length) {
     return (
       <div className="text-muted-foreground border-border border border-dashed py-12 text-center text-sm">
@@ -68,7 +84,7 @@ export function IterationsPanel({ s }: { s: ResearchSession }) {
                   >
                     {delta === undefined ? '—' : `${delta >= 0 ? '+' : ''}${delta.toFixed(4)}`}
                   </td>
-                  <td className="text-muted-foreground">{it.note ?? '—'}</td>
+                  <td className="text-muted-foreground">{it.note ? (noteTr.get(it.note) ?? it.note) : '—'}</td>
                 </tr>
               );
             })}
@@ -120,8 +136,8 @@ export function ScorePanel({ s }: { s: ResearchSession }) {
  * 勾不勾的参考；停止与日志在脚本详情页，脚本名/名字即入口链接。2s 轮询与
  * 列表页同节奏，只在 Tab 激活时挂载（Shell 只渲染当前 Tab 内容）。
  */
-export function ScriptsPanel({ s }: { s: ResearchSession }) {
-  const { t } = useT();
+export function ScriptsPanel({ s, trCtx }: { s: ResearchSession; trCtx: PanelTrCtx | null }) {
+  const { t, locale } = useT();
   const [scripts, setScripts] = useState<ScriptTaskInfo[]>([]);
 
   useEffect(() => {
@@ -141,6 +157,12 @@ export function ScriptsPanel({ s }: { s: ResearchSession }) {
       clearInterval(timer);
     };
   }, [s.id]);
+
+  /* 概括列显示层翻译：经同一批量协议翻，复用全站译文缓存；trCtx 空则保持原文 */
+  const summaryTr = useTrMap(
+    scripts.map((x) => x.summary).filter((v): v is string => !!v && !!v.trim()),
+    trCtx,
+  );
 
   /* 保存开关：乐观落勾（轮询下一帧带 server 真值），写盘失败回滚并报错 */
   const toggleSave = (x: ScriptTaskInfo, saved: boolean) => {
@@ -189,8 +211,9 @@ export function ScriptsPanel({ s }: { s: ResearchSession }) {
                       {x.name ?? fileName}
                     </Link>
                   </td>
-                  {/* 概括 = 脚本头注释（后端提取），保存与否的参考；无注释回落参数清单 */}
-                  <td className="text-muted-foreground">{x.summary ?? '—'}</td>
+                  {/* 概括 = 脚本头注释（后端提取），保存与否的参考；无注释回落参数清单。
+                   * 显示层翻译：按当前界面语言换译文（trCtx 空保持原文） */}
+                  <td className="text-muted-foreground">{x.summary ? (summaryTr.get(x.summary) ?? x.summary) : '—'}</td>
                   <td className="font-mono text-[12.5px] break-all">{x.script}</td>
                   <td className="font-mono text-[12.5px] break-all">{x.args.length ? x.args.join(' ') : '—'}</td>
                   <td className="text-muted-foreground tabular">{x.startedAt}</td>
@@ -216,9 +239,17 @@ export function ScriptsPanel({ s }: { s: ResearchSession }) {
   );
 }
 
+/* 事件类别徽标跟界面语言：未知 kind 回落原枚举（server 端新增类别时前端不炸） */
+const KIND_LABEL: Record<string, MessageKey> = {
+  status: 'rs.evKindStatus',
+  record: 'rs.evKindRecord',
+};
+
 /** 事件流：只增历史（对话页消费唤醒队列不删它），最新在上 */
-export function EventLogPanel({ s }: { s: ResearchSession }) {
+export function EventLogPanel({ s, trCtx }: { s: ResearchSession; trCtx: PanelTrCtx | null }) {
   const { t } = useT();
+  /* 事件流文本显示层翻译：与注记/概括列同一批量协议与全站缓存；trCtx 空则保持原文 */
+  const eventTr = useTrMap(s.eventLog.map((e) => e.text).filter((v) => !!v.trim()), trCtx);
   if (!s.eventLog.length) {
     return (
       <div className="text-muted-foreground border-border border border-dashed py-12 text-center text-sm">
@@ -232,8 +263,12 @@ export function EventLogPanel({ s }: { s: ResearchSession }) {
         {[...s.eventLog].reverse().map((e, i) => (
           <div key={`${e.at}-${i}`} className="border-border/60 flex items-start gap-3 border-b py-2 last:border-b-0">
             <span className="text-muted-foreground tabular flex-none font-mono text-[12px]">{e.at}</span>
-            <span className="text-muted-foreground flex-none font-mono text-[12px]">[{e.kind}]</span>
-            <span className="text-foreground min-w-0 flex-1 text-[13px] leading-5 break-all">{e.text}</span>
+            <span className="text-muted-foreground flex-none font-mono text-[12px]">
+              [{KIND_LABEL[e.kind] ? t(KIND_LABEL[e.kind]) : e.kind}]
+            </span>
+            <span className="text-foreground min-w-0 flex-1 text-[13px] leading-5 break-all">
+              {eventTr.get(e.text) ?? e.text}
+            </span>
           </div>
         ))}
       </div>

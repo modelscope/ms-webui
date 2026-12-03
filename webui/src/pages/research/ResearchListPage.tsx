@@ -3,6 +3,7 @@ import { TaskListPage } from '@/components/TaskListPage';
 import { MODULES } from '@/theme/modules';
 import type { TaskItem } from '@/mock/types';
 import { listResearch, updateResearch, stopResearch, deleteResearch, type ResearchSummary } from '@/api/research';
+import { useTrCtx, useTrMap } from '@/hooks/useTrCtx';
 import { useT } from '@/i18n';
 
 /**
@@ -26,6 +27,8 @@ export function researchTaskItem(s: ResearchSummary): TaskItem {
     label: s.name || s.goal,
     /* 用户显式名：改名弹窗预填（无 name 的旧会话预填回落 label，不清空已取短名） */
     name: s.name,
+    /* 标题翻译豁免判定：AI 取的短名（含旧数据无标记）参与翻译；用户改过名不翻 */
+    nameTr: s.nameBy !== 'user',
     status: stalled ? 'IDLE' : active ? 'RUNNING' : 'DONE',
     createdAt: s.createdAt,
     runner: 'local',
@@ -40,6 +43,10 @@ export function researchTaskItem(s: ResearchSummary): TaskItem {
 export function ResearchListPage() {
   const { t } = useT();
   const [tasks, setTasks] = useState<TaskItem[]>([]);
+  const trCtx = useTrCtx();
+  /* 列表标题（AI 取的中文短名/旧会话回落 goal）显示层翻译：按原文键填
+   * labelTr，搜索/改名预填/操作确认都跟界面语言走 */
+  const nameTr = useTrMap(tasks.filter((x) => x.nameTr !== false).map((x) => x.label), trCtx);
 
   const refresh = useCallback(async () => {
     try {
@@ -58,7 +65,7 @@ export function ResearchListPage() {
   return (
     <TaskListPage
       module={MODULES.research}
-      tasks={tasks}
+      tasks={tasks.map((x) => ({ ...x, labelTr: nameTr.get(x.label) }))}
       options={{
         sourceLabel: t('rs.sourceModel'),
         onRefresh: refresh,

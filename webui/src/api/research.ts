@@ -68,6 +68,8 @@ export interface ResearchSession {
   modelId: string;
   /** 研究短名（AI 在 create_research 时取）；缺省回落 goal 展示 */
   name?: string;
+  /** 短名来源：ai=AI 初始取名（翻译）；user=改名（UI 或 AI 代改，豁免翻译） */
+  nameBy?: 'ai' | 'user';
   goal: string;
   baseModel: string;
   dataDir: string;

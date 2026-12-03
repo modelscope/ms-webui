@@ -3143,6 +3143,9 @@ interface ResearchSession {
   modelId: string;
   /** 研究短名（AI 在 create_research 时取，列表标题；缺省回落 goal） */
   name?: string;
+  /** 短名来源：ai=create_research 初始取名（显示层参与翻译）；user=改名（UI
+   * 双击/铅笔或 AI update_research，用户显式命名语义，豁免翻译） */
+  nameBy?: 'ai' | 'user';
   goal: string;
   baseModel: string;
   /** 工作空间内的数据版本根（相对路径形态，如 research/<id>/data） */
@@ -4441,6 +4444,7 @@ function swiftApiPlugin(): Plugin {
         },
         loadModel: (modelId) => loadModels().find((m) => m.id === modelId),
         chatDefaults: () => (loadTrainbenchSettings() as { chatDefaults?: { temperature?: number; topP?: number; maxTokens?: number } }).chatDefaults ?? {},
+        uiLocale: () => ((loadTrainbenchSettings() as { locale?: string }).locale === 'en' ? 'en' : 'zh'),
         readExperimentsHead: () => {
           try {
             return readFileSync(join(workspaceRoot(), 'EXPERIMENTS.md'), 'utf-8').split('\n').slice(0, 60).join('\n');
@@ -7004,13 +7008,16 @@ if (req.method === 'POST' && !seg0) {
               tasks: tasks.map((t) => {
                 const s = t.researchId ? sessions.find((x) => x.id === t.researchId) : undefined;
                 const researchName = s ? s.name || s.goal : undefined;
+                /* 研究名来源随行返回：脚本列表据此决定该名是否参与翻译（用户
+                 * 显式命名豁免） */
+                const researchNameBy = s ? (s.nameBy ?? 'ai') : undefined;
                 /* 概括只对研究关联任务生成（研究详情脚本面板的保存参考面），
                  * 其余任务无人消费，不为它们读文件。优先 AI 发起时自述的用途
                  * （purpose），缺了回落脚本头注释提取。 */
                 const summary = s ? (t.purpose ?? scriptSummary(t)) : undefined;
                 return {
                   ...publicScriptTask(t),
-                  ...(researchName ? { researchName } : {}),
+                  ...(researchName ? { researchName, researchNameBy: researchNameBy ?? 'ai' } : {}),
                   ...(summary ? { summary } : {}),
                 };
               }),
@@ -7283,7 +7290,7 @@ if (req.method === 'POST' && !seg0) {
               id,
               convId: str('convId'),
               modelId: str('modelId'),
-              ...(str('name') ? { name: str('name') } : {}),
+              ...(str('name') ? { name: str('name'), nameBy: 'ai' as const } : {}),
               goal: str('goal'),
               baseModel: str('baseModel'),
               dataDir: str('dataDir') || join('research', id, 'data'),
@@ -7350,8 +7357,13 @@ if (req.method === 'POST' && !seg0) {
               if (typeof body.convId === 'string' && body.convId.trim()) s.convId = body.convId.trim();
               if (typeof body.modelId === 'string' && body.modelId.trim()) s.modelId = body.modelId.trim();
               if (typeof body.goal === 'string' && body.goal.trim()) s.goal = body.goal.trim();
-              /* 用户改研究短名：空串视为清除（列表/脚本联动展示回落 goal） */
-              if (typeof body.name === 'string') s.name = body.name.trim() || undefined;
+              /* 用户改研究短名：空串视为清除（列表/脚本联动展示回落 goal）；
+               * 改名走 user 来源（UI 双击/铅笔与 AI update_research 都算用户
+               * 显式命名，豁免翻译） */
+              if (typeof body.name === 'string') {
+                s.name = body.name.trim() || undefined;
+                s.nameBy = s.name ? 'user' : undefined;
+              }
               if (typeof body.baseModel === 'string' && body.baseModel.trim()) s.baseModel = body.baseModel.trim();
               if (typeof body.dataDir === 'string' && body.dataDir.trim()) s.dataDir = body.dataDir.trim();
               if (typeof body.status === 'string' && STATUSES.has(body.status)) s.status = body.status as ResearchSession['status'];

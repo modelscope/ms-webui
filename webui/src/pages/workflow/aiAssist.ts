@@ -1,4 +1,5 @@
 import { useEffect, useRef, useState, type Dispatch, type SetStateAction } from 'react';
+import { replyLanguageSystem, useT } from '@/i18n';
 import type { AiMessage, ActionState } from '@/components/AiChatPanel';
 import { messageId, reconcileEngineMessages, toEngineDisplay, userMessage } from '@/components/AiChatPanel';
 import { pushChat } from '@/store/chats';
@@ -11,6 +12,7 @@ import {
   resolvePageTool,
   type PageToolSpec,
 } from '@/api/turns';
+import { translateHistoryMessages } from '@/api/translate';
 import type { ChatMessage } from '@/api/models';
 import type { GraphEdge, GraphFrame, GraphNode, NodeParam } from './nodeTypes';
 import { NODE_TYPES, findPortOf, nodeLabel, paramsOf } from './nodeTypes';
@@ -474,7 +476,7 @@ const FLOW_PAGE_TOOLS: PageToolSpec[] = [
       properties: { op: { type: 'string', enum: ['start', 'pause', 'resume', 'stop'], description: '要执行的操作' } },
       required: ['op'],
     },
-    approval: { title: '控制流程运行', reason: '对流程图的常驻会话执行启停控制（AI 提议，需用户确认）。' },
+    /* approval 文案不在此固化：send 每回合提交时按界面语言现算（见 useFlowAiChat.send） */
   },
   {
     name: 'describe_component',
@@ -537,6 +539,8 @@ export function useFlowAiChat({
   const [streaming, setStreaming] = useState(false);
   /* 会话 id：'' = 未起（首发时建临时）；SSE 订阅与回传都以它为锚 */
   const [convId, setConvId] = useState(baseConv);
+  /* 界面语言：回复语言指令据此生成（语言指令是 system 内容不是 UI 文案，直接出块不走 t） */
+  const { locale } = useT();
   /* 图与控制回调都活在组件 render 里——hook 的 effect 闭包会过期，用 ref 拿现值 */
   const ctxRef = useRef(ctx);
   ctxRef.current = ctx;
@@ -548,6 +552,18 @@ export function useFlowAiChat({
   confirmRef.current = confirmBeforeApply;
   const actionRef = useRef(onAction);
   actionRef.current = onAction;
+  /* 取史显示层翻译：历史对话按当前界面语言展示，落盘原文不动；译文缓存于
+   * localStorage（trainbench-msgtr），命中零模型调用。ref 供 SSE 旧闭包
+   * （deps 只有 convId）读最新语种与令牌。 */
+  const trHistory = (history: ChatMessage[]): Promise<ChatMessage[]> =>
+    translateHistoryMessages({
+      locale,
+      model,
+      apiKey: apiKeyRef.current,
+      msgs: history,
+    });
+  const trHistoryRef = useRef(trHistory);
+  trHistoryRef.current = trHistory;
 
   /* 出卡唯一出口：免确认（confirmBeforeApply=false 且页面给了应用回调）时立即
    * 落图并把卡标成已应用；否则留待决等用户点。只在新提议时调用——历史重放
@@ -596,12 +612,14 @@ export function useFlowAiChat({
   useEffect(() => {
     if (!convId) return;
     const conv = convId;
-    void fetchConvHistory(conv).then((history) => {
-      if (!history.length) return;
-      setMessages((ms) => reconcileEngineMessages(ms, history, toDisplay));
-    });
+    void fetchConvHistory(conv)
+      .then(trHistoryRef.current)
+      .then((history) => {
+        if (!history.length) return;
+        setMessages((ms) => reconcileEngineMessages(ms, history, toDisplay));
+      });
     // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [convId]);
+  }, [convId, locale]);
 
   /* 切会话（历史会话下拉）：目标历史由上方 effect 拉回；新会话清空消息，
    * 开场白由面板在空消息时补上 */
@@ -858,10 +876,12 @@ export function useFlowAiChat({
           setStreaming(false);
           /* 对账兜底：单流历史拉回重建，本地未决卡片插回（与页面助手同一
            * 语义——引擎桶里只有回执文本，整列重置会抹掉用户还没点「应用」的提议卡） */
-          void fetchConvHistory(conv).then((history) => {
-            if (!history.length) return;
-            setMessages((prev) => reconcileEngineMessages(prev, history, toDisplay));
-          });
+          void fetchConvHistory(conv)
+            .then(trHistoryRef.current)
+            .then((history) => {
+              if (!history.length) return;
+              setMessages((prev) => reconcileEngineMessages(prev, history, toDisplay));
+            });
           return;
       }
     });
@@ -929,13 +949,21 @@ export function useFlowAiChat({
     const focus = ctxNow.node
       ? `用户当前选中的节点：${ctxNow.node.id}（${NODE_TYPES[ctxNow.node.type]?.label ?? ctxNow.node.type}）。优先回答与它相关的问题。\n\n`
       : '';
+    /* flow_control 的审批文案按当前界面语言现算：引擎把注册表串固化进挂起
+     * 卡，模块常量无法跟语种——每回合提交时重建该工具的 approval 段（挂起中
+     * 的卡保持提交时语种，切语言后下一回合生效） */
+    const pageTools: PageToolSpec[] = FLOW_PAGE_TOOLS.map((spec) =>
+      spec.name === 'flow_control'
+        ? { ...spec, approval: { title: t('assistant.flowControlTitle'), reason: t('assistant.flowControlReason') } }
+        : spec,
+    );
     const isNew = conv !== convId;
     const r = await submitTurn(conv, {
       text,
       models: [model],
-      system: [`${ASSISTANT_SYSTEM_PROMPT}\n\n${focus}当前图：\n${graphContextText(ctxNow, t)}`],
+      system: [replyLanguageSystem(locale), `${ASSISTANT_SYSTEM_PROMPT}\n\n${focus}当前图：\n${graphContextText(ctxNow, t)}`],
       tools: [],
-      pageTools: FLOW_PAGE_TOOLS,
+      pageTools,
       /* MS 默认模型不在 models.json：令牌随回合交给引擎（x-swift-api-key 头） */
       ...(apiKeyRef.current ? { apiKey: apiKeyRef.current } : {}),
       /* 单流：历史与模型无关，模型只是下一回合的执行者 */
