@@ -5,7 +5,8 @@ import { MODULES } from '@/theme/modules';
 import { PageAssistant } from '@/components/PageAssistant';
 import { useSettings } from '@/settings/SettingsContext';
 import { mapTaskStatus, type TaskItem } from '@/mock/types';
-import { listScripts, renameScript, stopScript, type ScriptTaskInfo } from '@/api/scripts';
+import { listScripts, renameScript, setScriptSaved, stopScript, type ScriptTaskInfo } from '@/api/scripts';
+import { useTrCtx, useTrMap } from '@/hooks/useTrCtx';
 import { renameRecent } from '@/store/recent';
 import { useT } from '@/i18n';
 
@@ -25,6 +26,9 @@ function toTaskItem(t: ScriptTaskInfo): TaskItem {
     label: named ? `${named} · ${fileName}` : fileName,
     /* 用户显式名（server 返回；改名弹窗预填用它，不含派生的「· 文件名」后缀） */
     name: t.name,
+    /* 标题翻译豁免判定：named 是用户显式命名（t.name）一律不翻；named 是研究
+     * 名时按来源（researchNameBy）——AI 取的翻、用户改的不翻 */
+    nameTr: t.name ? false : t.researchNameBy !== 'user',
     status,
     createdAt: t.startedAt,
     runner: 'local',
@@ -45,6 +49,10 @@ export function ScriptsListPage() {
   const { settings } = useSettings();
   /* 原始任务表：重跑要从这里拿 script/args（TaskListPage 回调只给 id） */
   const [raw, setRaw] = useState<ScriptTaskInfo[]>([]);
+  const trCtx = useTrCtx();
+  /* 主行命名（研究名/用户命名 · 脚本名）显示层翻译：整串 label 按原文键
+   * 翻（协议保留文件名/参数），搜索/预填/确认弹窗都跟界面语言走 */
+  const nameTr = useTrMap(tasks.filter((x) => x.nameTr !== false).map((x) => x.label), trCtx);
 
   const refresh = useCallback(async () => {
     try {
@@ -69,7 +77,7 @@ export function ScriptsListPage() {
     <>
       <TaskListPage
         module={MODULES.scripts}
-        tasks={tasks}
+        tasks={tasks.map((x) => ({ ...x, labelTr: nameTr.get(x.label) }))}
         onAssistant={() => setAssistantOpen(true)}
         options={{
           sourceLabel: t('sc.script'),
@@ -92,6 +100,13 @@ export function ScriptsListPage() {
             await new Promise((r) => setTimeout(r, 1000));
             await refresh();
           },
+          /* 删除 = 取消保存：任务从列表消失，记录与日志留盘（research 关联的可
+           * 在研究面板重新勾选）；server 三处同步（内存/history/meta）重启不复活 */
+          onDelete: async (id) => {
+            await setScriptSaved(id, false);
+            await refresh();
+          },
+          deleteDesc: t('sc.removeSavedDesc'),
         }}
       />
       <PageAssistant

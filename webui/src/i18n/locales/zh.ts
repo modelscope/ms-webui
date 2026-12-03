@@ -778,6 +778,8 @@ export const zh = {
   'rs.colNote': '注记',
   'rs.noEvents': '还没有事件——训练/评测的状态跃迁（完成、失败、失联、评分）会记到这里。',
   'rs.eventLog': '事件流（{n} 条，最新在上）',
+  'rs.evKindStatus': '状态',
+  'rs.evKindRecord': '记分',
 
   /* ---------- 导出页 ---------- */
   'exp.cmdModel': '<底座模型：hub id 或本地路径>',
@@ -942,6 +944,7 @@ export const zh = {
   'sc.taskLabel': '脚本 {path}',
   'sc.started': '已启动',
 'sc.emptySaved': '还没有保存的脚本——在研究详情的「脚本」页签勾选保存',
+'sc.removeSavedDesc': '将这条任务从保存列表移除，回到时限清理：任务记录、日志与脚本文件将在任务结束 7 天后从盘上删除，期间可随时重新勾选保存。',
   'sc.script': '脚本',
   'sc.args': '参数',
   'sc.newScript': '新建脚本任务',
@@ -1488,6 +1491,8 @@ export const zh = {
   'assistant.applyListTitle': '本次将应用的配置（批准提交时自动写入表单）：',
   'assistant.approveSubmitTitle': '提交这份新建{label}表单',
   'assistant.approveSubmitDesc': '将按当前表单内容创建任务并启动（等价于点页面上的启动按钮）。',
+  'assistant.flowControlTitle': '控制流程运行',
+  'assistant.flowControlReason': '对流程图的常驻会话执行启停控制（AI 提议，需用户确认）。',
   'assistant.attachImage': '添加图片（多模态，随消息发送）',
   'titlebar.pageSettings': '设置',
 

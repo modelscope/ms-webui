@@ -2651,11 +2651,16 @@ function updateScriptSaved(id: string, saved: boolean): void {
 
 /*
  * 未保存脚本条目的时限清理（保存 = 免于清理）：终态后超过 SCRIPT_TTL_DAYS
- * 仍未勾选保存的脚本任务，连同任务目录（output.log 等执行残留）一起清掉
- * ——一次性胶水脚本不值得永久留档，工作区的脚本源文件不动。勾选保存
- * （saved）的永久保留；running 条目豁免（收编后终态会重新登记刷新时限）；
- * sh 这类不可勾选的任务形态天然到期即清。endedAt 由 toISOString() 生成
- * （UTC），解析补 'Z' 对齐；缺字段或解析失败一律保守跳过。
+ * 仍未勾选保存的脚本任务，连同任务目录（output.log 等执行残留）与工作区
+ * 里的脚本源文件一起清掉——一次性胶水脚本不值得永久留档。源文件以脚本
+ * 路径为粒度判定（同一路径可能被多个任务引用，重跑会建新任务）：仅当它
+ * 的全部引用任务都已过期未保存——history 保留条目与内存活任务（running
+ * 收编恢复等不落 history 的形态）都不再引用——才动手；删前走与 POST
+ * /api/scripts 相同的守卫（confineWorkspace + 物理路径校验），只可能删到
+ * 工作区内真实存在的文件。勾选保存（saved）的任务与其脚本永久保留；
+ * running 条目豁免（收编后终态会重新登记刷新时限）；sh 这类不可勾选的
+ * 任务形态天然到期即清。endedAt 由 toISOString() 生成（UTC），解析补
+ * 'Z' 对齐；缺字段或解析失败一律保守跳过。
  */
 const SCRIPT_TTL_DAYS = 7;
 const SCRIPT_TTL_MS = SCRIPT_TTL_DAYS * 24 * 60 * 60 * 1000;
@@ -2669,19 +2674,42 @@ function pruneScriptHistory(): void {
     return;
   }
   const cutoff = Date.now() - SCRIPT_TTL_MS;
-  const stale = new Set<string>();
+  const stale = new Map<string, string>(); // id -> 引用的脚本相对路径（异常数据可为空）
+  const keptScripts = new Set<string>(); // 仍被保留条目引用的脚本路径
   const kept = entries.filter((e) => {
     if (e.kind !== 'script') return true;
     const id = typeof e.snapshot.id === 'string' ? e.snapshot.id : '';
     if (!id) return true;
-    if (e.snapshot.status === 'running' || e.snapshot.saved === true) return true;
+    const script = typeof e.snapshot.script === 'string' ? e.snapshot.script : '';
+    if (e.snapshot.status === 'running' || e.snapshot.saved === true) {
+      if (script) keptScripts.add(script);
+      return true;
+    }
     const ended = Date.parse(`${String(e.endedAt ?? '').replace(' ', 'T')}Z`);
-    if (!Number.isFinite(ended) || ended > cutoff) return true;
-    stale.add(id);
+    if (!Number.isFinite(ended) || ended > cutoff) {
+      if (script) keptScripts.add(script);
+      return true;
+    }
+    stale.set(id, script);
     return false;
   });
   if (!stale.size) return;
-  for (const id of stale) {
+  /* 引用面并上内存活任务：running/收编恢复的任务不一定有 history 条目
+   * （recordHistory 只在终态与收编时写），漏了会删掉正在被引用的脚本 */
+  for (const t of scriptTasks.values()) if (t.script) keptScripts.add(t.script);
+  /* 过期任务引用、且再无任何活引用的脚本源文件：随档案一起删 */
+  for (const script of new Set(stale.values())) {
+    if (!script || keptScripts.has(script)) continue;
+    try {
+      const abs = confineWorkspace(script);
+      if (abs && withinRealRoots(abs, [workspaceRoot()]) && existsSync(abs)) {
+        rmSync(abs, { force: true });
+      }
+    } catch {
+      /* 源文件删除失败不阻塞档案清理 */
+    }
+  }
+  for (const id of stale.keys()) {
     try {
       rmSync(scriptTaskDir(id), { recursive: true, force: true });
     } catch {
@@ -3143,6 +3171,9 @@ interface ResearchSession {
   modelId: string;
   /** 研究短名（AI 在 create_research 时取，列表标题；缺省回落 goal） */
   name?: string;
+  /** 短名来源：ai=create_research 初始取名（显示层参与翻译）；user=改名（UI
+   * 双击/铅笔或 AI update_research，用户显式命名语义，豁免翻译） */
+  nameBy?: 'ai' | 'user';
   goal: string;
   baseModel: string;
   /** 工作空间内的数据版本根（相对路径形态，如 research/<id>/data） */
@@ -4441,6 +4472,7 @@ function swiftApiPlugin(): Plugin {
         },
         loadModel: (modelId) => loadModels().find((m) => m.id === modelId),
         chatDefaults: () => (loadTrainbenchSettings() as { chatDefaults?: { temperature?: number; topP?: number; maxTokens?: number } }).chatDefaults ?? {},
+        uiLocale: () => ((loadTrainbenchSettings() as { locale?: string }).locale === 'en' ? 'en' : 'zh'),
         readExperimentsHead: () => {
           try {
             return readFileSync(join(workspaceRoot(), 'EXPERIMENTS.md'), 'utf-8').split('\n').slice(0, 60).join('\n');
@@ -4464,14 +4496,16 @@ function swiftApiPlugin(): Plugin {
         },
       });
       /*
-       * 重启恢复两步，顺序即真相优先级：收编（活进程，最新真相）先，历史
-       * 索引（终态快照，旧真相）后——同 id 活任务覆盖历史里的陈旧终态。
+       * 重启恢复三步，顺序即语义：收编（活进程，最新真相）先，脚本时限清
+       * 理居中，历史索引（终态快照，旧真相）最后——同 id 活任务覆盖历史里
+       * 的陈旧终态。清理夹在中间是因为它要删工作区脚本源文件，引用判定
+       * 需要收编先把 running 等不在 history 里的活任务放进内存。
        */
       void (async () => {
         await adoptOrphanDeploys();
         await adoptOrphanTrainTasks();
-        pruneScriptHistory();
         adoptOrphanScriptTasks();
+        pruneScriptHistory();
         loadHistory();
       })();
       /*
@@ -7004,13 +7038,16 @@ if (req.method === 'POST' && !seg0) {
               tasks: tasks.map((t) => {
                 const s = t.researchId ? sessions.find((x) => x.id === t.researchId) : undefined;
                 const researchName = s ? s.name || s.goal : undefined;
+                /* 研究名来源随行返回：脚本列表据此决定该名是否参与翻译（用户
+                 * 显式命名豁免） */
+                const researchNameBy = s ? (s.nameBy ?? 'ai') : undefined;
                 /* 概括只对研究关联任务生成（研究详情脚本面板的保存参考面），
                  * 其余任务无人消费，不为它们读文件。优先 AI 发起时自述的用途
                  * （purpose），缺了回落脚本头注释提取。 */
                 const summary = s ? (t.purpose ?? scriptSummary(t)) : undefined;
                 return {
                   ...publicScriptTask(t),
-                  ...(researchName ? { researchName } : {}),
+                  ...(researchName ? { researchName, researchNameBy: researchNameBy ?? 'ai' } : {}),
                   ...(summary ? { summary } : {}),
                 };
               }),
@@ -7283,7 +7320,7 @@ if (req.method === 'POST' && !seg0) {
               id,
               convId: str('convId'),
               modelId: str('modelId'),
-              ...(str('name') ? { name: str('name') } : {}),
+              ...(str('name') ? { name: str('name'), nameBy: 'ai' as const } : {}),
               goal: str('goal'),
               baseModel: str('baseModel'),
               dataDir: str('dataDir') || join('research', id, 'data'),
@@ -7350,8 +7387,13 @@ if (req.method === 'POST' && !seg0) {
               if (typeof body.convId === 'string' && body.convId.trim()) s.convId = body.convId.trim();
               if (typeof body.modelId === 'string' && body.modelId.trim()) s.modelId = body.modelId.trim();
               if (typeof body.goal === 'string' && body.goal.trim()) s.goal = body.goal.trim();
-              /* 用户改研究短名：空串视为清除（列表/脚本联动展示回落 goal） */
-              if (typeof body.name === 'string') s.name = body.name.trim() || undefined;
+              /* 用户改研究短名：空串视为清除（列表/脚本联动展示回落 goal）；
+               * 改名走 user 来源（UI 双击/铅笔与 AI update_research 都算用户
+               * 显式命名，豁免翻译） */
+              if (typeof body.name === 'string') {
+                s.name = body.name.trim() || undefined;
+                s.nameBy = s.name ? 'user' : undefined;
+              }
               if (typeof body.baseModel === 'string' && body.baseModel.trim()) s.baseModel = body.baseModel.trim();
               if (typeof body.dataDir === 'string' && body.dataDir.trim()) s.dataDir = body.dataDir.trim();
               if (typeof body.status === 'string' && STATUSES.has(body.status)) s.status = body.status as ResearchSession['status'];

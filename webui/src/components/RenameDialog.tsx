@@ -13,11 +13,14 @@ import {
   AlertDialogTitle,
 } from '@/components/ui/alert-dialog';
 
-/** 正在重命名的目标；输入框初值取 name（用户显式名），缺省回落 label */
+/** 正在重命名的目标；输入框初值优先取界面语言形态（trLabel），缺省回落
+ * name（用户显式名）再回落 label */
 export interface RenameTarget {
   id: string;
   label: string;
   name?: string;
+  /** 显示层翻译标题（en 界面下的译文）：预填跟随界面语言 */
+  trLabel?: string;
 }
 
 /**
@@ -36,7 +39,7 @@ export function RenameDialog({
   onConfirm: (id: string, name: string) => Promise<void>;
   onClose: () => void;
 }) {
-  const [value, setValue] = useState(target.name ?? target.label);
+  const [value, setValue] = useState(target.trLabel ?? target.name ?? target.label);
   const { t } = useT();
   const [busy, setBusy] = useState(false);
 

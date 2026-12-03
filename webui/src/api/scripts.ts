@@ -30,6 +30,8 @@ export interface ScriptTaskInfo {
   researchId?: string;
   /** 发起任务的研究短名（后端按 researchId 查会话实时拼——研究改名后跟随） */
   researchName?: string;
+  /** 研究名来源：ai=AI 取的短名（参与翻译）；user=用户改的名（豁免） */
+  researchNameBy?: 'ai' | 'user';
   /** 用户在研究详情脚本面板勾的保存标记：脚本列表只显示勾选保存的任务 */
   saved?: boolean;
   /** 后端合成的概括：优先 AI 发起自述用途（purpose），回落脚本头注释；只对研究关联任务生成 */

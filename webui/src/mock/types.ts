@@ -35,6 +35,11 @@ export interface TaskItem {
   label: string;
   /** 用户显式名（不含派生后缀）：改名弹窗预填用它，缺省回落 label */
   name?: string;
+  /** 显示层翻译标题（en 界面下中文 label 的英文译文）：标题渲染点与搜索/
+   * 改名预填/操作确认弹窗都消费 labelTr ?? label，未翻时 undefined 回落 */
+  labelTr?: string;
+  /** 标题是否参与翻译（false=用户显式命名，豁免翻译显示原文） */
+  nameTr?: boolean;
   status: TaskStatus;
   createdAt: string;
   runner: RunnerKind;

@@ -9,9 +9,9 @@
 import { createContext, useContext, useEffect, useMemo, type ReactNode } from 'react';
 import { useSettings } from '@/settings/SettingsContext';
 /* 纯静态部分（表/插值/tStatic）拆到 static.ts：api 层要在 node 里复用，不能连带 React */
-import { LOCALES, TABLES, setCurrentLocale, tStatic, interpolate, type Locale, type MessageKey } from './static';
+import { LOCALES, TABLES, replyLanguageSystem, setCurrentLocale, tStatic, interpolate, type Locale, type MessageKey } from './static';
 
-export { LOCALES, tStatic };
+export { LOCALES, tStatic, replyLanguageSystem };
 export type { Locale, MessageKey };
 
 interface LocaleCtx {
