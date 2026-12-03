@@ -125,6 +125,8 @@ metric_name: {
         const session = await createResearch({
           convId: conv,
           modelId: model,
+          /* 短名必传（schema required）：漏透传的话模型取的名会静默丢弃，列表回落长 goal */
+          name: str(args.name),
           goal: str(args.goal),
           baseModel: str(args.base_model),
           evalPlan: {
@@ -243,6 +245,9 @@ metric_name: {
                 ...(Number.isInteger(x.last_eval_step) ? { lastEvalStep: Number(x.last_eval_step) } : {}),
               }))
           : current.iterations;
+        /* 终态保存提醒：server 在置终态且有关联脚本时随响应带回（自驱研究的
+         * 唯一送达通道），拼进回执让模型当轮回复就带脚本页签链接 */
+        let saveHint = '';
         const s = await updateResearch(id, {
           /* 绑定跟随维护动作：本工具挂在当前会话/列上，改绑让训练/脚本完成事件
            * 投到这里（用户换会话续Auto Research 时唤醒不再投给旧会话） */
@@ -269,8 +274,14 @@ metric_name: {
                 } satisfies ResearchTrainConfig,
               }
             : {}),
+        }, {
+          onScriptSaveHint: (h) => {
+            saveHint = h;
+          },
         });
-        return `已更新：${s.id} 状态 ${s.status}，迭代 ${s.iterations.length} 条。`;
+        return [`已更新：${s.id} 状态 ${s.status}，迭代 ${s.iterations.length} 条。`, saveHint]
+          .filter(Boolean)
+          .join('\n');
       } catch (e) {
         return String(e instanceof Error ? e.message : e);
       }
