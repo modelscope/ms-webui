@@ -37,6 +37,7 @@ import { webSearchTool } from '../src/agent/builtin';
 import { RESEARCH_GUIDE, researchTools } from '../src/agent/researchTools';
 import { HOME_SYSTEM, homeTools, moduleTaskTools, type CreatedLink } from '../src/agent/taskTools';
 import { listSkills, buildSkillsSystem } from '../src/api/skills';
+import { replyLanguageSystem } from '../src/i18n/static';
 
 /** vite.config.ts 注入的执行面依赖（避免本模块反向 import 配置文件） */
 export interface TurnEngineDeps {
@@ -53,6 +54,8 @@ export interface TurnEngineDeps {
   loadModel(modelId: string): { baseUrl?: string; apiKey?: string } | undefined;
   /** 机器侧全局偏好里的对话采样默认（trainbench-settings.json 的 chatDefaults） */
   chatDefaults(): { temperature?: number; topP?: number; maxTokens?: number };
+  /** 机器侧偏好里的界面语言（trainbench-settings.json 的 locale）：唤醒回合的回复语言指令据此生成 */
+  uiLocale(): 'zh' | 'en';
   /** workspace/EXPERIMENTS.md 头部（教训常驻注入；无文件空串） */
   readExperimentsHead(): string;
   /** 摘要落盘文件路径（node 侧 SummaryStorage 后端用） */
@@ -667,6 +670,8 @@ export function createTurnEngine(deps: TurnEngineDeps): TurnEngineHandle {
         await runTurnCore(conv, model, {
           userMsg: { role: 'user', content: text },
           system: [
+            /* 回复语言跟随界面语言（机器侧偏好现读）；唤醒回合无页面侧组装，指令在这里补 */
+            { role: 'system', content: replyLanguageSystem(deps.uiLocale()) },
             { role: 'system', content: RESEARCH_GUIDE },
             ...(lessonsSystem ? [{ role: 'system' as const, content: lessonsSystem }] : []),
             { role: 'system', content: HOME_SYSTEM },

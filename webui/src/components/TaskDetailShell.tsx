@@ -259,10 +259,10 @@ export function TaskDetailShell({
             className="inline-flex cursor-pointer items-center gap-1.5"
             title={onRename && id ? t('task.rename') : undefined}
             onClick={() => {
-              if (onRename && id) setRenaming({ id, label: task.label, name: task.name });
+              if (onRename && id) setRenaming({ id, label: task.label, name: task.name, trLabel: task.labelTr });
             }}
           >
-            {task.label}
+            {task.labelTr ?? task.label}
             {onRename && id && (
               <Pencil size={13} className="text-muted-foreground hover:text-foreground transition-colors" />
             )}

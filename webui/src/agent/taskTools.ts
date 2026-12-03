@@ -61,7 +61,8 @@ export interface CreatedLink {
   module: PrefillModule;
   /** 跳转路由（如 /train/new） */
   to: string;
-  /** 模块中文名（按钮文案） */
+  /** 模块名快照（构造时的硬编码中文，仅为兼容落盘的挂起载荷保留；按钮/卡片
+   * 文案已改为渲染层按 module 键经 i18n 出词跟随界面语言，不再读它） */
   label: string;
   /** 点击按钮时才写入的预填载荷（含会话续聊上下文） */
   payload: PrefillPayload;

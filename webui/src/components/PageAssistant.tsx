@@ -2,10 +2,12 @@ import { useEffect, useMemo, useRef, useState } from 'react';
 import { useNavigate } from 'react-router-dom';
 import { Bot, Paperclip, X } from 'lucide-react';
 import { listModels, listMsModels, mergeMsModels, type ChatMessage, type ModelConfig } from '@/api/models';
+import { translateHistoryMessages } from '@/api/translate';
+import { useTrCtx, useTrMap } from '@/hooks/useTrCtx';
 import { pushChat, useChats } from '@/store/chats';
 import { writePrefill } from '@/store/prefill';
 import { useSettings } from '@/settings/SettingsContext';
-import { useT, type MessageKey } from '@/i18n';
+import { replyLanguageSystem, useT, type MessageKey } from '@/i18n';
 import {
   submitTurn,
   openTurnLive,
@@ -77,7 +79,9 @@ export interface ConfigAction {
 /** 提议在卡片上的样子：字段名和当前值都得摆出来，用户才知道自己点的是什么 */
 export function describeConfigAction(a: ConfigAction, fields: ConfigField[], t: (key: MessageKey, vars?: Record<string, string | number>) => string) {
   if (a.link) {
-    return { label: t('assistant.linkActLabel', { label: a.link.label }) };
+    /* 模块名按 module 键经 i18n 出词（link.label 是构造时固化的中文快照，
+     * 直拼会出中英混杂文案） */
+    return { label: t('assistant.linkActLabel', { label: t(MODULES[a.link.module].label) }) };
   }
   const f = fields.find((x) => x.key === a.key);
   const cur = f?.value;
@@ -147,7 +151,7 @@ export function PageAssistant({
   /** 发起创建时的执行模型（只是初始选中项，历史与模型无关） */
   initialModel?: string;
 }) {
-  const { t } = useT();
+  const { t, locale } = useT();
   const { settings, update } = useSettings();
   const label = t(MODULES[module].label);
   const navigate = useNavigate();
@@ -234,17 +238,41 @@ export function PageAssistant({
     }
   }, [settings.aiModel, modelConfigs, initialModel]);
 
+  /* 取史显示层翻译：历史对话按当前界面语言展示，落盘原文不动。译文缓存于
+   * localStorage（trainbench-msgtr，键=语种+原文哈希），命中零模型调用；
+   * 无模型/纯代码免翻原样返回。trHistoryRef 供 SSE 旧闭包（deps 只有
+   * convId）读最新语种与执行模型。 */
+  const trHistory = (history: ChatMessage[]): Promise<ChatMessage[]> =>
+    translateHistoryMessages({
+      locale,
+      model,
+      apiKey: msModelIds.has(model) && msToken ? msToken : undefined,
+      msgs: history,
+    });
+  const trHistoryRef = useRef(trHistory);
+  trHistoryRef.current = trHistory;
+
+  /* 会话切换下拉的会话名显示层翻译：执行模型用全局 AI 模型记忆（useTrCtx），
+   * 与对话历史翻译（当前选中模型）互不干扰；同名缓存全站共享 */
+  const chatTrCtx = useTrCtx();
+  const titleTr = useTrMap(
+    useMemo(() => chats.filter((c) => c.page === module || c.id === convId).map((c) => c.title), [chats, module, convId]),
+    chatTrCtx,
+  );
+
   /* 挂载/切会话即从 server 拉回单流历史（引擎单写者落盘，刷新不丢）；
    * 首发建档引起的 convId 变化也走这里：桶还空时不动本地乐观消息 */
   useEffect(() => {
     if (!convId) return;
     const conv = convId;
-    void fetchConvHistory(conv).then((history) => {
-      if (!history.length) return;
-      setMessages((ms) => reconcileEngineMessages(ms, history, toDisplay));
-    });
+    void fetchConvHistory(conv)
+      .then(trHistoryRef.current)
+      .then((history) => {
+        if (!history.length) return;
+        setMessages((ms) => reconcileEngineMessages(ms, history, toDisplay));
+      });
     // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [convId]);
+  }, [convId, locale]);
 
   /* 首次打开给开场白：有覆盖（AI 预填跳转）用覆盖，否则按场景给默认 */
   useEffect(() => {
@@ -291,7 +319,7 @@ export function PageAssistant({
       restoreConversation([]);
       return;
     }
-    void fetchConvHistory(id).then((history) => {
+    void fetchConvHistory(id).then(trHistoryRef.current).then((history) => {
       restoreConversation(history);
     });
   };
@@ -354,7 +382,7 @@ export function PageAssistant({
           {
             id: messageId(),
             role: 'assistant',
-            text: t('assistant.linkCardText', { label: link.label }),
+            text: t('assistant.linkCardText', { label: t(MODULES[link.module].label) }),
             actions: [{ key: link.to, to: link.to, link, callId: call.id }],
             states: ['pending' as ActionState],
           },
@@ -450,10 +478,12 @@ export function PageAssistant({
         case 'turn-done':
           setStreaming(false);
           /* 对账兜底：单流历史拉回重建，本地未决卡片插回（否则确认面被抹掉） */
-          void fetchConvHistory(conv).then((history) => {
-            if (!history.length) return;
-            setMessages((prev) => reconcileEngineMessages(prev, history, toDisplay));
-          });
+          void fetchConvHistory(conv)
+            .then(trHistoryRef.current)
+            .then((history) => {
+              if (!history.length) return;
+              setMessages((prev) => reconcileEngineMessages(prev, history, toDisplay));
+            });
           return;
       }
     });
@@ -806,8 +836,8 @@ export function PageAssistant({
       models: [model],
       ...(images.length ? { images } : {}),
       system: fields
-        ? [system, CONFIG_ASSISTANT_GUIDE, ...(skillsSystem ? [skillsSystem] : [])]
-        : [system],
+        ? [replyLanguageSystem(locale), system, CONFIG_ASSISTANT_GUIDE, ...(skillsSystem ? [skillsSystem] : [])]
+        : [replyLanguageSystem(locale), system],
       /* 配置页不挂 read_swift_source：填表用不上源码仲裁，挂了反而诱发翻源码的漫长回合 */
       tools: fields
         ? ['read_skill', 'search_models', 'env_info', ...(toolNames ?? [])]
@@ -840,9 +870,9 @@ export function PageAssistant({
   const pageChats = chats.filter((c) => c.page === module);
   const convOptions = [
     { value: '', label: t('assistant.newSession') },
-    ...pageChats.map((c) => ({ value: c.id, label: c.title })),
+    ...pageChats.map((c) => ({ value: c.id, label: titleTr.get(c.title) ?? c.title })),
     ...(convId && !pageChats.some((c) => c.id === convId)
-      ? chats.filter((c) => c.id === convId).map((c) => ({ value: c.id, label: c.title }))
+      ? chats.filter((c) => c.id === convId).map((c) => ({ value: c.id, label: titleTr.get(c.title) ?? c.title }))
       : []),
   ];
 

@@ -48,7 +48,7 @@ import {
   type ResearchSummary,
 } from '@/api/research';
 import { EVAL_MODE_LABELS, EventLogPanel, IterationsPanel } from '@/pages/research/panels';
-import { tStatic, useT, type MessageKey } from '@/i18n';
+import { replyLanguageSystem, tStatic, useT, type MessageKey } from '@/i18n';
 import { moveSummaries, removeSummaries } from '@/agent/history';
 import { useApproval } from '@/agent/useApproval';
 import { buildSkillsSystem, listSkills } from '@/api/skills';
@@ -66,6 +66,8 @@ import {
 } from '@/api/turns';
 import { useSettings } from '@/settings/SettingsContext';
 import { convTokens, fmtTokens } from '@/lib/tokenStats';
+import { translateHistoryMessages, type PanelTrCtx } from '@/api/translate';
+import { useTrCtx, useTrMap } from '@/hooks/useTrCtx';
 
 /**
  * 思考档位：与温度同款的三档滑杆（左/中/右），右侧直接显示 无/低/高。
@@ -463,6 +465,8 @@ function ChatColumn({
   streaming?: boolean;
 }) {
   const { t } = useT();
+  /* 唤醒事件卡正文的显示层翻译上下文：本列一实例（卡内不重拉模型清单） */
+  const trCtx = useTrCtx();
   /*
    * 跟随滚动：用户停在底部时随流式输出自动下滚；上翻阅读则不打扰，
    * 滚回底部（距底 < 80px）自动恢复跟随。内容增高不会触发 scroll 事件，
@@ -514,7 +518,7 @@ function ChatColumn({
           /* 唤醒事件消息（脚本完成 / Research）：进模型历史仍是 user role，
              渲染层识别固定前缀画成居中事件卡片——对人是系统通知而非用户发言 */
           if (m.role === 'user' && isWakeEvent(m.content)) {
-            return <WakeEventCard key={i} text={m.content} />;
+            return <WakeEventCard key={i} text={m.content} trCtx={trCtx} />;
           }
           const mine = m.role === 'user';
           const isLast = i === messages.length - 1;
@@ -591,7 +595,9 @@ function ChatColumn({
                   className="h-7 gap-1.5 px-3 text-xs"
                   onClick={() => onGo(item)}
                 >
-                  {t('chat.goLink', { label: item.link.label })}
+                  {/* 模块名按 module 键经 i18n 出词，跟随界面语言——link.label 是
+                   * 构造时固化的中文快照，直拼会出「Open · new 训练」这类中英混杂 */}
+                  {t('chat.goLink', { label: t(MODULES[item.link.module].label) })}
                   <ChevronRight size={12} />
                 </Button>
                 {/* 稍后再说：不跳转但让挂起回合收尾，模型可继续帮用户调参；按钮保留可再点 */}
@@ -627,10 +633,14 @@ function isWakeEvent(text: string): boolean {
 }
 
 /** 唤醒事件卡片：居中系统通知形态，无头像不占用户位；正文等宽小字展示日志尾 */
-function WakeEventCard({ text }: { text: string }) {
+function WakeEventCard({ text, trCtx }: { text: string; trCtx: PanelTrCtx | null }) {
   const { t } = useT();
   const script = text.startsWith(SCRIPT_EVENT_PREFIX);
   const body = text.replace(script ? SCRIPT_EVENT_PREFIX : RESEARCH_EVENT_PREFIX, '').trim();
+  /* 正文显示层翻译：落盘是给模型的调度指令原文（user role 不进历史翻译），
+   * 但卡片对人是事件通知——正文跟界面语言（含 traceback 时协议保留原文）。
+   * trCtx 由页面顶层传入：卡内不调 useTrCtx，避免多卡重复拉模型清单 */
+  const bodyTr = useTrMap(body ? [body] : [], trCtx);
   return (
     <div className="mx-auto w-full max-w-[85%]">
       <div className="border-border/60 bg-muted/40 rounded-lg border px-3 py-2">
@@ -639,7 +649,7 @@ function WakeEventCard({ text }: { text: string }) {
           {script ? t('chat.scriptEvent') : t('chat.researchEvent')}
         </div>
         <pre className="text-muted-foreground mt-1.5 max-h-40 overflow-auto font-mono text-[11.5px] leading-[18px] break-all whitespace-pre-wrap">
-          {body}
+          {bodyTr.get(body) ?? body}
         </pre>
       </div>
     </div>
@@ -750,6 +760,10 @@ function ConversationList({
   onRemove?: (id: string) => void;
 }) {
   const { t } = useT();
+  /* 会话名（AI 起的标题/首条消息摘要）显示层翻译：执行模型用全局 AI 模型
+   * 记忆（useTrCtx）；同名缓存全站共享 */
+  const trCtx = useTrCtx();
+  const titleTr = useTrMap(chats.map((c) => c.title), trCtx);
   return (
     <div className="border-border/60 flex w-62 flex-none flex-col border-e">
       <div className="flex-1 overflow-auto">
@@ -776,7 +790,7 @@ function ConversationList({
                 : 'hover:bg-muted border-transparent',
             )}
           >
-            <span className="text-foreground truncate pe-5 text-[13px]">{c.title}</span>
+            <span className="text-foreground truncate pe-5 text-[13px]">{titleTr.get(c.title) ?? c.title}</span>
             <span className="text-muted-foreground text-xs">{fmtAgo(c.updatedAt, t)}</span>
             {onRemove && (
               /*
@@ -805,7 +819,7 @@ function ConversationList({
                   <AlertDialogHeader>
                     <AlertDialogTitle>{t('chat.deleteChatTitle')}</AlertDialogTitle>
                     <AlertDialogDescription>
-                      {t('chat.deleteChatDesc', { title: c.title })}
+                      {t('chat.deleteChatDesc', { title: titleTr.get(c.title) ?? c.title })}
                     </AlertDialogDescription>
                   </AlertDialogHeader>
                   <AlertDialogFooter>
@@ -827,7 +841,11 @@ function ConversationList({
  * 才切到左列表 + 右对话区。「对比模式」下右侧变多列——对应设计里的多模型并排对比。
  */
 export function ChatPage() {
-  const { t } = useT();
+  const { t, locale } = useT();
+  /* 当前语种镜像：异步翻译完成时校验语种是否已切（切了就放弃本次 patch，
+   * 新语种的重拉已在路上）；locale effect 切语言重拉也靠它对齐 */
+  const localeRef = useRef(locale);
+  localeRef.current = locale;
   const mod = MODULES.chat;
   const navigate = useNavigate();
   const [started, setStarted] = useState(false);
@@ -956,6 +974,67 @@ export function ChatPage() {
   };
 
   /*
+   * 显示层翻译：拉回的 server 桶按当前界面语言把 assistant 消息翻成译文再
+   * 展示，落盘原文不动。原文先合并入列（不阻塞渲染），译文落地后按位
+   * patch——updater 是纯映射（StrictMode 双调幂等），翻译期间 SSE 追加的
+   * 新消息不会被整桶替换冲掉（base 更长时只 patch 前段，base 更短则不动）。
+   * 翻译完成时语种已切则放弃；切语言经 deps effect 重拉对齐。每个桶用该列
+   * 模型执行翻译（MS 默认列带会话 token，models.json 列不带——与回合提交
+   * 同一鉴权口径），缓存命中零模型调用。
+   */
+  const translateAndPatch = async (conv: string, buckets: Record<string, ChatMessage[]>) => {
+    const entries = Object.entries(buckets);
+    const translated = await Promise.all(
+      entries.map(([m, msgs]) =>
+        translateHistoryMessages({
+          locale,
+          model: m,
+          apiKey: msModelIds.has(m) && token ? token : undefined,
+          msgs,
+        }),
+      ),
+    );
+    if (localeRef.current !== locale) return;
+    const trMap: Record<string, ChatMessage[]> = {};
+    entries.forEach(([m], i) => {
+      trMap[m] = translated[i];
+    });
+    setTurns((prev) => {
+      const cur = prev[conv];
+      if (!cur) return prev;
+      let changed = false;
+      const merged = { ...cur };
+      for (const [m, msgs] of Object.entries(trMap)) {
+        const base = cur[m];
+        if (!base || base.length < msgs.length) continue;
+        const next = base.map((msg, i) => {
+          const tr = msgs[i];
+          /* content/reasoning/notice 任一有译文都替换——截短提示只有 notice
+           * 字段（正文无变化），只比 content 会把 notice 译文丢弃 */
+          return msg.role === 'assistant' && tr &&
+            (tr.content !== msg.content || tr.reasoning !== msg.reasoning || tr.notice !== msg.notice)
+            ? tr
+            : msg;
+        });
+        if (next.some((msg, i) => msg !== base[i])) {
+          merged[m] = next;
+          changed = true;
+        }
+      }
+      return changed ? { ...prev, [conv]: merged } : prev;
+    });
+  };
+  const translateAndPatchRef = useRef(translateAndPatch);
+  translateAndPatchRef.current = translateAndPatch;
+
+  /* 内嵌研究面板标题（研究目标）的显示层翻译：trCtx 用当前选中模型（与
+   * 内嵌面板同口径），无模型时保持原文 */
+  const goalTr = useTrMap(
+    research?.goal ? [research.goal] : [],
+    single ? { locale, model: single, apiKey: msModelIds.has(single) && token ? token : undefined } : null,
+  );
+
+  /*
    * 桶拉回（会话激活与页面重新可见共用）：server 是唯一真相源，本地短于
    * server 时采用 server 版（唤醒回合在页面关闭期间写的轮次、SSE 丢帧的
    * 增量都由此补齐）。切回标签页/电脑唤醒后组件不会重新 mount，拉回必须
@@ -980,6 +1059,9 @@ export function ChatPage() {
       if (!changed) return prev;
       return { ...prev, [convParam]: merged };
     });
+    /* 显示层翻译：原文先入列，译文落地后按位 patch（不阻塞渲染）；走 ref
+     * ——convParam effect 的闭包是建立时的 render，读最新语种/令牌/清单 */
+    void translateAndPatchRef.current(convParam, buckets);
   };
   const pullServerTurnsRef = useRef(pullServerTurns);
   pullServerTurnsRef.current = pullServerTurns;
@@ -990,6 +1072,12 @@ export function ChatPage() {
     document.addEventListener('visibilitychange', onVisible);
     return () => document.removeEventListener('visibilitychange', onVisible);
   }, []);
+
+  /* 切界面语言：重拉 server 桶按新语种重翻展示（缓存键含语种，原语种缓存
+   * 保留，切回零成本）；无会话时 pullServerTurns 内部直接返回 */
+  useEffect(() => {
+    void pullServerTurnsRef.current();
+  }, [locale]);
 
   useEffect(() => {
     void (async () => {
@@ -1363,6 +1451,8 @@ export function ChatPage() {
      * server/turnEngine.ts 的 buildTools。
      */
     const systemBlocks = [
+      /* 回复语言跟随界面语言：指令放最前，后续中文/英文混注块不改变它 */
+      replyLanguageSystem(settings.locale),
       ...(persona ? [persona] : []),
       ...(web ? [WEB_SEARCH_SYSTEM] : []),
       ...(code ? [RESEARCH_GUIDANCE] : []),
@@ -1552,6 +1642,9 @@ export function ChatPage() {
               }
               return changed ? { ...prev, [conv]: merged } : prev;
             });
+            /* 显示层翻译：新回合的 assistant 回复按当前界面语言展示；缓存
+             * 命中零调用，未命中的历史段按批补翻 */
+            void translateAndPatchRef.current(conv, buckets);
           });
           return;
         }
@@ -1986,7 +2079,7 @@ export function ChatPage() {
             <div className="border-border bg-card mb-3 max-h-[55vh] overflow-auto rounded-xl border p-3.5">
               <div className="mb-2.5 flex flex-wrap items-center gap-2">
                 <FlaskConical size={14} className="text-primary flex-none" />
-                <span className="text-foreground text-[13.5px] font-medium">{research.goal}</span>
+                <span className="text-foreground text-[13.5px] font-medium">{goalTr.get(research.goal) ?? research.goal}</span>
                 <Badge variant="outline">{t(RESEARCH_STATUS_LABELS[research.status])}</Badge>
                 <span className="text-muted-foreground tabular text-xs">
                   {t('chat.iterations', { done: research.iterations.length, max: research.budget.maxIterations })}
@@ -2030,9 +2123,21 @@ export function ChatPage() {
                       {m.limit ? t('chat.evalLimit', { n: m.limit }) : ''} · {t('chat.threshold', { v: view.evalPlan.threshold })}
                       （{view.evalPlan.direction === 'higher' ? t('chat.higherBetter') : t('chat.lowerBetter')}）
                     </div>
-                    <IterationsPanel s={view} />
+                    <IterationsPanel
+                      s={view}
+                      trCtx={single
+                        ? { locale, model: single, apiKey: msModelIds.has(single) && token ? token : undefined }
+                        : null}
+                    />
                     <div className="h-3" />
-                    <EventLogPanel s={view} />
+                    {/* 事件文本翻译上下文用当前选中模型（与该页回合提交同口径）；
+                     * 无模型时 null，面板保持原文 */}
+                    <EventLogPanel
+                      s={view}
+                      trCtx={single
+                        ? { locale, model: single, apiKey: msModelIds.has(single) && token ? token : undefined }
+                        : null}
+                    />
                   </>
                 );
               })()}

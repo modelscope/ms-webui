@@ -774,6 +774,8 @@ export const en: Partial<MessageTable> = {
   'rs.colNote': 'Note',
   'rs.noEvents': 'No events yet — status transitions of training/evaluation (completion, failure, lost contact, scores) are logged here.',
   'rs.eventLog': 'Events ({n}, newest first)',
+  'rs.evKindStatus': 'status',
+  'rs.evKindRecord': 'score',
 
   /* ---------- export page ---------- */
   'exp.cmdModel': '<base model: hub id or local path>',
@@ -938,6 +940,7 @@ export const en: Partial<MessageTable> = {
   'sc.taskLabel': 'Script {path}',
   'sc.started': 'Started',
   'sc.emptySaved': 'Nothing kept yet — use the Scripts tab on a research page to keep scripts',
+  'sc.removeSavedDesc': 'Remove this task from the kept list; it returns to TTL cleanup — its records, logs and the script file are deleted from disk 7 days after the task ended, and it can be re-kept anytime before that.',
   'sc.script': 'Script',
   'sc.args': 'Arguments',
   'sc.newScript': 'New script task',
@@ -1484,6 +1487,8 @@ export const en: Partial<MessageTable> = {
   'assistant.applyListTitle': 'Changes to apply on approval:',
   'assistant.approveSubmitTitle': 'Submit this new {label} form',
   'assistant.approveSubmitDesc': 'Creates and starts a task from the current form (equivalent to clicking the launch button on the page).',
+  'assistant.flowControlTitle': 'Control flow run',
+  'assistant.flowControlReason': 'Start/pause/resume/stop control on the resident session of this flow (proposed by AI, needs your confirmation).',
   'assistant.attachImage': 'Attach images (multimodal, sent with the message)',
   'titlebar.pageSettings': 'Settings',
 

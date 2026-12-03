@@ -166,18 +166,20 @@ export function TaskListPage({
   /* 对比多选（仅 showCompare 开关时出现）：选中 id 集合，与筛选器独立 */
   const [compareIds, setCompareIds] = useState<string[]>([]);
 
-  const filtered = useMemo(
-    () =>
-      tasks.filter(
-        (t) =>
-          (status === 'ALL' || t.status === status) &&
-          (keyword === '' ||
-            t.label.includes(keyword) ||
-            t.id.includes(keyword) ||
-            t.model.includes(keyword)),
-      ),
-    [tasks, keyword, status],
-  );
+  const filtered = useMemo(() => {
+    /* 大小写不敏感的子串匹配：原文/译文双通道都匹配（中文不受
+     * toLowerCase 影响）；toLowerCase 对 id/model 同样生效 */
+    const kw = keyword.toLowerCase();
+    return tasks.filter(
+      (t) =>
+        (status === 'ALL' || t.status === status) &&
+        (keyword === '' ||
+          t.label.toLowerCase().includes(kw) ||
+          (t.labelTr ?? '').toLowerCase().includes(kw) ||
+          t.id.toLowerCase().includes(kw) ||
+          t.model.toLowerCase().includes(kw)),
+    );
+  }, [tasks, keyword, status]);
 
   const stop = (e: React.MouseEvent) => e.stopPropagation();
 
@@ -329,10 +331,10 @@ export function TaskListPage({
                       title={tr('task.renameDblHint')}
                       onClick={(e) => e.stopPropagation()}
                       onDoubleClick={() => {
-                        if (options.onRename) setRenaming({ id: t.id, label: t.label, name: t.name });
+                        if (options.onRename) setRenaming({ id: t.id, label: t.label, name: t.name, trLabel: t.labelTr });
                       }}
                     >
-                      {t.label}
+                      {t.labelTr ?? t.label}
                     </span>
                     <span className="text-muted-foreground tabular text-[13px]">{t.createdAt}</span>
                     <StatusTag status={t.status} />
@@ -411,7 +413,7 @@ export function TaskListPage({
                       onClick={() => {
                         void options
                           .onRerun!(t.id)
-                          .then(() => rerunToast(t.label))
+                          .then(() => rerunToast(t.labelTr ?? t.label))
                           .catch((e) => toast.error(String(e)));
                       }}
                     />
@@ -432,7 +434,7 @@ export function TaskListPage({
                       </AlertDialogTrigger>
                       <AlertDialogContent>
                         <AlertDialogHeader>
-                          <AlertDialogTitle>{tr('task.stopConfirm', { label: t.label })}</AlertDialogTitle>
+                          <AlertDialogTitle>{tr('task.stopConfirm', { label: t.labelTr ?? t.label })}</AlertDialogTitle>
                           <AlertDialogDescription>
                             {options.stopDesc ??
                               tr('task.stopHint')}
@@ -444,7 +446,7 @@ export function TaskListPage({
                             onClick={() => {
                               void options
                                 .onStop!(t.id)
-                                .then(() => stopToast(t.label))
+                                .then(() => stopToast(t.labelTr ?? t.label))
                                 .catch((e) => toast.error(String(e)));
                             }}
                           >
@@ -469,7 +471,7 @@ export function TaskListPage({
                       </AlertDialogTrigger>
                       <AlertDialogContent>
                         <AlertDialogHeader>
-                          <AlertDialogTitle>{tr('task.deleteConfirm', { label: t.label })}</AlertDialogTitle>
+                          <AlertDialogTitle>{tr('task.deleteConfirm', { label: t.labelTr ?? t.label })}</AlertDialogTitle>
                           <AlertDialogDescription>
                             {options.deleteDesc ?? tr('task.deleteHint')}
                           </AlertDialogDescription>
@@ -480,7 +482,7 @@ export function TaskListPage({
                             onClick={() => {
                               void options
                                 .onDelete!(t.id)
-                                .then(() => deleteToast(t.label))
+                                .then(() => deleteToast(t.labelTr ?? t.label))
                                 .catch((e) => toast.error(String(e)));
                             }}
                           >

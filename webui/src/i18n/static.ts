@@ -33,6 +33,19 @@ export function setCurrentLocale(l: Locale): void {
   currentLocale = l;
 }
 
+/*
+ * AI 回复语言指令：让模型输出跟随界面语言的 system 注入块，各回合组装点
+ * （PageAssistant / aiAssist / ChatPage / turnEngine 唤醒回合）统一使用。
+ * 文案按目标语言自身书写（对模型的约束力最强），不是界面文案，不走 i18n 键；
+ * 放在纯静态模块，node 侧（唤醒回合）也能 import。代码/命令/参数名不译是
+ * 排除条款：不限制它们会被模型译成中式英文或中文音译，引用日志就对不上了。
+ */
+export function replyLanguageSystem(locale: Locale): string {
+  return locale === 'en'
+    ? 'Always respond in English, regardless of the language the user writes in; keep code, commands, parameter names, and quoted logs verbatim.'
+    : '始终用中文回复，无论用户消息用什么语言书写；代码、命令、参数名与引用的日志保持原文不译。';
+}
+
 /** 组件树外（api 层错误消息、启动期 provider、node 侧 runner）用的翻译 */
 export function tStatic(key: MessageKey, vars?: Record<string, string | number>): string {
   return interpolate(TABLES[currentLocale][key] ?? zh[key], vars);
