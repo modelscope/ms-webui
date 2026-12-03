@@ -6,6 +6,8 @@ import { StatusTag } from '@/components/StatusTag';
 import { mapTaskStatus } from '@/mock/types';
 import { Checkbox } from '@/components/ui/checkbox';
 import { listScripts, setScriptSaved, type ScriptTaskInfo } from '@/api/scripts';
+import { LineChart } from '@/components/charts/LineChart';
+import { logo } from '@/theme/theme';
 import { useT, type MessageKey } from '@/i18n';
 import type { ResearchIteration, ResearchSession } from '@/api/research';
 
@@ -72,6 +74,40 @@ export function IterationsPanel({ s }: { s: ResearchSession }) {
             })}
           </tbody>
         </table>
+      </div>
+    </Panel>
+  );
+}
+
+/** 指标：带分数的迭代画收敛趋势线（x=轮次，阈值虚线入图）。纯派生无轮询——session 由详情页 2s 轮询供给 */
+export function ScorePanel({ s }: { s: ResearchSession }) {
+  const { t } = useT();
+  const scored = s.iterations
+    .filter((it): it is ResearchIteration & { score: number } => typeof it.score === 'number')
+    .sort((a, b) => a.index - b.index);
+  if (!scored.length) {
+    return (
+      <div className="text-muted-foreground border-border border border-dashed py-12 text-center text-sm">
+        {t('rs.noScores')}
+      </div>
+    );
+  }
+  const best = scored.reduce((a, b) =>
+    s.evalPlan.direction === 'lower' ? (b.score < a.score ? b : a) : b.score > a.score ? b : a,
+  );
+  return (
+    <Panel title={t('rs.scoreTrend')}>
+      <LineChart
+        points={scored.map((it) => ({ x: it.index, y: it.score }))}
+        color={logo.indigo}
+        yLabel={s.evalPlan.metric.metricName}
+        xLabel={t('rs.axisRound')}
+        thresholdY={s.evalPlan.threshold}
+        thresholdLabel={`${t('rs.threshold')} ${s.evalPlan.threshold}`}
+        xInteger
+      />
+      <div className="text-muted-foreground px-1 pb-1.5 text-[12.5px]">
+        {t('rs.bestScore', { index: best.index, score: best.score.toFixed(4) })}
       </div>
     </Panel>
   );

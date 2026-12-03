@@ -11,12 +11,20 @@ export function LineChart({
   height = 240,
   yLabel,
   xLabel = 'step',
+  thresholdY,
+  thresholdLabel,
+  xInteger,
 }: {
   points: Array<{ x: number; y: number }>;
   color: string;
   height?: number;
   yLabel?: string;
   xLabel?: string;
+  /** 目标线（如研究达标阈值）：并入 y 域保证可见，虚线横线 + 端点标签 */
+  thresholdY?: number;
+  thresholdLabel?: string;
+  /** x 为离散整数（轮次/步数）时传 true：整数步长刻度落在数据点上，不再均匀近似错位 */
+  xInteger?: boolean;
 }) {
   const W = 720;
   const H = height;
@@ -34,7 +42,8 @@ export function LineChart({
   if (points.length === 0) return null;
 
   const xs = points.map((p) => p.x);
-  const ys = points.map((p) => p.y);
+  /* 阈值线并入 y 域：线永远落在图内（分数远低于阈值时曲线压扁但目标可见） */
+  const ys = points.map((p) => p.y).concat(thresholdY !== undefined ? [thresholdY] : []);
   const xMin = Math.min(...xs);
   const xMax = Math.max(...xs);
   const yMin = Math.min(...ys);
@@ -49,8 +58,29 @@ export function LineChart({
   const path = points.map((p, i) => `${i === 0 ? 'M' : 'L'}${sx(p.x)},${sy(p.y)}`).join(' ');
   const area = `${path} L${sx(xMax)},${H - pad.bottom} L${sx(xMin)},${H - pad.bottom} Z`;
 
-  const yTicks = Array.from({ length: 5 }, (_, i) => yMin - yPad + ((yMax + yPad - (yMin - yPad)) / 4) * i);
-  const xTicks = Array.from({ length: 5 }, (_, i) => xMin + ((xMax - xMin) / 4) * i);
+  /*
+   * y 轴漂亮刻度：步长圆整到 1/2/5×10ⁿ，刻度落在整网格上——粒度粗、值干净，
+   * 显示精度由圆整后的步长决定，相邻刻度不会撞成同一个值（旧行为：五等分均分
+   * 刻度 + 固定两位小数，窄域时步长 < 0.01 相邻刻度同撞成「0.49」）。
+   */
+  const rawYStep = (yMax + yPad - (yMin - yPad)) / 4;
+  const yMag = Math.pow(10, Math.floor(Math.log10(rawYStep)));
+  const yNorm = rawYStep / yMag;
+  const yStep = (yNorm <= 1 ? 1 : yNorm <= 2 ? 2 : yNorm <= 5 ? 5 : 10) * yMag;
+  const yDecimals = Math.max(2, Math.min(6, Math.ceil(-Math.log10(yStep))));
+  const yStart = Math.ceil((yMin - yPad) / yStep) * yStep;
+  const yTicks = Array.from(
+    { length: Math.floor((yMax + yPad - yStart) / yStep) + 1 },
+    (_, i) => yStart + i * yStep,
+  );
+  /* x 轴：整数模式按整数步长取刻度（跨幅 ≤ 9 时逐点全标，大跨幅自动放大步长），
+   * 刻度与数据点对齐；非整数模式保持旧的五等分近似（与训练页现状兼容） */
+  const xSpan = xMax - xMin;
+  const xStep = Math.max(1, Math.ceil(xSpan / 4));
+  const xRelaxed = xStep <= 2 ? 1 : xStep;
+  const xTicks = xInteger
+    ? Array.from({ length: Math.floor(xSpan / xRelaxed) + 1 }, (_, i) => xMin + i * xRelaxed)
+    : Array.from({ length: 5 }, (_, i) => xMin + (xSpan / 4) * i);
 
   return (
     <svg viewBox={`0 0 ${W} ${H}`} style={{ width: '100%', height: 'auto', display: 'block' }}>
@@ -76,7 +106,7 @@ export function LineChart({
             strokeWidth={1}
           />
           <text x={pad.left - 8} y={sy(t) + 4} textAnchor="end" fontSize={11} fill={neutral.textTertiary}>
-            {t.toFixed(2)}
+            {t.toFixed(yDecimals)}
           </text>
         </g>
       ))}
@@ -102,6 +132,26 @@ export function LineChart({
         r={3.5}
         style={{ fill: color }}
       />
+
+      {/* 目标线（虚线）与端点标签：画在数据层之上、文案层之下 */}
+      {thresholdY !== undefined && (
+        <g>
+          <line
+            x1={pad.left}
+            y1={sy(thresholdY)}
+            x2={W - pad.right}
+            y2={sy(thresholdY)}
+            style={{ stroke: neutral.textTertiary }}
+            strokeWidth={1}
+            strokeDasharray="5 4"
+          />
+          {thresholdLabel && (
+            <text x={W - pad.right} y={sy(thresholdY) - 6} textAnchor="end" fontSize={11} fill={neutral.textSecondary}>
+              {thresholdLabel}
+            </text>
+          )}
+        </g>
+      )}
 
       {yLabel && (
         <text x={pad.left} y={12} fontSize={11} fill={neutral.textSecondary}>

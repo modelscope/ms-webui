@@ -76,6 +76,7 @@ export const router = createBrowserRouter([
       { path: 'research/new', element: <Navigate to="/research" replace /> },
       { path: 'research/:id/iterations', element: <ResearchDetailPage tab="iterations" /> },
       { path: 'research/:id/events', element: <ResearchDetailPage tab="events" /> },
+      { path: 'research/:id/scores', element: <ResearchDetailPage tab="scores" /> },
       { path: 'research/:id/scripts', element: <ResearchDetailPage tab="scripts" /> },
       { path: 'research/:id', element: <Navigate to="iterations" replace /> },
 
