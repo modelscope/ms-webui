@@ -39,7 +39,6 @@ export const en: Partial<MessageTable> = {
   'common.create': 'New',
   'common.loading': 'Loading…',
   'common.search': 'Search',
-  'common.help': 'Help',
   'common.docs': 'Docs',
   'common.recent': 'Recent',
   'common.back': 'Back',
@@ -64,7 +63,7 @@ export const en: Partial<MessageTable> = {
   /* ---------- tips bar ---------- */
   'tipsbar.next': 'Next tip',
   'tipsbar.dismissOnce': 'Hide for now; turn off permanently in Preferences',
-  'tipsbar.viewSource': 'Open source article',
+  'tipsbar.viewSource': 'Open the docs page',
 
   /* ---------- preferences page ---------- */
   'settings.title': 'Preferences',
@@ -701,7 +700,7 @@ export const en: Partial<MessageTable> = {
   'chat.imageTitle': '[image] ×{n}',
   'chat.readImageFail': 'Failed to read {name}: {err}',
   'chat.heroTitle': 'How can I help?',
-  'chat.heroTechNote': 'Powered by {twinkle} and {swift}',
+  'chat.heroTechNote': 'Powered by {swift} and {twinkle}',
   'chat.history': 'History',
   'chat.wakeDrop': 'Failed to deliver a wakeup event; auto-continuation dropped. You can resend manually.',
   'chat.scriptEvent': 'Background script event',

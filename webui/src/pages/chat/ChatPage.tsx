@@ -404,7 +404,7 @@ function HeroTechNote() {
               rel="noreferrer"
               className="text-primary underline-offset-2 hover:underline"
             >
-              Twinkle
+              twinkle
             </a>
           ) : seg === 'swift' ? (
             <a

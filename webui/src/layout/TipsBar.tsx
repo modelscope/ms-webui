@@ -15,7 +15,7 @@ const ROTATE_MS = 12_000;
  * 放在窗口最下面一条 26px 的深色带里，跟标题栏呼应，把浅色内容区夹在中间。
  * 文案每隔一段时间换一条，淡入淡出。
  *
- * 带 url 的 tip 整条文字是链接（新开标签页跳原文博客），末尾一枚外链图标
+ * 带 url 的 tip 整条文字是链接（新开标签页跳 ms-swift 文档站对应页面，en 语种用 enUrl），末尾一枚外链图标
  * 提示可点；不带 url 的保持纯文本。图标放在链接外面：嵌在 <a> 里的话
  * truncate 环境下 hover 区域和文字混在一起，点击目标含糊。
  *
@@ -65,10 +65,11 @@ export function TipsBar() {
     };
   }, [next, clearTransition]);
 
-  /* 池子变小后当前下标可能越界；文案按语种取，en 缺翻回落中文 */
+  /* 池子变小后当前下标可能越界；文案与链接都按语种取，en 缺翻回落中文与 zh 链接 */
   const tip = pool[idx % Math.max(1, pool.length)];
   if (!tip) return null;
   const tipText = locale === 'en' ? (tip.en ?? tip.text) : tip.text;
+  const tipUrl = locale === 'en' ? (tip.enUrl ?? tip.url) : tip.url;
 
   return (
     <div
@@ -83,10 +84,10 @@ export function TipsBar() {
           transform: visible ? 'translateY(0)' : 'translateY(3px)',
         }}
       >
-        {tip.url ? (
+        {tipUrl ? (
           <>
             <a
-              href={tip.url}
+              href={tipUrl}
               target="_blank"
               rel="noreferrer"
               title={t('tipsbar.viewSource')}

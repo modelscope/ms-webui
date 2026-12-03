@@ -2,7 +2,6 @@ import type { ReactNode } from 'react';
 import { Link, useLocation, useNavigate } from 'react-router-dom';
 import {
   Check,
-  CircleHelp,
   FlaskConical,
   Globe,
   KeyRound,
@@ -254,7 +253,7 @@ export function Sidebar({ collapsed }: { collapsed: boolean }) {
       {/*
        * 底部：ModelScope 令牌状态行（点击去设置页的令牌分组——#ms-token 锚点
        * 直达对应行；展览模式令牌只在本浏览器会话内存，本地模式存本机设置
-       * 文件）；齿轮进设置页，帮助按钮挨在旁边，两个图标贴右下角。
+       * 文件）；齿轮进设置页，贴右下角。
        */}
       <div className="border-sidebar-border shrink-0 border-t p-2">
         {tokenRow(collapsed, Boolean(settings.msToken), () => navigate('/settings#ms-token'), t)}
@@ -271,7 +270,6 @@ export function Sidebar({ collapsed }: { collapsed: boolean }) {
             onClick={() => navigate('/settings')}
             side="top"
           />
-          <ChromeIconButton icon={<CircleHelp size={13} />} label={t('common.help')} side="top" />
         </div>
       </div>
     </div>
