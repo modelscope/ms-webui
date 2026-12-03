@@ -49,8 +49,11 @@ export function ScriptsListPage() {
   const refresh = useCallback(async () => {
     try {
       const list = await listScripts();
-      setRaw(list);
-      setTasks(list.map(toTaskItem));
+      /* 侧栏脚本列表 = 用户勾选保存的（运行中的任务也可勾选保存，结束后保留）；
+       * 未保存任务只在研究详情脚本面板可见（那里是勾选保存的入口）。 */
+      const visible = list.filter((x) => x.saved === true);
+      setRaw(visible);
+      setTasks(visible.map(toTaskItem));
     } catch {
       /* 后端暂不可达时保持上一帧列表 */
     }
@@ -71,6 +74,8 @@ export function ScriptsListPage() {
         options={{
           sourceLabel: t('sc.script'),
           createText: t('sc.newScript'),
+          emptyText: t('sc.emptySaved'),
+          rerunLabel: t('sc.run'),
           onRefresh: refresh,
           /* 重跑改为进新建页预填原任务参数（?from= 链）：可改参数再启动，不再一键直跑 */
           onRerun: async (id) => {

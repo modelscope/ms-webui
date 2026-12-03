@@ -1,7 +1,7 @@
 /**
  * 联网搜索（Tavily）的后端客户端。
  *
- * 与模型配置同一模式：key 存运行机器的 ~/.swift/search.json（vite 中间件
+ * 与模型配置同一模式：key 存运行机器的 ~/.trainbench/search.json（vite 中间件
  * 转发调用），前端永远只见到掩码——浏览器既不该拿到 key，也常常直连不了
  * api.tavily.com。未配 key 时服务端自动走 Tavily 的免 key 免费通道。
  */

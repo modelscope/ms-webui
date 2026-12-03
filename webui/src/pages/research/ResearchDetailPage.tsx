@@ -4,16 +4,16 @@ import { MetaCell, TaskDetailShell } from '@/components/TaskDetailShell';
 import { MODULES } from '@/theme/modules';
 import type { TaskItem } from '@/mock/types';
 import { getResearch, listResearch, updateResearch, stopResearch, type ResearchSession } from '@/api/research';
-import { EVAL_MODE_LABELS, EventLogPanel, IterationsPanel } from './panels';
+import { EVAL_MODE_LABELS, EventLogPanel, IterationsPanel, ScorePanel, ScriptsPanel } from './panels';
 import { useT } from '@/i18n';
 import { researchTaskItem } from './ResearchListPage';
 
 /**
- * 研究会话详情：研究记录 + 事件流两个 Tab，评测计划与预算进元信息条。
+ * 研究会话详情：研究记录 + 事件流 + 指标 + 脚本清单四个 Tab，评测计划与预算进元信息条。
  * 会话本体的推进在对话侧（主模型）与服务端 watcher；这个页面是记录的
  * 可见面——用户在这里看谱系与结论，停止也只是断关联。
  */
-export function ResearchDetailPage({ tab }: { tab: 'iterations' | 'events' }) {
+export function ResearchDetailPage({ tab }: { tab: 'iterations' | 'events' | 'scores' | 'scripts' }) {
   const { t } = useT();
   const { id } = useParams();
   const [tasks, setTasks] = useState<TaskItem[]>([]);
@@ -62,6 +62,8 @@ export function ResearchDetailPage({ tab }: { tab: 'iterations' | 'events' }) {
   const tabs = [
     { key: 'iterations', label: t('rs.iterationsTab'), content: <IterationsPanel s={session} /> },
     { key: 'events', label: t('rs.eventsTab'), content: <EventLogPanel s={session} /> },
+    { key: 'scores', label: t('rs.scoresTab'), content: <ScorePanel s={session} /> },
+    { key: 'scripts', label: t('rs.scriptsTab'), content: <ScriptsPanel s={session} /> },
   ];
 
   return (

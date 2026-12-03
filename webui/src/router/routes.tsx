@@ -24,7 +24,6 @@ import { ScriptsDetailPage } from '@/pages/scripts/ScriptsDetailPage';
 import { PluginsListPage } from '@/pages/plugins/PluginsListPage';
 import { PluginsNewPage } from '@/pages/plugins/PluginsNewPage';
 import { SettingsPage } from '@/pages/settings/SettingsPage';
-import { ModelsPage } from '@/pages/models/ModelsPage';
 
 /**
  * 路由表。列表 / 新建 / 详情三段式；详情用 :tab 段承载 Tab，
@@ -77,6 +76,8 @@ export const router = createBrowserRouter([
       { path: 'research/new', element: <Navigate to="/research" replace /> },
       { path: 'research/:id/iterations', element: <ResearchDetailPage tab="iterations" /> },
       { path: 'research/:id/events', element: <ResearchDetailPage tab="events" /> },
+      { path: 'research/:id/scores', element: <ResearchDetailPage tab="scores" /> },
+      { path: 'research/:id/scripts', element: <ResearchDetailPage tab="scripts" /> },
       { path: 'research/:id', element: <Navigate to="iterations" replace /> },
 
       /* 脚本任务主要由首页 agent 的 run_script 工具创建；新建页承接「已有脚本再跑/换参跑」 */
@@ -88,8 +89,6 @@ export const router = createBrowserRouter([
       { path: 'plugins', element: <PluginsListPage /> },
       { path: 'plugins/new', element: <PluginsNewPage /> },
       { path: 'plugins/:id/edit', element: <PluginsNewPage /> },
-
-      { path: 'models', element: <ModelsPage /> },
 
       /* 不属于任何模块，不进侧边导航，从品牌下拉菜单进 */
       { path: 'settings', element: <SettingsPage /> },

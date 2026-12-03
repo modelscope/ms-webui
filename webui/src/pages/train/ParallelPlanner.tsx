@@ -357,7 +357,11 @@ export function ParallelPlanner({
           否则桌面端弹窗被钉在 32rem 宽，内容撑破背景框 */}
       <DialogContent className="max-h-[calc(100vh-4rem)] overflow-y-auto sm:max-w-6xl">
         <DialogHeader>
-          <DialogTitle>{t('planner.title', { model })}</DialogTitle>
+<DialogTitle>
+            {model.trim()
+              ? t('planner.title', { model: model.trim().split('/').pop() || '' })
+              : t('planner.titlePlain')}
+          </DialogTitle>
           <DialogDescription>
             {t('planner.desc')}
           </DialogDescription>

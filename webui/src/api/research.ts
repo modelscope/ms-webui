@@ -1,7 +1,7 @@
 /**
  * Research 研究会话的 TrainBench 后端客户端。
  *
- * 后端是 vite 中间件（~/.swift/research.json 持久化 + watcher 状态跃迁 +
+ * 后端是 vite 中间件（~/.trainbench/research.json 持久化 + watcher 状态跃迁 +
  * 事件队列）。事件「取走即删」：对话页轮询 consume=1，拿到即注入合成消息
  * 唤醒主模型；页面关闭期间事件积压在服务端，回来时一次交付。
  */
@@ -24,6 +24,8 @@ export interface ResearchTrainConfig {
   params: Record<string, string | number | boolean>;
   gpus?: number[];
   gpuCount?: number;
+  /** Ray 集群地址（params.mode='ray' 时生效）：留空 = 本机集群 (auto) */
+  rayAddress?: string;
   plugins?: string[];
 }
 
@@ -90,6 +92,8 @@ export interface ResearchSession {
    */
   stallSince?: number;
   lastStallAt?: number;
+  /** 终态脚本保存提醒已推过（watcher 事件与 update_research 终态钩子只推一次的防重标志，server 维护） */
+  saveReminded?: boolean;
   createdAt: string;
   /** 最近活动时间（server 在事件/记账/维护时刷新）；列表按它倒序，缺省兜底 createdAt */
   updatedAt?: string;
@@ -113,6 +117,8 @@ export async function getResearch(id: string): Promise<ResearchSession> {
 export async function createResearch(input: {
   convId: string;
   modelId: string;
+  /** 研究短名（create_research schema 必传；服务端 trim 后空缺省回落 goal 展示） */
+  name?: string;
   goal: string;
   baseModel: string;
   dataDir?: string;
@@ -151,6 +157,12 @@ export async function updateResearch(
     iterations?: ResearchIteration[];
     trainConfig?: ResearchTrainConfig;
   },
+  /*
+   * scriptSaveHint：server 在「非终态 → done/escalated」迁移且本研究有关联脚本
+   * 时随响应带回的终态保存提醒指令（模型自驱研究不经 watcher 事件收口，
+   * update_research 回执是唯一送达通道）；调用方可选消费。
+   */
+  opts?: { onScriptSaveHint?: (hint: string) => void },
 ): Promise<ResearchSession> {
   const res = await fetch(`${apiBase()}/api/research/${encodeURIComponent(id)}`, {
     method: 'PATCH',
@@ -158,7 +170,9 @@ export async function updateResearch(
     body: JSON.stringify(patch),
   });
   if (!res.ok) throw new Error((await res.json()).error ?? tStatic('api.updateFailed'));
-  return (await res.json()).session;
+  const body = (await res.json()) as { session: ResearchSession; scriptSaveHint?: string };
+  if (body.scriptSaveHint) opts?.onScriptSaveHint?.(body.scriptSaveHint);
+  return body.session;
 }
 
 /** 取走即删：返回本次取到的事件（并发轮询只有一个能拿到） */

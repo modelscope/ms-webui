@@ -15,7 +15,7 @@ const TOKEN_URL = 'https://modelscope.cn/my/myaccesstoken';
 
 /**
  * 展览模式的令牌引导（本地模式走 TourDialog 导览、不弹这个）：token 为空
- * 且未提示过时弹出——说清 PAT 的用途（research 对话的默认模型、tinker
+ * 且未提示过时弹出——说清 PAT 的用途（research 对话的默认模型、Tinker
  * 服务）、给获取入口、并明确「不填也完全可用」。仅第一次；可跳过；
  * 后续随时在设置页配置。
  */

@@ -18,19 +18,22 @@ import {
 } from '@/components/ui/alert-dialog';
 import { deletePlugin, listPlugins, type StoredPlugin } from '@/api/plugins';
 import { useT } from '@/i18n';
+import { useSettings } from '@/settings/SettingsContext';
+import { Tooltip, TooltipContent, TooltipTrigger } from '@/components/ui/tooltip';
 
 /**
  * 插件登记列表。登记 = 一个 `--external_plugins` 来源（本地 .py / 本地
  * 文件夹 / hub id）：插件文件里的 @register 调用（自定义模型、模板、数据集、
  * 奖励、工具、采样器等所有类型）在任务启动前被加载生效。登记存
- * ~/.swift/plugins.json，训练等页面的插件选择下拉读这里。
+ * ~/.trainbench/plugins.json，训练等页面的插件选择下拉读这里。
  *
  * 新增与编辑都在独立页面（/plugins/new、/plugins/:id/edit，与脚本模块
- * 同构），这里只列与删。
+ * 同构），这里只列与删。展览模式下登记写接口服务端一律 403，入口置灰。
  */
 export function PluginsListPage() {
   const { t } = useT();
   const navigate = useNavigate();
+  const { mode } = useSettings();
   const [plugins, setPlugins] = useState<StoredPlugin[]>([]);
 
   const refresh = useCallback(async () => {
@@ -51,9 +54,25 @@ export function PluginsListPage() {
         title={t('nav.plugins')}
         desc={t('nav.plugins.desc')}
         extra={
-          <Button size="sm" onClick={() => navigate('/plugins/new')}>
-            <Plus /> {t('pg.add')}
-          </Button>
+          /* 展览模式新增置灰：登记会写运行机器共享面，服务端已一律 403；
+           * 入口保留、悬停说明，与部署/导出同款。TooltipTrigger 包一层 span
+           * ——disabled 按钮不冒泡 hover 事件。 */
+          mode === 'expo' ? (
+            <Tooltip>
+              <TooltipTrigger asChild>
+                <span className="inline-flex cursor-not-allowed">
+                  <Button size="sm" disabled>
+                    <Plus /> {t('pg.add')}
+                  </Button>
+                </span>
+              </TooltipTrigger>
+              <TooltipContent>{t('pg.expoDisabled')}</TooltipContent>
+            </Tooltip>
+          ) : (
+            <Button size="sm" onClick={() => navigate('/plugins/new')}>
+              <Plus /> {t('pg.add')}
+            </Button>
+          )
         }
       />
 
@@ -92,15 +111,47 @@ export function PluginsListPage() {
             </div>
             {!fromWorkspace && (
             <div className="flex flex-none gap-1">
-              <Button
-                variant="ghost"
-                size="icon"
-                className="size-8"
-                onClick={() => navigate(`/plugins/${encodeURIComponent(p.id)}/edit`)}
-              >
-                <Pencil size={14} />
-              </Button>
-              <AlertDialog>
+              {mode === 'expo' ? (
+                /* 展览模式置灰：编辑保存与删除登记都是写接口（403） */
+                <>
+                  <Tooltip>
+                    <TooltipTrigger asChild>
+                      <span className="inline-flex cursor-not-allowed">
+                        <Button variant="ghost" size="icon" className="size-8" disabled>
+                          <Pencil size={14} />
+                        </Button>
+                      </span>
+                    </TooltipTrigger>
+                    <TooltipContent>{t('pg.expoDisabled')}</TooltipContent>
+                  </Tooltip>
+                  <Tooltip>
+                    <TooltipTrigger asChild>
+                      <span className="inline-flex cursor-not-allowed">
+                        <Button
+                          variant="ghost"
+                          size="icon"
+                          className="text-destructive hover:text-destructive size-8"
+                          disabled
+                          aria-label={t('common.delete')}
+                        >
+                          <Trash2 size={14} />
+                        </Button>
+                      </span>
+                    </TooltipTrigger>
+                    <TooltipContent>{t('pg.expoDisabled')}</TooltipContent>
+                  </Tooltip>
+                </>
+              ) : (
+                <>
+                  <Button
+                    variant="ghost"
+                    size="icon"
+                    className="size-8"
+                    onClick={() => navigate(`/plugins/${encodeURIComponent(p.id)}/edit`)}
+                  >
+                    <Pencil size={14} />
+                  </Button>
+                  <AlertDialog>
                 <AlertDialogTrigger asChild>
                   <Button
                     variant="ghost"
@@ -133,6 +184,8 @@ export function PluginsListPage() {
                   </AlertDialogFooter>
                 </AlertDialogContent>
               </AlertDialog>
+                </>
+              )}
             </div>
             )}
           </div>

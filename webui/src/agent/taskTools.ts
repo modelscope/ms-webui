@@ -143,6 +143,7 @@ export function homeTools({ userRequest, onPendingCreate, conv, model }: HomeToo
           description: '其余训练旋钮（key = CLI flag 名，标量值），如 {"learning_rate": "1e-4", "num_train_epochs": 3}',
         },
         gpus: { type: 'array', items: { type: 'integer' }, description: '本机 GPU 卡号（CUDA_VISIBLE_DEVICES）' },
+        ray_address: { type: 'string', description: 'Ray 集群地址（params.mode=ray 时生效）：连接已有集群，留空 = 本机集群 auto' },
       },
     },
     (args) => {
@@ -158,6 +159,7 @@ export function homeTools({ userRequest, onPendingCreate, conv, model }: HomeToo
         tuner: args.tuner === 'full' || args.tuner === 'trainable_tokens' ? args.tuner : 'lora',
         params,
         ...(gpuArr(args.gpus).length ? { gpus: gpuArr(args.gpus) } : {}),
+        ...(str(args.ray_address) ? { ray_address: str(args.ray_address) } : {}),
       };
       return {
         fields,
@@ -187,7 +189,7 @@ export function homeTools({ userRequest, onPendingCreate, conv, model }: HomeToo
             name: { type: 'string', description: '实验组名（可选，会作为每个任务显示名的公共前缀，如 lr-sweep）' },
             base: {
               type: 'object',
-              description: '所有实验共享的基础配置，字段与 create_train 相同：model/datasets/val_datasets/task_type/rl_type/tuner/params/gpus；数据集含 self-cognition 时 params 须带 model_name 与 model_author（身份占位符替换）',
+              description: '所有实验共享的基础配置，字段与 create_train 相同：model/datasets/val_datasets/task_type/rl_type/tuner/params/gpus/ray_address；数据集含 self-cognition 时 params 须带 model_name 与 model_author（身份占位符替换）',
             },
             experiments: {
               type: 'array',
@@ -264,6 +266,7 @@ export function homeTools({ userRequest, onPendingCreate, conv, model }: HomeToo
             tuner: a.tuner === 'full' || a.tuner === 'trainable_tokens' ? a.tuner : 'lora',
             params: scalarKv(a.params),
             ...(gpuArr(a.gpus).length ? { gpus: gpuArr(a.gpus) } : {}),
+            ...(str(a.ray_address) ? { rayAddress: str(a.ray_address) } : {}),
             ...(group || it.name ? { name: [group, it.name].filter(Boolean).join('-') } : {}),
           });
           results.push(`- ${it.name} → ${id} 已启动`);
@@ -380,13 +383,19 @@ export function homeTools({ userRequest, onPendingCreate, conv, model }: HomeToo
         engine: { type: 'string', enum: ['vllm', 'sglang'], description: '推理引擎，默认 vllm' },
         port: { type: 'integer', description: '端口（可选，0 = 自动挑选空闲端口）' },
         gpus: { type: 'array', items: { type: 'integer' }, description: '本机 GPU 卡号' },
-        gpu_count: { type: 'integer', description: '集群卡数（远端资源只声明张数）' },
+        gpu_count: { type: 'integer', description: '声明卡数（不挑具体卡：本机由驱动分配，远端由集群调度）' },
+        ray_address: { type: 'string', description: 'Ray 集群地址（集群卡数模式下可选）：连接已有集群，留空 = 任务内独立集群' },
+        tp: { type: 'integer', description: '张量并行度 TP（>1 生效）：vLLM 映射 --vllm_tensor_parallel_size、SGLang 映射 --sglang_tp_size' },
+        pp: { type: 'integer', description: '流水并行度 PP（>1 生效）：vLLM 映射 --vllm_pipeline_parallel_size、SGLang 映射 --sglang_pp_size' },
+        ep: { type: 'boolean', description: '专家并行（MoE）：vLLM 映射 --vllm_enable_expert_parallel、SGLang 映射 --sglang_enable_ep_moe' },
       },
     },
     (args) => {
       const model = str(args.model);
       const gpus = gpuArr(args.gpus);
       const gpuCount = Number(args.gpu_count);
+      const tp = Number(args.tp);
+      const pp = Number(args.pp);
       const servedName = str(args.served_name);
       const fields: Record<string, unknown> = {
         ...(model ? { model } : {}),
@@ -394,6 +403,10 @@ export function homeTools({ userRequest, onPendingCreate, conv, model }: HomeToo
         engine: args.engine === 'sglang' ? 'sglang' : 'vllm',
         ...(Number.isInteger(args.port) ? { port: args.port } : {}),
         ...(gpus.length ? { gpus } : Number.isInteger(gpuCount) && gpuCount > 0 ? { gpuCount } : {}),
+        ...(str(args.ray_address) ? { ray_address: str(args.ray_address) } : {}),
+        ...(Number.isInteger(tp) && tp > 1 ? { tp } : {}),
+        ...(Number.isInteger(pp) && pp > 1 ? { pp } : {}),
+        ...(args.ep === true ? { ep: true } : {}),
       };
       return { fields, missing: model ? [] : ['模型'] };
     },

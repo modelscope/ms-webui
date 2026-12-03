@@ -64,6 +64,8 @@ export interface TaskListOptions {
   showMetrics?: boolean;
   /** 「新建」按钮文案；不传则不渲染新建按钮（如脚本任务由 agent 创建，没有新建页） */
   createText?: string;
+  /** 空列表文案覆盖（脚本列表的「去研究详情勾选保存」引导）；不传用通用空态文案 */
+  emptyText?: string;
   /** 「模型 / 来源」的语义标签，各模块不同 */
   sourceLabel: string;
   /** 刷新回调（手动立即拉一帧）；不传则不渲染刷新按钮 */
@@ -74,6 +76,8 @@ export interface TaskListOptions {
   onStop?: (id: string) => Promise<void>;
   /** 重跑回调（同参数再执行一次，如脚本任务）；不传不显示重跑按钮 */
   onRerun?: (id: string) => Promise<void>;
+  /** 重跑菜单项文案覆盖（脚本模块叫「执行」）；不传用通用文案「重跑」 */
+  rerunLabel?: string;
   /** 停止确认弹窗的说明文案；不传用默认的 SIGTERM 文案（模块间停止语义不同） */
   stopDesc?: string;
   /** 删除回调（真删除档案与自有数据）；不传则不渲染删除按钮（含确认弹窗） */
@@ -284,7 +288,7 @@ export function TaskListPage({
         {/* 列表：无边框、无卡片，靠留白分行 */}
         {filtered.length === 0 ? (
           <div className="text-muted-foreground border-border mt-2 border border-dashed py-18 text-center text-sm">
-            {tasks.length === 0 ? tr('task.empty') : tr('task.emptyFiltered')}
+            {tasks.length === 0 ? (options.emptyText ?? tr('task.empty')) : tr('task.emptyFiltered')}
           </div>
         ) : (
           <div className="flex flex-col">
@@ -403,7 +407,7 @@ export function TaskListPage({
                   {options.onRerun && (
                     <RowAction
                       icon={<RotateCw />}
-                      label={tr('task.rerun')}
+                      label={options.rerunLabel ?? tr('task.rerun')}
                       onClick={() => {
                         void options
                           .onRerun!(t.id)

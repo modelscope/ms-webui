@@ -58,7 +58,14 @@ export function ColorSchemeEditor({ mode }: { mode: ColorMode }) {
               className={selected ? 'border-ring' : ''}
               aria-pressed={selected}
               onClick={() => {
-                patch({ preset: id, primary: null, background: null });
+                /* 预设是色系选择：浅深两组同时落到同一色系（各取自己的浅/深档），
+                 * 右上角切明暗才会停在同色系的另一档；选预设即回到该组预设的
+                 * 纯净形态（清自定义色），两组的自定义颜色仍分别保存 */
+                update('colorSchemes', (previous) => ({
+                  ...previous,
+                  light: { ...previous.light, preset: id, primary: null, background: null },
+                  dark: { ...previous.dark, preset: id, primary: null, background: null },
+                }));
                 /* 跨模式点选即切模式：当前显示的是另一侧就切过去（点选即退出 system 跟随） */
                 if (activeColorMode(settings.theme) !== mode) update('theme', mode);
               }}

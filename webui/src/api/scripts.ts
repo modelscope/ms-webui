@@ -30,6 +30,10 @@ export interface ScriptTaskInfo {
   researchId?: string;
   /** 发起任务的研究短名（后端按 researchId 查会话实时拼——研究改名后跟随） */
   researchName?: string;
+  /** 用户在研究详情脚本面板勾的保存标记：脚本列表只显示勾选保存的任务 */
+  saved?: boolean;
+  /** 后端合成的概括：优先 AI 发起自述用途（purpose），回落脚本头注释；只对研究关联任务生成 */
+  summary?: string;
 }
 
 export async function listScripts(): Promise<ScriptTaskInfo[]> {
@@ -57,6 +61,8 @@ export async function startScript(
   modelId?: string,
   /* 新建页/重跑预填链填的显示名：空缺回落裸脚本名展示 */
   name?: string,
+  /* AI 发起（run_script）自述的脚本用途：概括第一优先级 */
+  purpose?: string,
 ): Promise<string> {
   const res = await fetch(apiBase() + '/api/scripts', {
     method: 'POST',
@@ -67,6 +73,7 @@ export async function startScript(
       ...(conv ? { conv } : {}),
       ...(modelId ? { modelId } : {}),
       ...(name ? { name } : {}),
+      ...(purpose ? { purpose } : {}),
     }),
   });
   if (!res.ok) throw new Error((await res.json()).error ?? tStatic('api.startFailed'));
@@ -93,4 +100,14 @@ export async function renameScript(id: string, name: string): Promise<void> {
     body: JSON.stringify({ name }),
   });
   if (!res.ok) throw new Error((await res.json()).error ?? tStatic('api.renameFailed'));
+}
+
+/** 保存标记切换：勾选后进侧栏脚本列表并持久化（meta+历史快照），取消即退出 */
+export async function setScriptSaved(id: string, saved: boolean): Promise<void> {
+  const res = await fetch(`${apiBase()}/api/scripts/${encodeURIComponent(id)}`, {
+    method: 'PATCH',
+    headers: { 'Content-Type': 'application/json' },
+    body: JSON.stringify({ saved }),
+  });
+  if (!res.ok) throw new Error((await res.json()).error ?? tStatic('api.saveFailed'));
 }
