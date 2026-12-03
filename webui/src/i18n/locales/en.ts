@@ -941,7 +941,7 @@ export const en: Partial<MessageTable> = {
   'sc.taskLabel': 'Script {path}',
   'sc.started': 'Started',
   'sc.emptySaved': 'Nothing kept yet — use the Scripts tab on a research page to keep scripts',
-  'sc.removeSavedDesc': 'Remove this task from the kept list (it will no longer be shown). Task records and logs stay on disk; research-linked tasks can be re-kept from the research detail script panel.',
+  'sc.removeSavedDesc': 'Remove this task from the kept list; it returns to TTL cleanup — its records, logs and the script file are deleted from disk 7 days after the task ended, and it can be re-kept anytime before that.',
   'sc.script': 'Script',
   'sc.args': 'Arguments',
   'sc.newScript': 'New script task',
