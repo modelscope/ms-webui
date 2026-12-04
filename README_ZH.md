@@ -18,8 +18,7 @@
 
 <p align="center">
         <a href="https://www.modelscope.cn/studios/modelscope/TrainBench">ModelScope 创空间</a> &nbsp｜&nbsp
-        <a href="https://huggingface.co/spaces/modelscope/TrainBench">HuggingFace Space</a> &nbsp｜&nbsp
-        <a href="http://64.177.55.167:5180">在线演示</a> &nbsp（展览模式：远端多 LoRA 训练，无需本地 GPU）&nbsp
+        <a href="https://huggingface.co/spaces/modelscope/TrainBench">HuggingFace Space</a>
 </p>
 
 ## ✨ TrainBench 是什么？

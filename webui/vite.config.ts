@@ -7706,6 +7706,12 @@ if (req.method === 'POST' && !seg0) {
   };
 }
 
+/* Vite 403s requests whose Host is neither localhost nor an IP address. Behind a reverse proxy (container platforms, hosted notebooks) the Host is the proxy's public domain, so set TRAINBENCH_ALLOWED_HOSTS to the domains in front of this server: comma-separated host names or .suffixes; 'true' disables the check. */
+const extraAllowedHosts = String(process.env.TRAINBENCH_ALLOWED_HOSTS ?? '')
+  .split(',')
+  .map((s) => s.trim())
+  .filter(Boolean);
+
 export default defineConfig({
   plugins: [react(), tailwindcss(), swiftApiPlugin()],
   resolve: {
@@ -7717,8 +7723,7 @@ export default defineConfig({
     host: true,
     port: 5180,
     strictPort: false,
-    /* Behind the DSW gateway proxy the Host header is the gateway domain (e.g. <id>-proxy-<port>.dsw-gateway-*.aliyuncs.com), which Vite 403s unless allowed. Allow the gateway suffix rather than hardcoding the full host: the proxy-<port> in the domain follows the port, and a full host would be blocked again after the port changes. */
-    allowedHosts: ['.dsw-gateway-cn-beijing.data.aliyuncs.com', '.dsw-gateway-cn-shanghai.data.aliyuncs.com'],
+    allowedHosts: process.env.TRAINBENCH_ALLOWED_HOSTS?.trim() === 'true' ? true : extraAllowedHosts,
     // fs.inotify.max_user_watches is only 8192 on this machine and already used up by large-repo indexers,
     // so inotify would crash with ENOSPC. TrainBench has few files of its own; polling is more robust.
     watch: {

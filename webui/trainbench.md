@@ -24,13 +24,13 @@ TrainBench 支持 swift-twinkle 的全流程使用：
 web-ui 和所有的命令、功能的交互完全由文件来管理。每个租户有自己的文件夹，单租户模式时，也有一个默认文件夹
 存储分两层，不能混：
 - 文件是真相（source of truth）：任务进程只写自己目录下的 metrics.jsonl / output.log / exit_code / runtime.json，天然单写者无需加锁
-- sqlite 只是 TrainBench 的索引缓存（支持分页、按状态筛选、排序），**只由 TrainBench 单进程写，并且必须放本地盘、不能放共享盘**（sqlite 在 NFS/CPFS 上文件锁不可靠，多写者会损坏数据库）。索引丢了可以全量扫目录重建
+- sqlite 只是 TrainBench 的索引缓存（支持分页、按状态筛选、排序），**只由 TrainBench 单进程写，并且必须放本地盘、不能放共享盘**（sqlite 在 NFS 等共享文件系统上文件锁不可靠，多写者会损坏数据库）。索引丢了可以全量扫目录重建
 单写者原则的两个推论（状态判定逻辑只存在 TrainBench 里一份，不分散到多进程）：
 - **status 不落盘**。它是 TrainBench 从 exit_code + 查活推导出来的，存下来就会有两个真相。任务进程完全不知道 sqlite 的存在，也不负责报告自己的状态
 - **meta.json 和 runtime.json 分开**。meta.json 由 TrainBench 独占写（label、runner、handle 等）；任务进程只写 runtime.json（它只能自己知道的事实，如 deploy 实际 bind 的 endpoint）。两边各自单写，不争同一个文件
 文件类型：
 租户文件夹根目录由环境变量 TRAINBENCH_HOME 或启动参数指定，默认 ~/.trainbench。不放在 MODELSCOPE_CACHE（那是 modelscope 的模型缓存，混放会被清缓存波及），模型权重仍走 MODELSCOPE_CACHE
-多机模式假定 TRAINBENCH_HOME 在共享盘上（NFS/CPFS），启动时检测并提示
+多机模式假定 TRAINBENCH_HOME 在共享盘上（NFS 等共享文件系统），启动时检测并提示
 各租户文件夹：
 harness：
 1. skills：skills 列表，可以加载使用
