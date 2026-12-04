@@ -140,7 +140,7 @@ const UI_EXTRAS: Record<string, UiExtras> = {
     hint: 'wf.hintEncode',
   },
   score: {
-    category: 'wf.catRewardAdv', color: COLORS.reward, icon: <Sigma />, runnable: true,
+    category: 'wf.catRewardAdv', labelKey: 'wf.nodeScore', color: COLORS.reward, icon: <Sigma />, runnable: true,
     hint: 'wf.hintScore',
   },
   scorer: {
@@ -152,15 +152,15 @@ const UI_EXTRAS: Record<string, UiExtras> = {
     hint: 'wf.hintLossNode',
   },
   group_rule: {
-    category: 'wf.catRewardAdv', color: COLORS.reward, icon: <Scale />,
+    category: 'wf.catRewardAdv', labelKey: 'wf.nodeGroupRule', color: COLORS.reward, icon: <Scale />,
     hint: 'wf.hintGroupRule',
   },
   model_forward: {
-    category: 'wf.catRewardAdv', color: COLORS.adv, icon: <TrendingUp />, runnable: true,
+    category: 'wf.catRewardAdv', labelKey: 'wf.nodeModelForward', color: COLORS.adv, icon: <TrendingUp />, runnable: true,
     hint: 'wf.hintModelForward',
   },
   privileged_view: {
-    category: 'wf.catRewardAdv', color: COLORS.adv, icon: <Layers />, runnable: true,
+    category: 'wf.catRewardAdv', labelKey: 'wf.nodePrivilegedView', color: COLORS.adv, icon: <Layers />, runnable: true,
     hint: 'wf.hintPrivilegedView',
   },
   advantage: {
@@ -172,11 +172,11 @@ const UI_EXTRAS: Record<string, UiExtras> = {
     hint: 'wf.hintTrajFilter',
   },
   kl_estimate: {
-    category: 'wf.catRewardAdv', color: COLORS.adv, icon: <Lock />,
+    category: 'wf.catRewardAdv', labelKey: 'wf.nodeKlEstimate', color: COLORS.adv, icon: <Lock />,
     hint: 'wf.hintKlEstimate',
   },
   temperature_calibration: {
-    category: 'wf.catAfter', color: COLORS.after, icon: <Thermometer />, runnable: true,
+    category: 'wf.catAfter', labelKey: 'wf.nodeTemperatureCalibration', color: COLORS.after, icon: <Thermometer />, runnable: true,
     hint: 'wf.hintTemperatureCalibration',
   },
   train_step: {
@@ -192,7 +192,7 @@ const UI_EXTRAS: Record<string, UiExtras> = {
     hint: 'wf.hintWeightAverage',
   },
   checkpoint: {
-    category: 'wf.catAfter', color: COLORS.after, icon: <CloudUpload />,
+    category: 'wf.catAfter', labelKey: 'wf.nodeCheckpoint', color: COLORS.after, icon: <CloudUpload />,
     hint: 'wf.hintCheckpoint',
   },
   toolset: {

@@ -8,6 +8,7 @@ import { useT } from '@/i18n';
 import type { MessageKey } from '@/i18n';
 import { previewWorkflowOutput, type PreviewReply } from '../../api/workflow';
 import { nodeDefOf, nodeDisplayName } from './nodeTypes';
+import { portRoleOf } from './registryDocs';
 import type { GraphNode } from './nodeTypes';
 import { Button } from '@/components/ui/button';
 import {
@@ -335,7 +336,7 @@ export function OutputPreview({
               <button
                 key={key}
                 type="button"
-                title={role ? `${key}：${role}` : undefined}
+                title={role ? `${key}: ${portRoleOf(role)}` : undefined}
                 onClick={() => selectLane(key)}
                 className={cn(
                   'rounded-md border px-2 py-1 text-left transition-colors',
@@ -345,7 +346,7 @@ export function OutputPreview({
                 )}
               >
                 <span className="flex items-baseline gap-1 text-[11.5px]">
-                  {role || key}
+                  {(role && portRoleOf(role)) || key}
                   {total !== null && <span className="tabular opacity-70">×{total}</span>}
                 </span>
               </button>

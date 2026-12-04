@@ -17,9 +17,10 @@ export const MAX_TOOL_ROUNDS = 100;
 
 /** 'Web search' mode system injection: guides the model to use retrieval as a tool on its own (multiple rounds allowed) */
 export const WEB_SEARCH_SYSTEM =
-  '你可以随时调用 web_search 工具检索网络信息。时效性、版本号、最新动态这类' +
-  '问题先检索再回答；检索词自行提炼，一次结果不够可以换个关键词再搜。' +
-  '回答时注明来源编号，检索不到的如实说明。';
+  'You may call the web_search tool at any time to retrieve information from the web. For questions about ' +
+  'recency, version numbers or recent developments, search before answering; distill the query ' +
+  'yourself and retry with different keywords when one search is not enough. Cite source ' +
+  'numbers in the answer and say so honestly when nothing is found.';
 
 /* 'Research' mode behavior guide (code-level injection, does not drift with old preset copy in user settings): priority - bundled skills (standing index + read_skill expands bodies on demand) / web_search > local file exploration. */
 export const RESEARCH_GUIDANCE =
@@ -35,7 +36,7 @@ export const RESEARCH_GUIDANCE =
 
 /** Search result feedback format: numbered titles/links/summaries */
 function formatSearchHits(hits: SearchHit[]): string {
-  if (!hits.length) return '没有检索到相关结果。可以换个关键词再试，或如实说明无法检索到。';
+  if (!hits.length) return 'No relevant results. Try different keywords, or state honestly that the search found nothing.';
   return hits.map((h, i) => `[${i + 1}] ${h.title}\n${h.url}\n${h.content}`).join('\n\n');
 }
 
@@ -49,8 +50,8 @@ export function clipFeedback(text: string, label: string): string {
   const tail = text.slice(-1536);
   const omitted = text.length - head.length - tail.length;
   return (
-    `${head}\n…（${label}已截断：省略中段 ${omitted} 字符、共 ${text.length} 字符。` +
-    `需要别的片段就缩小命令/读取范围再取：head/tail/grep 过滤，或指定更小的文件段落）…\n${tail}`
+    `${head}\n…(${label}truncated: the middle ${omitted} of ${text.length} chars is omitted. ` +
+    `To get other parts narrow the command/read range: head/tail/grep filters, or a smaller file segment)…\n${tail}`
   );
 }
 
@@ -63,21 +64,22 @@ export function workspaceTools(conv?: string, modelId?: string): AgentTool[] {
         function: {
           name: 'read_file',
           description:
-            '读取文本文件的指定行范围（offset/limit，1-based 起始行 + 行数，默认前 200 行）。' +
-            '定位工作流：先 grep 拿"文件:行号"再用 offset 读命中处片段，不要整读大文件。' +
-            '默认在工作空间里（相对 ~/.trainbench/workspace）；root="external" 读用户登记的外部数据目录' +
-            '（绝对路径，只读——探查原始数据用；GB 级大文件也走行范围读）',
+            'Read a line range of a text file (offset/limit: 1-based start line + line count, default the first 200 lines). ' +
+            'Locating workflow: grep first to get "file:line", then read the hit with offset; never read a large file whole. ' +
+            'Default root is the workspace (relative to ~/.trainbench/workspace); root="external" reads the ' +
+            'external data directories the user registered (absolute paths, read-only - for probing raw ' +
+            'data; GB-sized files go through line-range reads too)',
           parameters: {
             type: 'object',
             properties: {
-              path: { type: 'string', description: '文件路径：workspace 根的相对路径，或 external 模式下的绝对路径' },
+              path: { type: 'string', description: 'File path: relative to the workspace root, or absolute under the external root' },
               root: {
                 type: 'string',
                 enum: ['workspace', 'external'],
-                description: '默认 workspace；external = 用户在偏好设置里登记的外部数据目录',
+                description: 'Default workspace; external = the external data directories the user registered in preferences',
               },
-              offset: { type: 'integer', description: '起始行号（1-based，默认 1）' },
-              limit: { type: 'integer', description: '读取行数（默认 200，上限 2000）' },
+              offset: { type: 'integer', description: 'Start line (1-based, default 1)' },
+              limit: { type: 'integer', description: 'Number of lines to read (default 200, max 2000)' },
             },
             required: ['path'],
           },
@@ -95,15 +97,15 @@ export function workspaceTools(conv?: string, modelId?: string): AgentTool[] {
             const start = r.offset ?? offset ?? 1;
             const end = start + r.lines - 1;
             const rangeNote = r.reachedEnd
-              ? `（第 ${start}–${end} 行，已到文件尾）`
-              : `（第 ${start}–${end} 行，其后还有内容——续读传 offset=${end + 1}）`;
-            return clipFeedback(`${rangeNote}\n${r.content ?? ''}`, '文件内容 ');
+              ? `(lines ${start}-${end}, end of file reached)`
+              : `(lines ${start}-${end}, more content follows - continue with offset=${end + 1})`;
+            return clipFeedback(`${rangeNote}\n${r.content ?? ''}`, 'file content ');
           }
-          return clipFeedback(r.content ?? '', '文件内容 ');
+          return clipFeedback(r.content ?? '', 'file content ');
         } catch (e) {
           /* The error points the way: skill docs are not in the workspace, yet using this tool for them is the most common mistake */
-          return `${String(e instanceof Error ? e.message : e)}\n提示：技能文档（如 swift-usage/cli-reference.md）用 read_skill 工具读取；` +
-            `${root === 'external' ? '外部路径需要用户先在"偏好设置 → 外部数据目录"里登记。' : '原始数据等外部路径走 root="external"（需用户已登记）。'}`;
+          return `${String(e instanceof Error ? e.message : e)}\nHint: skill docs (e.g. swift-usage/cli-reference.md) are read with the read_skill tool; ` +
+            `${root === 'external' ? 'an external path must be registered by the user under "Preferences -> External data directories" first.' : 'raw data and other external paths go through root="external" (the user must have registered it).'}`;
         }
       },
     ),
@@ -113,19 +115,19 @@ export function workspaceTools(conv?: string, modelId?: string): AgentTool[] {
         function: {
           name: 'dataset_profile',
           description:
-            '一次调用给出数据文件画像：行数/字节/列名/抽样 3 条/字段值分布（csv/tsv/jsonl/json，支持 GB 级流式）。' +
-            '数据探查（几行、什么列、某字段取值）先用它，不要用 shell 连环 wc/head/grep 或单行 python 统计摸数据；' +
-            '需要更复杂的统计才写脚本 run_script',
+            'One call gives a data file profile: rows/bytes/columns/3 sample rows/field value distribution (csv/tsv/jsonl/json, GB-scale streaming supported). ' +
+            'Use it first for data probing (how many rows, which columns, the values of a field) instead of chained shell wc/head/grep or one-line python; ' +
+            'write a script with run_script only for statistics it cannot cover',
           parameters: {
             type: 'object',
             properties: {
-              path: { type: 'string', description: '文件路径：workspace 根的相对路径，或 external 模式下的绝对路径' },
+              path: { type: 'string', description: 'File path: relative to the workspace root, or absolute under the external root' },
               root: {
                 type: 'string',
                 enum: ['workspace', 'external'],
-                description: '默认 workspace；external = 用户在偏好设置里登记的外部数据目录',
+                description: 'Default workspace; external = the external data directories the user registered in preferences',
               },
-              field: { type: 'string', description: '可选：统计该字段的值分布（top 20 + distinct 总数）' },
+              field: { type: 'string', description: 'Optional: value distribution of this field (top 20 + distinct count)' },
             },
             required: ['path'],
           },
@@ -138,16 +140,16 @@ export function workspaceTools(conv?: string, modelId?: string): AgentTool[] {
         try {
           const r = await fsTool({ op: 'profile', path, root, ...(field ? { field } : {}) });
           const parts = [
-            `文件 ${path} · ${r.sizeBytes ?? '?'} 字节 · ${r.rows ?? '?'} 行 · 列 ${r.columns?.length ?? 0} 个` +
-              `${r.truncated ? '（扫描超 8s 截断，行数是下界）' : ''}${r.badRows ? ` · ${r.badRows} 行解析失败跳过` : ''}`,
-            r.columns?.length ? `列名：${r.columns.join('、')}` : '',
-            r.samples?.length ? `抽样（前 ${r.samples.length} 条）：\n${r.samples.join('\n')}` : '',
+            `File ${path} - ${r.sizeBytes ?? '?'} bytes - ${r.rows ?? '?'} rows - ${r.columns?.length ?? 0} columns` +
+              `${r.truncated ? ' (scan cut off after 8s, the row count is a lower bound)' : ''}${r.badRows ? ` - ${r.badRows} unparsable rows skipped` : ''}`,
+            r.columns?.length ? `Columns: ${r.columns.join(', ')}` : '',
+            r.samples?.length ? `Samples (first ${r.samples.length}):\n${r.samples.join('\n')}` : '',
             r.fieldStats
-              ? `字段 ${field} 值分布（distinct ${r.fieldStats.distinct}${r.fieldStats.truncated ? '（超上限只列 top）' : ''}）：\n` +
+              ? `Value distribution of field ${field} (distinct ${r.fieldStats.distinct}${r.fieldStats.truncated ? ', top values only' : ''}):\n` +
                 r.fieldStats.top.map(([v, c]) => `  ${v}: ${c}`).join('\n')
               : '',
           ].filter(Boolean);
-          return clipFeedback(parts.join('\n'), '数据画像 ');
+          return clipFeedback(parts.join('\n'), 'data profile ');
         } catch (e) {
           return String(e instanceof Error ? e.message : e);
         }
@@ -159,20 +161,20 @@ export function workspaceTools(conv?: string, modelId?: string): AgentTool[] {
         function: {
           name: 'grep',
           description:
-            '用正则搜索文件内容，返回"相对路径:行号:该行内容"列表。定位信息的首选工具：' +
-            '找到行号后用 read_file 的 offset/limit 读上下文片段。默认搜整个工作空间；' +
-            'root="external" 搜用户登记的外部数据目录（path 给相对该根的路径）；root="swift" 搜安装的 swift 源码',
+            'Search file contents with a regex; returns a list of "relative/path:line:content". The preferred tool for locating information: ' +
+            'once you have the line numbers, read the surrounding fragment with read_file offset/limit. Default searches the whole workspace; ' +
+            'root="external" searches the external data directories the user registered (path is relative to that root); root="swift" searches the installed swift source',
           parameters: {
             type: 'object',
             properties: {
-              pattern: { type: 'string', description: '正则表达式（JavaScript RegExp 语法，如 "def train|loss_fn"）' },
-              path: { type: 'string', description: '搜索起点：相对根的目录或文件路径（默认 "." 搜整个根）' },
+              pattern: { type: 'string', description: 'Regular expression (JavaScript RegExp syntax, e.g. "def train|loss_fn")' },
+              path: { type: 'string', description: 'Search start: directory or file path relative to the root (default "." = the whole root)' },
               root: {
                 type: 'string',
                 enum: ['workspace', 'external', 'swift'],
-                description: '默认 workspace',
+                description: 'Default workspace',
               },
-              max_results: { type: 'integer', description: '命中条数上限（默认 50，上限 200）' },
+              max_results: { type: 'integer', description: 'Max number of hits (default 50, max 200)' },
             },
             required: ['pattern'],
           },
@@ -193,14 +195,14 @@ export function workspaceTools(conv?: string, modelId?: string): AgentTool[] {
           });
           const matches = r.matches ?? [];
           if (!matches.length) {
-            return `没有命中（扫描 ${r.scanned ?? 0} 个文件）。换更宽的 pattern 或扩大 path 范围。`;
+            return `No hits (${r.scanned ?? 0} files scanned). Broaden the pattern or the path scope.`;
           }
           return clipFeedback(
             [
-              `${matches.length} 处命中${r.truncated ? '（已截断：缩小 path 范围或收紧 pattern）' : ''}（扫描 ${r.scanned ?? 0} 个文件）：`,
+              `${matches.length} hits${r.truncated ? ' (truncated: narrow the path scope or tighten the pattern)' : ''} (${r.scanned ?? 0} files scanned):`,
               ...matches,
             ].join('\n'),
-            'grep 命中 ',
+            'grep hits ',
           );
         } catch (e) {
           return String(e instanceof Error ? e.message : e);
@@ -212,12 +214,12 @@ export function workspaceTools(conv?: string, modelId?: string): AgentTool[] {
         type: 'function',
         function: {
           name: 'write_file',
-          description: '把文本内容写入工作空间的文件（整体覆盖，父目录自动创建）',
+          description: 'Write text content to a file in the workspace (whole-file overwrite, parent directories created automatically)',
           parameters: {
             type: 'object',
             properties: {
-              path: { type: 'string', description: '相对工作空间根的路径' },
-              content: { type: 'string', description: '要写入的全部文本内容' },
+              path: { type: 'string', description: 'Path relative to the workspace root' },
+              content: { type: 'string', description: 'The full text content to write' },
             },
             required: ['path', 'content'],
           },
@@ -229,7 +231,7 @@ export function workspaceTools(conv?: string, modelId?: string): AgentTool[] {
           path: String(args.path ?? ''),
           content: String(args.content ?? ''),
         });
-        return `已写入 ${r.bytes ?? 0} 字节`;
+        return `Wrote ${r.bytes ?? 0} bytes`;
       },
     ),
     defineTool(
@@ -238,16 +240,16 @@ export function workspaceTools(conv?: string, modelId?: string): AgentTool[] {
         function: {
           name: 'edit_file',
           description:
-            '精确替换工作空间里一个文件的一段文本。old_string 必须与文件当前内容完全一致且唯一' +
-            '（不唯一就扩大上下文行）；整份文件里多处相同替换才用 replace_all。' +
-            '修改已有文件优先用它，不要用 write_file 整体重写长文件，也不要用 shell sed',
+            'Replace one text fragment of a workspace file exactly. old_string must match the current file content exactly and be unique ' +
+            '(widen the context lines when it is not); use replace_all only for replacing every identical occurrence in the file. ' +
+            'Prefer it for modifying existing files; do not rewrite a long file wholesale with write_file, and do not use shell sed',
           parameters: {
             type: 'object',
             properties: {
-              path: { type: 'string', description: '相对工作空间根的路径' },
-              old_string: { type: 'string', description: '要替换的原文（带上下文行保证唯一）' },
-              new_string: { type: 'string', description: '替换后的内容' },
-              replace_all: { type: 'boolean', description: '替换全部出现处（默认 false，仅唯一匹配时替换）' },
+              path: { type: 'string', description: 'Path relative to the workspace root' },
+              old_string: { type: 'string', description: 'The original text to replace (include context lines to make it unique)' },
+              new_string: { type: 'string', description: 'The replacement text' },
+              replace_all: { type: 'boolean', description: 'Replace every occurrence (default false: only when the match is unique)' },
             },
             required: ['path', 'old_string', 'new_string'],
           },
@@ -262,7 +264,7 @@ export function workspaceTools(conv?: string, modelId?: string): AgentTool[] {
             newString: String(args.new_string ?? ''),
             ...(args.replace_all === true ? { replaceAll: true } : {}),
           });
-          return `已替换 ${r.replaced ?? 1} 处，文件现在 ${r.bytes ?? 0} 字节`;
+          return `Replaced ${r.replaced ?? 1} occurrence(s); the file is now ${r.bytes ?? 0} bytes`;
         } catch (e) {
           return String(e instanceof Error ? e.message : e);
         }
@@ -274,15 +276,15 @@ export function workspaceTools(conv?: string, modelId?: string): AgentTool[] {
         function: {
           name: 'list_dir',
           description:
-            '列出一个目录下的条目。默认在工作空间里；root="external" 列用户登记的外部数据目录（只读）',
+            'List the entries of a directory. Default is the workspace; root="external" lists the external data directories the user registered (read-only)',
           parameters: {
             type: 'object',
             properties: {
               path: {
                 type: 'string',
-                description: 'workspace 根的相对路径（默认根目录），或 external 模式下的目录路径',
+                description: 'Path relative to the workspace root (default: the root), or a directory path under the external root',
               },
-              root: { type: 'string', enum: ['workspace', 'external'], description: '默认 workspace' },
+              root: { type: 'string', enum: ['workspace', 'external'], description: 'Default workspace' },
             },
           },
         },
@@ -292,7 +294,7 @@ export function workspaceTools(conv?: string, modelId?: string): AgentTool[] {
         const r = await fsTool({ op: 'list', path: String(args.path ?? '') || '.', root });
         return clipFeedback(
           (r.entries ?? []).map((e) => `${e.name}${e.dir ? '/' : ''}`).join('\n'),
-          '目录清单 ',
+          'directory listing ',
         );
       },
     ),
@@ -302,18 +304,18 @@ export function workspaceTools(conv?: string, modelId?: string): AgentTool[] {
         function: {
           name: 'run_script',
           description:
-            '把工作空间里的一个脚本作为后台任务执行（长作业专用：前处理、数据分析；解释器按扩展名分派——python/bash/node，其余按 shebang 直接执行）。' +
-            '立即返回任务 id；完成后结果会自动通知回本对话，中途输出用 read_script_log(task_id) 查看。' +
-            '不要用 shell 跑长脚本（30 秒会超时）',
+            'Run a workspace script as a background task (for long jobs: preprocessing, data analysis; the interpreter is picked by extension - python/bash/node, anything else runs by its shebang). ' +
+            'Returns a task id immediately; the result is reported back to this conversation automatically on completion, and interim output is read with read_script_log(task_id). ' +
+            'Do not run long scripts through shell (30s timeout)',
           parameters: {
             type: 'object',
             properties: {
-              script: { type: 'string', description: '相对工作空间根的脚本路径' },
-              args: { type: 'array', items: { type: 'string' }, description: '命令行参数（逐个传递）' },
+              script: { type: 'string', description: 'Script path relative to the workspace root' },
+              args: { type: 'array', items: { type: 'string' }, description: 'Command-line arguments (passed one by one)' },
               purpose: {
                 type: 'string',
                 description:
-                  '一句话说明这个脚本用来干什么（用户在脚本面板参考这句话决定是否保存它）；写意图与产出，不写实现细节',
+                  'One sentence on what the script is for (the user reads it in the scripts panel to decide whether to keep it); state the intent and the output, not the implementation',
               },
             },
             required: ['script', 'purpose'],
@@ -330,7 +332,7 @@ export function workspaceTools(conv?: string, modelId?: string): AgentTool[] {
             undefined,
             String(args.purpose ?? '').trim() || undefined,
           );
-          return `脚本任务已启动：${id}。中途输出用 read_script_log(task_id="${id}") 查看；完成后会自动通知回本对话（无需反复轮询）。`;
+          return `Script task started: ${id}. Interim output: read_script_log(task_id="${id}"); the result is reported back to this conversation automatically on completion (no need to poll).`;
         } catch (e) {
           return String(e instanceof Error ? e.message : e);
         }
@@ -342,13 +344,13 @@ export function workspaceTools(conv?: string, modelId?: string): AgentTool[] {
         function: {
           name: 'read_script_log',
           description:
-            '读取一个脚本任务的日志（run_script 返回的 task_id），回执头部带任务状态与运行时长；带 tail 只取最后 N 行。' +
-            '脚本完成后会自动唤醒本对话——本工具只用于中途诊断（怀疑跑偏/失败归因），不要反复轮询进度',
+            'Read the log of a script task (the task_id returned by run_script); the receipt header carries the task status and runtime. With tail only the last N lines are returned. ' +
+            'The conversation is woken automatically when the script completes - use this tool only for interim diagnosis (suspected drift or failure attribution), do not poll for progress',
           parameters: {
             type: 'object',
             properties: {
-              task_id: { type: 'string', description: 'run_script 返回的任务 id' },
-              tail: { type: 'integer', description: '只取最后 N 行（长日志时用）' },
+              task_id: { type: 'string', description: 'Task id returned by run_script' },
+              tail: { type: 'integer', description: 'Only the last N lines (for long logs)' },
             },
             required: ['task_id'],
           },
@@ -369,8 +371,8 @@ export function workspaceTools(conv?: string, modelId?: string): AgentTool[] {
               );
               head =
                 task.status === 'running'
-                  ? `[脚本 ${taskId} · running · 已运行 ${mins} 分钟] 完成后会自动唤醒本对话，无需反复查看。\n`
-                  : `[脚本 ${taskId} · ${task.status} · 已结束]\n`;
+                  ? `[script ${taskId} - running - ${mins} min elapsed] this conversation is woken automatically on completion; no need to check repeatedly.\n`
+                  : `[script ${taskId} - ${task.status} - finished]\n`;
             }
           } catch {
             /* A failing task-table read must not affect the log body */
@@ -378,8 +380,8 @@ export function workspaceTools(conv?: string, modelId?: string): AgentTool[] {
           const tail = Number.isInteger(args.tail) && Number(args.tail) > 0 ? Number(args.tail) : 0;
           const shown = tail ? lines.slice(-tail) : lines;
           return shown.length
-            ? clipFeedback(head + shown.join('\n'), '脚本日志 ')
-            : `${head}（暂无输出——脚本可能刚启动，稍后再查）`;
+            ? clipFeedback(head + shown.join('\n'), 'script log ')
+            : `${head}(no output yet - the script may have just started; check again later)`;
         } catch (e) {
           return String(e instanceof Error ? e.message : e);
         }
@@ -390,10 +392,10 @@ export function workspaceTools(conv?: string, modelId?: string): AgentTool[] {
         type: 'function',
         function: {
           name: 'stop_script',
-          description: '停止一个还在运行的脚本任务（发现脚本跑错了方向时及时止损）',
+          description: 'Stop a running script task (cut the loss as soon as a script is found heading the wrong way)',
           parameters: {
             type: 'object',
-            properties: { task_id: { type: 'string', description: 'run_script 返回的任务 id' } },
+            properties: { task_id: { type: 'string', description: 'Task id returned by run_script' } },
             required: ['task_id'],
           },
         },
@@ -401,7 +403,7 @@ export function workspaceTools(conv?: string, modelId?: string): AgentTool[] {
       async (args) => {
         try {
           await stopScript(String(args.task_id ?? ''));
-          return '已发送停止信号。';
+          return 'Stop signal sent.';
         } catch (e) {
           return String(e instanceof Error ? e.message : e);
         }
@@ -413,12 +415,12 @@ export function workspaceTools(conv?: string, modelId?: string): AgentTool[] {
         function: {
           name: 'shell',
           description:
-            '在工作空间目录执行一条 shell 命令并返回 stdout/stderr/退出码（限时 30 秒）。' +
-            '只读命令（ls/cat/grep/jq/awk 等）直接执行，其余需要用户批准——' +
-            '被拒绝时换不需要该命令的做法',
+            'Run one shell command in the workspace directory and return stdout/stderr/exit code (30s limit). ' +
+            'Read-only commands (ls/cat/grep/jq/awk etc.) run directly; everything else needs user approval - ' +
+            'when denied, switch to an approach that does not need the command',
           parameters: {
             type: 'object',
-            properties: { cmd: { type: 'string', description: '要执行的命令' } },
+            properties: { cmd: { type: 'string', description: 'The command to run' } },
             required: ['cmd'],
           },
         },
@@ -445,22 +447,22 @@ export function workspaceTools(conv?: string, modelId?: string): AgentTool[] {
           } else {
             const ok = await ctx.requestApproval(cmd, r.reason, r.command || heads[0] || '');
             if (!ok) {
-              return '用户拒绝了这条命令的执行。请换一种不需要它的做法，或向用户解释为什么需要。';
+              return 'The user denied this command. Switch to an approach that does not need it, or explain to the user why it is needed.';
             }
             r = await shellTool(cmd, true);
           }
         }
         if (r.needApproval) {
-          return '命令获批后服务端仍要求审批（异常状态），未执行。';
+          return 'The server still requires approval after the command was approved (abnormal state); not executed.';
         }
         /* With strictNullChecks off the optional discriminant is not narrowed; explicitly fall through to the execution-result shape */
         const done = r as ShellResult;
         return [
-          `exit=${done.code}${done.timedOut ? '（超时被终止）' : ''}`,
+          `exit=${done.code}${done.timedOut ? ' (killed on timeout)' : ''}`,
           `stdout:`,
-          clipFeedback(done.stdout || '(空)', 'stdout '),
+          clipFeedback(done.stdout || '(empty)', 'stdout '),
           `stderr:`,
-          clipFeedback(done.stderr || '(空)', 'stderr '),
+          clipFeedback(done.stderr || '(empty)', 'stderr '),
         ].join('\n');
       },
     ),
@@ -469,27 +471,28 @@ export function workspaceTools(conv?: string, modelId?: string): AgentTool[] {
 
 /** Compact guide for the config page (new-page assistants): form filling is narrow and does not need the workbench guide's data exploration/background scripts/plugins - long instructions push reasoning models into a chained-verification mode (long thinking + source digging) while here 90% of questions should be answered directly. No read_swift_source guidance: CLI arg details are covered by the cli-reference.md skill. */
 export const CONFIG_ASSISTANT_GUIDE = [
-  '## 配置助手行动指引',
-  '- 填表问题先直接回答（起手值、字段含义、二选一建议都不要查工具）；需要参数细节时用 read_skill 查技能文档（swift-usage 的 cli-reference.md 列了 CLI 全参数），不要翻安装源码。',
-  '- 环境事实（GPU 清单、swift/evalscope 版本、python 解释器）用 env_info 一次拿全，不要逐项探测。',
-  '- 答案拿不准才查一次文档；查了还拿不准就如实告诉用户，不要连环查证。',
+  '## Config assistant action guide',
+  '- Answer form-filling questions directly first (starting values, field meanings, either-or advice need no tool call); for parameter details use read_skill on the skill docs (swift-usage cli-reference.md lists every CLI argument) instead of digging through the installed source.',
+  '- Environment facts (GPU list, swift/evalscope versions, python interpreter) come in one env_info call; do not probe them one by one.',
+  '- Consult the docs only when unsure, and once; if still unsure afterwards tell the user honestly instead of chained verification.',
 ].join('\n');
 
 /** Workbench action guide (standing injection): explains the correct entry points for four frequent questions - how to use swift, where to find datasets, who decides the model, how to pick GPU shard counts - without it the model navigates alone via swift --help, nvidia-smi and source digging, each needing approval. Task-specific domain knowledge (e.g. how to configure self-cognition) is not here: skills docs + list_catalog + user input cover it. */
 export const WORKBENCH_GUIDE = [
-  '## 工作台行动指引',
-  '- swift 的用法以附带技能为准：上下文里是每份技能的一行用途索引，命中后用 read_skill 读主文档（如 swift-usage/SKILL.md）与附属文档（CLI 全参数、组件、插件、server-client）；不要用 swift --help 或翻安装源码来回答用法问题。',
-  '- skills 文档查不到的细节、或怀疑文档与安装版本不符时，用 read_swift_source 读当前 python 环境安装的 swift 源码核实（相对包根路径，如 dev/config/train_config.py）——文档优先，源码是仲裁手段不是首选。',
-  '- 找数据集/模型候选用 list_catalog（swift 注册表全量，数据集带标签与热度、模型带 model_type；cached 标记已在本机）：先搜再问；ModelScope 平台与 Hub 操作先用 read_skill 读 ms-hub/SKILL.md 再动手。',
-  '- 模型必须由用户指定（hub id 或本地路径）：缺了就把 list_catalog 的候选摆给用户挑，不要猜。',
-  '- 算力规划用 env_info 查本地 GPU 清单与 swift 环境：本地训练的卡数决定 nproc_per_node（create_train 的 gpus 传卡号列表）；远端/集群资源只声明卡数（gpu_count），不传本机卡号。',
-  '- 环境事实一次拿全：GPU/卡数、swift 与 evalscope 的版本可用性、python 解释器，全在 env_info 的返回里——不要为这些写 probe 脚本或连环 shell 探测（每条都要审批还烧轮次）；模型/数据集直接填 hub id（或本地路径），下载按 ModelScope 缓存去重、已存在即跳过，无须查本地缓存；模板渲染、数据字段这类 swift 行为问题用 read_swift_source 仲裁。把精力放在数据集选择、模型选择、训练构型、实验设计、算法与指 标设计上。',
-  '- 需要用户的原始数据时，先问清数据格式与存放路径：路径在工作空间外就请用户在"偏好设置 → 外部数据目录"里登记（只读），然后用 dataset_profile/read_file/list_dir 的 root="external" 探查；大文件的分析用 shell 的 head/wc/jq（不受工作空间限制）。',
-  '- 前处理、数据分析这类长脚本：write_file 写进工作空间后用 run_script 后台执行（shell 有 30 秒超时）。脚本完成后会自动通知回本对话——启动后回合可以自然收尾等通知，中途诊断（怀疑跑偏/失败归因）才用 read_script_log，不要反复轮询进度；修改已有文件用 edit_file  精确替换，不要 sed。',
-  '- 数据探查第一步用 dataset_profile（一次拿行数/列名/抽样/字段分布，支持外部数据根）；它覆盖不了的更复杂统计（关系配对、交叉校验）才合并成一个综合脚本 run_script 跑完，输出只留汇总统计与少量样例（几十行）；不要连环小步 shell 逐步摸——每轮工具结果都进历史且逐轮重发，连环探查的 token 成本是轮数 × 上下文大小双倍放大。探查脚本的 print 自觉控制在汇总级，全量明细落文件、按需取片段。',
-  '- 找信息先定位再取片段：grep（正则搜内容拿"文件:行号"）→ read_file 的 offset/limit 只读命中处几十行；不要整读文件、也不要用 shell 管道拼 head/tail/grep。大文件（原始数据、全量明细）永远走"grep 定位 + 行范围读"，整读是最后手段。',
-  '- 写插件（自定义数据集、reward、tool 等 .py）落到 workspace/plugins/<名字>.py：插件页与训练等表单立即可见可选；自定义数据集的完整做法见 swift-usage 的 custom-data.md（read_skill 读取）。',
-  '- 本工作台的交互形态：create_train 等工具是"跳转目标页并预填表单"，提交由用户在页面上点启动完成；跳转后页面助手会带着这段对话续聊，不必重复背景。',
+  '## Workbench action guide',
+  '- swift usage is governed by the bundled skills: your context holds a one-line purpose index per skill; on a match, read the main doc with read_skill (e.g. swift-usage/SKILL.md) and its companion docs (full CLI arguments, components, plugins, server-client). Do not answer usage questions with swift --help or by digging through the installed source.',
+  '- For details the skills docs lack, or when the docs seem to disagree with the installed version, verify with read_swift_source against the swift source in the current python environment (path relative to the package root, e.g. dev/config/train_config.py) - docs first, source is the arbiter, not the first choice.',
+  '- Find dataset/model candidates with list_catalog (the full swift registry: datasets carry tags and popularity, models carry model_type; cached marks a local copy): search before asking; for ModelScope platform and Hub operations read ms-hub/SKILL.md with read_skill first.',
+  '- The model must be chosen by the user (hub id or local path): when missing, show the list_catalog candidates and let the user pick; do not guess.',
+  '- Plan compute with env_info (local GPU list and swift environment): for local training the card count decides nproc_per_node (create_train gpus takes the card id list); for a ray cluster only pass ray_address, never local card ids.',
+  '- When env_info shows no visible GPU, do not create a local training job (it cannot run): stop and ask the user whether to switch to the ModelScope training service (remote mode; the ModelScope token must be configured in Settings); only after the user agrees use create_train with remote=true. Never pick remote on the user\'s behalf.',
+  '- Get environment facts in one go: GPU/card count, swift and evalscope availability, python interpreter are all in the env_info result - do not write probe scripts or chained shell commands for them (each needs approval and burns rounds). Fill model/dataset hub ids (or local paths) directly: downloads are deduplicated by the ModelScope cache and skipped when present, no need to check the local cache. For swift behavior questions (template rendering, data fields) arbitrate with read_swift_source. Spend your effort on dataset choice, model choice, training configuration, experiment design, algorithms and metric design.',
+  '- When the user\'s raw data is needed, first ask about the format and where it lives: for paths outside the workspace, ask the user to register them under "Preferences -> External data directories" (read-only), then probe with dataset_profile/read_file/list_dir using root="external"; for large files use shell head/wc/jq (not limited to the workspace).',
+  '- Long scripts (preprocessing, data analysis): write_file into the workspace, then run_script in the background (shell has a 30s timeout). The result is reported back to this conversation automatically on completion - after launching, the turn can wrap up and wait for the notice; use read_script_log only for interim diagnosis (suspected drift or failure attribution), never poll for progress. Modify existing files with edit_file exact replacement, not sed.',
+  '- Start data probing with dataset_profile (row count/columns/samples/field distribution in one call, external roots supported); only for statistics it cannot cover (relational pairing, cross validation) write one consolidated run_script whose output is limited to summary statistics and a few samples (tens of lines). Do not probe in chained small shell steps - every tool result enters the history and is resent each round, so chained probing costs rounds x context size twice over. Keep the print output of probing scripts at the summary level: full details go to files and are fetched in fragments on demand.',
+  '- Locate first, then fetch fragments: grep (regex search for "file:line") -> read_file offset/limit for only the few dozen lines around the hit; never read a whole file, and do not assemble head/tail/grep in a shell pipeline. Large files (raw data, full detail dumps) always go through "grep to locate + line-range read"; reading whole is the last resort.',
+  '- Plugins (custom datasets, rewards, tools etc. as .py) go to workspace/plugins/<name>.py: the plugins page and the training forms pick them up immediately; the full custom-dataset procedure is in swift-usage custom-data.md (read with read_skill).',
+  '- Interaction model of this workbench: create_train and friends "navigate to the target page and prefill the form"; submission is done by the user clicking start on that page. After navigation the page assistant continues this conversation, so there is no need to repeat the background.',
 ].join('\n');
 
 /** Skill docs tool: read_skill. The context only holds a one-line purpose index per skill - the main doc (SKILL.md) and attachments (full CLI args, components, plugins, server-client, etc.) are expanded on demand through it. The docs are physically outside the workspace where read_file/shell cannot reach. */
@@ -500,18 +503,18 @@ export function readSkillDocTool(): AgentTool {
       function: {
         name: 'read_skill',
         description:
-          '展开一份附带技能的文档：主文档（如 "swift-usage/SKILL.md"）或附属深度文档（如 "swift-usage/cli-reference.md"）。' +
-          '上下文里只有每份技能的一行用途说明——任务命中其用途时先读主文档，再按其中指引读附属文档。' +
-          '长文档带 offset/limit 分段读（默认前 200 行），回执头部有行范围与续读提示',
+          'Expand the doc of a bundled skill: the main doc (e.g. "swift-usage/SKILL.md") or a companion doc (e.g. "swift-usage/cli-reference.md"). ' +
+          'Your context only holds a one-line purpose per skill - when the task matches one, read its main doc first, then the companion docs it points to. ' +
+          'Long docs are read in offset/limit segments (default the first 200 lines); the receipt header carries the line range and the continuation hint',
         parameters: {
           type: 'object',
           properties: {
             path: {
               type: 'string',
-              description: '文档路径，形如 "swift-usage/SKILL.md"（主文档）或 "swift-usage/cli-reference.md"（附属）——用上下文技能索引里列出的名字',
+              description: 'Doc path like "swift-usage/SKILL.md" (main doc) or "swift-usage/cli-reference.md" (companion) - use the names listed in the skill index in your context',
             },
-            offset: { type: 'integer', description: '起始行号（1-based，与 limit 配合读片段）' },
-            limit: { type: 'integer', description: '读取行数（默认前 200 行，上限 2000）' },
+            offset: { type: 'integer', description: 'Start line (1-based, read a fragment together with limit)' },
+            limit: { type: 'integer', description: 'Number of lines to read (default the first 200 lines, max 2000)' },
           },
           required: ['path'],
         },
@@ -521,7 +524,7 @@ export function readSkillDocTool(): AgentTool {
       const path = String(args.path ?? '').replace(/^\/+/, '');
       const slash = path.indexOf('/');
       if (slash <= 0) {
-        return '路径形如 "<技能名>/<文件名>"：主文档如 "swift-usage/SKILL.md"，附属文档如 "swift-usage/cli-reference.md"——用上下文技能索引里列出的名字。';
+        return 'Path looks like "<skill>/<file>": main doc e.g. "swift-usage/SKILL.md", companion doc e.g. "swift-usage/cli-reference.md" - use the names listed in the skill index in your context.';
       }
       const offset = Number.isInteger(args.offset) && Number(args.offset) > 0 ? Number(args.offset) : undefined;
       const limit = Number.isInteger(args.limit) && Number(args.limit) > 0 ? Number(args.limit) : undefined;
@@ -533,9 +536,9 @@ export function readSkillDocTool(): AgentTool {
         /* Line-range metadata header + truncation guard, same shape as read_swift_source: main docs can reach tens of thousands of chars, and an unbounded full read eats a large share of the context budget and is resent every round. */
         const end = r.offset + r.lines - 1;
         const rangeNote = r.reachedEnd
-          ? `（第 ${r.offset}–${end} 行，已到文件尾）`
-          : `（第 ${r.offset}–${end} 行，其后还有内容——续读传 offset=${end + 1}）`;
-        return clipFeedback(`${rangeNote}\n${r.content}`, '技能文档 ');
+          ? `(lines ${r.offset}-${end}, end of file reached)`
+          : `(lines ${r.offset}-${end}, more content follows - continue with offset=${end + 1})`;
+        return clipFeedback(`${rangeNote}\n${r.content}`, 'skill doc ');
       } catch (e) {
         return String(e instanceof Error ? e.message : e);
       }
@@ -547,23 +550,23 @@ export function readSkillDocTool(): AgentTool {
 export function listCatalogTool(): AgentTool {
   const format = (entries: CatalogEntry[]): string =>
     entries.length
-      ? entries.map((e) => `- ${e.id}${e.tags.length ? `（${e.tags.slice(0, 3).join(' · ')}）` : ''}${e.cached ? ' [已在本机缓存]' : ''}`).join('\n')
-      : '没有匹配的候选；换个关键词，或直接用用户给的 hub id / 本地路径。';
+      ? entries.map((e) => `- ${e.id}${e.tags.length ? ` (${e.tags.slice(0, 3).join(' - ')})` : ''}${e.cached ? ' [cached locally]' : ''}`).join('\n')
+      : 'No matching candidates; try another keyword, or use the hub id / local path the user gave.';
   return defineTool(
     {
       type: 'function',
       function: {
         name: 'list_catalog',
         description:
-          '搜索 swift 注册表里的模型或数据集候选（新建训练/评测/部署任务时选型的捷径）。' +
-          '数据集条目带标签（🔥 = 文档标记的重要数据集），模型条目带 model_type，' +
-          'cached 标记已下载到本机。清单是捷径不是白名单——用户给的清单外 id 一样可用',
+          'Search the swift registry for model or dataset candidates (a shortcut when picking for a new train/eval/deploy task). ' +
+          'Dataset entries carry tags (the fire emoji marks docs-flagged important datasets), model entries carry model_type, ' +
+          'cached marks a local copy. The list is a shortcut, not a whitelist - ids outside it that the user gives work too',
         parameters: {
           type: 'object',
           properties: {
-            kind: { type: 'string', enum: ['dataset', 'model'], description: '查哪一类' },
-            query: { type: 'string', description: '关键词（对 id 与标签做子串匹配，如 self、gsm8k、qwen）；空 = 只看高优先候选' },
-            limit: { type: 'integer', description: '返回条数上限，默认 20' },
+            kind: { type: 'string', enum: ['dataset', 'model'], description: 'Which kind to search' },
+            query: { type: 'string', description: 'Keyword (substring match on id and tags, e.g. self, gsm8k, qwen); empty = high-priority candidates only' },
+            limit: { type: 'integer', description: 'Max entries to return, default 20' },
           },
           required: ['kind'],
         },
@@ -583,9 +586,9 @@ export function listCatalogTool(): AgentTool {
         const ranked = query
           ? matched
           : matched.sort((a, b) => Number(b.cached ?? false) - Number(a.cached ?? false) || b.tags.length - a.tags.length);
-        return `${kind === 'model' ? '模型' : '数据集'}候选（共 ${matched.length} 个，显示前 ${Math.min(limit, ranked.length)}）：\n${format(ranked.slice(0, limit))}`;
+        return `${kind} candidates (${matched.length} total, showing the first ${Math.min(limit, ranked.length)}):\n${format(ranked.slice(0, limit))}`;
       } catch (e) {
-        return `注册表读取失败: ${String(e instanceof Error ? e.message : e)}`;
+        return `Registry read failed: ${String(e instanceof Error ? e.message : e)}`;
       }
     },
   );
@@ -599,13 +602,13 @@ export function searchModelsTool(): AgentTool {
       function: {
         name: 'search_models',
         description:
-          '按关键词搜索可用模型目录（hub id 清单，来自 swift MODEL_MAPPING 注册表）。' +
-          '用户用口语或简称说模型（如 "qwen3.5-4b"）时，先用它解析出真实 hub id 再写入 model 字段；' +
-          '查不到就换更短的关键词重试，仍查不到则向用户确认，不要把用户原话直接当 id',
+          'Search the model catalog by keyword (hub ids from the swift MODEL_MAPPING registry). ' +
+          'When the user names a model colloquially or by abbreviation (e.g. "qwen3.5-4b"), resolve the real hub id with it before writing the model field; ' +
+          'if nothing matches retry with a shorter keyword, and if still nothing ask the user - never use the user\'s raw words as the id',
         parameters: {
           type: 'object',
           properties: {
-            query: { type: 'string', description: '关键词（名称片段，可多个词，如 "qwen3.5 4b"）' },
+            query: { type: 'string', description: 'Keyword (name fragments, several words allowed, e.g. "qwen3.5 4b")' },
           },
           required: ['query'],
         },
@@ -614,12 +617,12 @@ export function searchModelsTool(): AgentTool {
     async (args) => {
       const query = String(args.query ?? '').toLowerCase().trim();
       const words = query.split(/[\s\-_/]+/).filter(Boolean);
-      if (!words.length) return '空关键词。';
+      if (!words.length) return 'Empty keyword.';
       let models: CatalogEntry[];
       try {
         ({ models } = await listCatalog());
       } catch {
-        return '模型目录暂不可达，请向用户确认完整 hub id。';
+        return 'Model catalog unreachable; ask the user for the full hub id.';
       }
       /* Tokenized AND match (case-insensitive): every token must appear in the id */
       const hits = models
@@ -629,10 +632,10 @@ export function searchModelsTool(): AgentTool {
         })
         .slice(0, 20);
       if (!hits.length) {
-        return `目录里没有匹配 "${query}" 的模型；换更短的关键词（如只写家族名）重试，或向用户确认完整 hub id。`;
+        return `No model in the catalog matches "${query}"; retry with a shorter keyword (e.g. the family name only), or ask the user for the full hub id.`;
       }
-      return `匹配到 ${hits.length} 个（最多列 20）：\n${hits
-        .map((m) => `- ${m.id}${m.modelType ? `（${m.modelType}）` : ''}${m.cached ? '（本机已缓存）' : ''}`)
+      return `${hits.length} matches (max 20 listed):\n${hits
+        .map((m) => `- ${m.id}${m.modelType ? ` (${m.modelType})` : ''}${m.cached ? ' (cached locally)' : ''}`)
         .join('\n')}`;
     },
   );
@@ -646,14 +649,14 @@ export function envInfoTool(): AgentTool {
       function: {
         name: 'env_info',
         description:
-          '查询运行环境：本地 GPU 清单（卡号/型号/显存占用）、swift 版本与安装路径、python 解释器、' +
-          'evalscope 可用基准名清单（--eval_dataset / evalPlan 只认其中的精确名）。' +
-          '传 benchmark 参数时改查该基准的 subset 值域（选定评测集后再查，不要无参拿全量值域）。' +
-          '规划训练/部署的用卡与并行度、选定评测数据集前先查这个，不要用 nvidia-smi 等命令探测',
+          'Query the runtime environment: local GPU list (index/model/memory usage), swift version and install path, python interpreter, ' +
+          'and the evalscope benchmark name list (--eval_dataset / evalPlan only accept those exact names). ' +
+          'With the benchmark argument it instead returns that benchmark\'s subset value ranges (query after choosing the benchmark, not the full ranges without args). ' +
+          'Check this before planning GPU/shard usage for training or deployment, or before choosing an eval dataset; do not probe with nvidia-smi or similar commands',
         parameters: {
           type: 'object',
           properties: {
-            benchmark: { type: 'string', description: '要查 subset 值域的基准名（来自无参返回的名清单）' },
+            benchmark: { type: 'string', description: 'Benchmark name whose subset ranges are wanted (from the name list returned without args)' },
           },
         },
       },
@@ -665,42 +668,42 @@ export function envInfoTool(): AgentTool {
         if (args.benchmark) {
           const name = String(args.benchmark).trim();
           if (!env.benchmarks) {
-            return 'evalscope 基准注册表暂不可达（需要 subset 值域时先跑一条只读命令核对）';
+            return 'evalscope benchmark registry unreachable (verify the subset names with a read-only command when needed)';
           }
           const subsets = env.benchmarks[name];
           if (!subsets) {
-            return `基准"${name}"不在注册表里；先无参调 env_info 拿基准名清单，用其中的精确名重查`;
+            return `Benchmark "${name}" is not in the registry; call env_info without args to get the benchmark name list and retry with an exact name`;
           }
           return subsets.length
             ? [
-                `${name} 的 subset 可选（${subsets.length} 个）：`,
+                `${name} subsets (${subsets.length}):`,
                 subsets.join(' | '),
-                `subset 透传示例：--eval_dataset_args '{"${name}":{"subset_list":["${subsets[0]}"]}}'`,
+                `Subset passthrough example: --eval_dataset_args '{"${name}":{"subset_list":["${subsets[0]}"]}}'`,
               ].join('\n')
-            : `${name}（无 subset，直接用基准名即可）`;
+            : `${name} (no subsets; use the benchmark name directly)`;
         }
         const gpuLines = env.gpus.length
-          ? env.gpus.map((g) => `- 卡 ${g.index}: ${g.name}，显存 ${g.used}/${g.total} MiB`).join('\n')
-          : '（无可见 GPU 或驱动不可用）';
+          ? env.gpus.map((g) => `- GPU ${g.index}: ${g.name}, memory ${g.used}/${g.total} MiB`).join('\n')
+          : '(no visible GPU or no driver) - local training cannot run: do not create a local training job; first ask the user whether to switch to the ModelScope training service (remote mode; the ModelScope token must be configured in Settings) and use create_train with remote=true only after the user agrees';
         return [
-          'GPU 清单：',
+          'GPU list:',
           gpuLines,
-          `swift: ${env.swift ? `${env.swift.version}（安装于 ${env.swift.path}）` : '当前 python 环境未装 swift'}`,
+          `swift: ${env.swift ? `${env.swift.version} (installed at ${env.swift.path})` : 'not installed in the current python environment'}`,
           `python: ${env.python}`,
-          `evalscope: ${env.evalscope ? env.evalscope.version : '未安装（评测链需自建 harness 或先安装）'}`,
+          `evalscope: ${env.evalscope ? env.evalscope.version : 'not installed (the eval chain needs a self-built harness or an install first)'}`,
           env.benchmarks
             ? [
-                `evalscope 可用基准（${Object.keys(env.benchmarks).length} 个，--eval_dataset / evalPlan 只认这些精确名；subset 用 --eval_dataset_args 透传）：`,
-                Object.keys(env.benchmarks).join('、'),
-                '选定后查该基准的 subset 值域：env_info {"benchmark":"基准名"}；' +
-                  '透传示例：--eval_dataset_args \'{"live_code_bench":{"subset_list":["release_v6"]}}\'',
+                `evalscope benchmarks (${Object.keys(env.benchmarks).length}; --eval_dataset / evalPlan only accept these exact names; subsets are passed through with --eval_dataset_args):`,
+                Object.keys(env.benchmarks).join(', '),
+                'Once chosen, query its subset ranges: env_info {"benchmark":"<name>"}; ' +
+                  'passthrough example: --eval_dataset_args \'{"live_code_bench":{"subset_list":["release_v6"]}}\'',
               ].join('\n')
-            : 'evalscope 基准注册表暂不可达（需要 --eval_dataset 时先跑一条只读 命令核对名字）',
-          '本地训练的 nproc_per_node 应等于所选卡数；远端/集群资源只声明卡数。',
-          '以上即本机环境的全部权威事实——不要再写 probe 脚本探测它们（GPU/依赖版本均已在此），把精力放在数据、模型与实验设计上。',
+            : 'evalscope benchmark registry unreachable (verify the names with a read-only command when --eval_dataset is needed)',
+          'For local training nproc_per_node should equal the selected card count.',
+          'These are all the authoritative facts about this machine - do not write probe scripts for them (GPU and dependency versions are all here); spend your effort on data, model and experiment design.',
         ].join('\n');
       } catch (e) {
-        return `环境读取失败: ${String(e instanceof Error ? e.message : e)}`;
+        return `Environment read failed: ${String(e instanceof Error ? e.message : e)}`;
       }
     },
   );
@@ -714,17 +717,17 @@ export function readSwiftSourceTool(): AgentTool {
       function: {
         name: 'read_swift_source',
         description:
-          '读取当前 python 环境里安装的 swift 包源码（相对包根路径，如 "dev/config/train_config.py"；' +
-          'op=list 可列目录结构）。长文件先 grep(root="swift") 定位行号，再用 offset/limit 读命中处片段，不要整读。' +
-          '用于 skills 文档查不到的细节、或需要核实安装版本的真实行为时；' +
-          '日常用法问题先查 skills 文档，源码是仲裁手段不是首选',
+          'Read the source of the swift package installed in the current python environment (path relative to the package root, e.g. "dev/config/train_config.py"; ' +
+          'op=list lists the directory structure). For long files locate the lines with grep(root="swift") first, then read the hit with offset/limit; never read whole. ' +
+          'Use it for details the skills docs lack, or to verify the real behavior of the installed version; ' +
+          'for everyday usage questions consult the skills docs first - source is the arbiter, not the first choice',
         parameters: {
           type: 'object',
           properties: {
-            path: { type: 'string', description: '相对 swift 包根的路径；list 时可用 "." 或目录路径' },
-            op: { type: 'string', enum: ['read', 'list'], description: '读文件（默认）还是列目录' },
-            offset: { type: 'integer', description: '起始行号（1-based，与 limit 配合读片段）' },
-            limit: { type: 'integer', description: '读取行数（默认前 200 行，上限 2000）' },
+            path: { type: 'string', description: 'Path relative to the swift package root; "." or a directory path works with list' },
+            op: { type: 'string', enum: ['read', 'list'], description: 'Read a file (default) or list a directory' },
+            offset: { type: 'integer', description: 'Start line (1-based, read a fragment together with limit)' },
+            limit: { type: 'integer', description: 'Number of lines to read (default the first 200 lines, max 2000)' },
           },
           required: ['path'],
         },
@@ -741,19 +744,19 @@ export function readSwiftSourceTool(): AgentTool {
         const r = await fsTool({ op, path, root: 'swift', ...(offset ? { offset } : {}), ...(limit ? { limit } : {}) });
         if (op === 'list')
           return clipFeedback(
-            (r.entries ?? []).map((e) => `${e.name}${e.dir ? '/' : ''}`).join('\n') || '(空目录)',
-            '包目录清单 ',
+            (r.entries ?? []).map((e) => `${e.name}${e.dir ? '/' : ''}`).join('\n') || '(empty directory)',
+            'package directory listing ',
           );
         /* Line-range metadata header + truncation guard, same shape as read_file: source files easily exceed a thousand lines, and an unbounded full read puts 10k+ chars into history and resends them every round. */
         if (r.lines !== undefined) {
           const start = r.offset ?? offset ?? 1;
           const end = start + r.lines - 1;
           const rangeNote = r.reachedEnd
-            ? `（第 ${start}–${end} 行，已到文件尾）`
-            : `（第 ${start}–${end} 行，其后还有内容——续读传 offset=${end + 1}）`;
-          return clipFeedback(`${rangeNote}\n${r.content ?? ''}`, 'swift 源码 ');
+            ? `(lines ${start}-${end}, end of file reached)`
+            : `(lines ${start}-${end}, more content follows - continue with offset=${end + 1})`;
+          return clipFeedback(`${rangeNote}\n${r.content ?? ''}`, 'swift source ');
         }
-        return clipFeedback(r.content ?? '', 'swift 源码 ');
+        return clipFeedback(r.content ?? '', 'swift source ');
       } catch (e) {
         return String(e instanceof Error ? e.message : e);
       }
@@ -769,11 +772,11 @@ export function webSearchTool(): AgentTool {
       function: {
         name: 'web_search',
         description:
-          '检索网络信息并返回带编号的结果（标题、链接、摘要，最多 5 条）。' +
-          '时效性/版本类问题先检索再回答；结果不够可换关键词再检索',
+          'Search the web and return numbered results (title, link, summary; max 5). ' +
+          'For recency/version questions search before answering; retry with other keywords when the results are not enough',
         parameters: {
           type: 'object',
-          properties: { query: { type: 'string', description: '检索关键词，自行提炼' } },
+          properties: { query: { type: 'string', description: 'Search keywords; distill them yourself' } },
           required: ['query'],
         },
       },

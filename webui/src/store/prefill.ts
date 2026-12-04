@@ -4,6 +4,7 @@
 
 import { useEffect, useState } from 'react';
 import type { ModuleKey } from '../theme/modules';
+import { tStatic, type MessageKey } from '../i18n/static';
 
 /** Modules that need the prefill channel (workflow has no tools this round, so it is not listed) */
 export type PrefillModule = Extract<ModuleKey, 'train' | 'eval' | 'export' | 'deploy'>;
@@ -73,8 +74,8 @@ export function usePrefill(module: PrefillModule): PrefillPayload | null {
   return payload;
 }
 
-/** Assistant opener built from the prefill: requirement restatement + overview of the filled params. The overview uses raw field keys (same names as CLI flags / form keys) with no per-module translation; once the batch-3 assistant is wired to a real model, the model will phrase it itself, and this only guarantees the information is complete. */
-export function prefillIntro(moduleLabel: string, payload: PrefillPayload): string {
+/** Assistant opener built from the prefill: requirement restatement + overview of the filled params. The overview uses raw field keys (same names as CLI flags / form keys) with no per-module translation; the surrounding copy follows the UI language via tStatic. */
+export function prefillIntro(module: PrefillModule, payload: PrefillPayload): string {
   const lines: string[] = [];
   for (const [k, v] of Object.entries(payload.fields)) {
     if (v === undefined || v === null || v === '') continue;
@@ -89,13 +90,14 @@ export function prefillIntro(moduleLabel: string, payload: PrefillPayload): stri
       lines.push(`- ${k}: ${String(v)}`);
     }
   }
+  const navKey: Record<PrefillModule, MessageKey> = { train: 'nav.train', eval: 'nav.eval', export: 'nav.export', deploy: 'nav.deploy' };
   return [
-    `我从首页对话里带来了你的需求："${payload.context?.userRequest ?? ''}"`,
+    tStatic('prefill.introRequest', { req: payload.context?.userRequest ?? '' }),
     '',
-    '已按需求预填了这些参数：',
-    ...(lines.length ? lines : ['- （模型没有给出具体字段，表单是空的）']),
+    tStatic('prefill.introFilled'),
+    ...(lines.length ? lines : [tStatic('prefill.introEmpty')]),
     '',
-    `你可以在左侧表单继续调整这份新建${moduleLabel}配置，也可以直接告诉我要改哪里。`,
-    '确认无误后在页面上点启动，提交动作由你完成。',
+    tStatic('prefill.introAdjust', { module: tStatic(navKey[module]) }),
+    tStatic('prefill.introSubmit'),
   ].join('\n');
 }

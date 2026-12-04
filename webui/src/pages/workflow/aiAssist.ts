@@ -1,7 +1,7 @@
 // Copyright (c) ModelScope Contributors. All rights reserved.
 
 import { useEffect, useRef, useState, type Dispatch, type SetStateAction } from 'react';
-import { replyLanguageSystem, useT } from '@/i18n';
+import { replyLanguageSystem, tStatic, useT } from '@/i18n';
 import type { AiMessage, ActionState } from '@/components/AiChatPanel';
 import { messageId, reconcileEngineMessages, toEngineDisplay, userMessage } from '@/components/AiChatPanel';
 import { pushChat } from '@/store/chats';
@@ -21,6 +21,7 @@ import { NODE_TYPES, findPortOf, nodeLabel, paramsOf } from './nodeTypes';
 import type { TFn } from './nodeTypes';
 import registryData from './registry.json';
 import type { RegistryComponent, RegistryParam, RegistryPort } from './registryNodes';
+import { mathDocOf, paramDocOf, portRoleOf } from './registryDocs';
 
 /* Source of truth for the effective param view is nodeTypes (shared by canvas/panel/submit); forwarded here to existing consumers (NodeInspector etc.), see nodeTypes.paramsOf */
 export { paramsOf } from './nodeTypes';
@@ -284,26 +285,26 @@ function checkWiring(src: GraphNode, fromPort: string, dst: GraphNode, toPort: s
   const pa = findPortOf(src, fromPort, 'out');
   const pb = findPortOf(dst, toPort, 'in');
   if (!pa || !pb) {
-    return `端口不存在：${src.id}:${fromPort} -> ${dst.id}:${toPort}；输出口查源节点、输入口查目标节点的注册表声明。`;
+    return `Port not found: ${src.id}:${fromPort} -> ${dst.id}:${toPort}; look up output ports on the source node and input ports on the target node in the registry declaration.`;
   }
   if (pa.type !== pb.type && !(pb.acceptedKinds ?? []).includes(pa.type)) {
-    return `端口类型不匹配：${src.id}:${fromPort}（${pa.type}）-> ${dst.id}:${toPort}（${pb.type}）。`;
+    return `Port type mismatch: ${src.id}:${fromPort} (${pa.type}) -> ${dst.id}:${toPort} (${pb.type}).`;
   }
   const locked = NODE_TYPES[src.type]?.lockedPorts ? src.type : NODE_TYPES[dst.type]?.lockedPorts ? dst.type : '';
-  if (locked) return `连线被拒：${locked} 是连线锁定组件，只能改参数不能接线。`;
+  if (locked) return `Connection rejected: ${locked} is a wiring-locked component; its params can be changed but it cannot be wired.`;
   return '';
 }
 
 function portLine(p: RegistryPort): string {
-  const flags = `${p.many ? '多值 ' : ''}${p.optional ? '可选 ' : ''}`.trim();
-  const accepts = p.accepted_kinds?.length ? `（另接受 ${p.accepted_kinds.join('/')}）` : '';
-  return `- ${p.key} [${p.kind}]${flags ? ` ${flags}` : ''}：${p.role}${accepts}`;
+  const flags = `${p.many ? 'many ' : ''}${p.optional ? 'optional ' : ''}`.trim();
+  const accepts = p.accepted_kinds?.length ? ` (also accepts ${p.accepted_kinds.join('/')})` : '';
+  return `- ${p.key} [${p.kind}]${flags ? ` ${flags}` : ''}: ${portRoleOf(p.role)}${accepts}`;
 }
 
-function paramLine(p: RegistryParam): string {
-  const head = `- ${p.name}（${p.type ?? 'str'}${p.required ? '，必填' : ''}，默认 ${paramDefaultText(p.default) || '空'}）`;
-  const opts = p.options?.length ? `；枚举：${p.options.map((o) => String(o)).join(' / ')}` : '';
-  const doc = p.doc ? `；${p.doc}` : '';
+function paramLine(type: string, p: RegistryParam): string {
+  const head = `- ${p.name} (${p.type ?? 'str'}${p.required ? ', required' : ''}, default ${paramDefaultText(p.default) || 'none'})`;
+  const opts = p.options?.length ? `; enum: ${p.options.map((o) => String(o)).join(' / ')}` : '';
+  const doc = p.doc ? `; ${paramDocOf(type, p.name, p.doc)}` : '';
   return `${head}${opts}${doc}`;
 }
 
@@ -311,30 +312,30 @@ function paramLine(p: RegistryParam): string {
 export function describeComponentText(type: string): string {
   const c = REGISTRY_COMPONENTS[type];
   if (!c) {
-    return `没有类型为 ${type} 的组件；可用类型：${Object.keys(REGISTRY_COMPONENTS).join(' / ')}。`;
+    return `No component of type ${type}; available types: ${Object.keys(REGISTRY_COMPONENTS).join(' / ')}.`;
   }
-  const lines = [`组件 ${c.type}（${c.label}，${c.lifecycle}）：${c.math_doc}`];
-  lines.push('输入口：', ...(c.ports_in.length ? c.ports_in.map(portLine) : ['（无）']));
-  lines.push('输出口：', ...(c.ports_out.length ? c.ports_out.map(portLine) : ['（无）']));
-  lines.push('参数：', ...(c.params.length ? c.params.map(paramLine) : ['（无）']));
+  const lines = [`Component ${c.type} (${nodeLabel(NODE_TYPES[type], tStatic)}, ${c.lifecycle}): ${mathDocOf(c.type, c.math_doc)}`];
+  lines.push('Input ports:', ...(c.ports_in.length ? c.ports_in.map(portLine) : ['(none)']));
+  lines.push('Output ports:', ...(c.ports_out.length ? c.ports_out.map(portLine) : ['(none)']));
+  lines.push('Params:', ...(c.params.length ? c.params.map((p) => paramLine(c.type, p)) : ['(none)']));
   return lines.join('\n');
 }
 
 /** Text summary of the graph: the body of the system prompt. Facts only (types/params/edges), no interpretation */
 export function graphContextText(ctx: AiContext, t?: TFn): string {
   const lines: string[] = [];
-  lines.push(`流程图"${ctx.presetLabel}"，${ctx.nodes.length} 个节点、${ctx.edges.length} 根连线，运行状态 ${ctx.running ? 'running' : 'idle'}。`);
+  lines.push(`Flow "${ctx.presetLabel}": ${ctx.nodes.length} node(s), ${ctx.edges.length} edge(s), run state ${ctx.running ? 'running' : 'idle'}.`);
   /* Available types come from the registry, not the current graph: listing only on-graph types makes the assistant mistake "not on the graph" for "not on the platform" (code_component / model_forward were wrongly asserted nonexistent when absent). Object.keys bypasses the Proxy get trap, so it enumerates only real registered types without unknown placeholders */
-  lines.push(`可用组件类型（add_node 可加其中任何一个，不限于图上已出现的）：${Object.keys(NODE_TYPES).join(' / ')}。`);
-  lines.push('载荷事实：每条轨迹（trajectory）自带 rollout_logps（采样器逐 token logprob）与 response_token_ids；model_forward 节点可输出训练侧 logps（outputs=["logps"]），接 advantage 的 old_out 口并设 kwargs={"log_rollout_offpolicy_metrics": true} 即在 metric 口产出训推一致性诊断（rollout_correction/*）。');
-  lines.push('add_node 可一次带 params（参数名→字符串值）、connections（新节点一端写 "new"，另一端用图上节点 id 与端口 key）与 frameId（放入已有循环框）——加节点、设参数、接线、进环一张卡完成，不要只加一个孤节点。');
-  lines.push('两个已有节点之间补线用 add_edge（两端都用图摘要里的节点 id 与注册表端口 key）；单输入口重连即替换旧线。');
-  lines.push('端口 key 与参数键名以注册表为准：接线或设参（尤其 loss_kwargs/kwargs 这类 dict）前先调 describe_component(type) 查该组件的端口表与参数值域，不要按惯例猜名字（如参考前向接 advantage.ref_out 或 train_step.reference，而非自造的 ref_model）。');
+  lines.push(`Available component types (add_node can add any of them, not limited to those already on the graph): ${Object.keys(NODE_TYPES).join(' / ')}.`);
+  lines.push('Payload facts: each trajectory carries rollout_logps (per-token logprobs from the sampler) and response_token_ids; a model_forward node can output training-side logps (outputs=["logps"]) - connect it to the old_out port of advantage and set kwargs={"log_rollout_offpolicy_metrics": true} to get training-inference consistency diagnostics (rollout_correction/*) on the metric port.');
+  lines.push('add_node can carry params (param name -> string value), connections (one end written as "new", the other end using an on-graph node id and a port key) and frameId (put into an existing loop frame) in one call - adding the node, setting params, wiring and entering the loop land as one card; do not add a lone node.');
+  lines.push('To add an edge between two existing nodes use add_edge (both ends use node ids from the graph summary and registry port keys); reconnecting a single-input port replaces the old edge.');
+  lines.push('Port keys and param names follow the registry: before wiring or setting params (especially dicts like loss_kwargs/kwargs) call describe_component(type) for that component\'s port table and param domains instead of guessing names by convention (e.g. the reference forward connects to advantage.ref_out or train_step.reference, not an invented ref_model).');
   /* Loop frames are iteration scopes: a new stage that must rerun every step has to go inside. Only frames with members are listed; purely visual partitions have no memberIds and no runtime semantics */
   for (const f of ctx.frames ?? []) {
     if (!(f.memberIds ?? []).length) continue;
     const label = t ? t(f.label) : f.label;
-    lines.push(`- 循环框 ${f.id}（${label}）：成员 ${f.memberIds!.join(', ')}`);
+    lines.push(`- Loop frame ${f.id} (${label}): members ${f.memberIds!.join(', ')}`);
   }
   for (const n of ctx.nodes) {
     const def = NODE_TYPES[n.type];
@@ -343,22 +344,23 @@ export function graphContextText(ctx: AiContext, t?: TFn): string {
       .join(', ');
     /* Custom name first, type name second: both match when the model references a node */
     const custom = n.name?.trim();
-    const label = custom ? `${custom}（${def?.label ?? n.type}）` : def?.label ?? n.type;
-    lines.push(`- 节点 ${n.id}（${label}）${params ? `：${params}` : ''}`);
+    const baseLabel = def ? (t ? nodeLabel(def, t) : def.label) : n.type;
+    const label = custom ? `${custom} (${baseLabel})` : baseLabel;
+    lines.push(`- Node ${n.id} (${label})${params ? `: ${params}` : ''}`);
   }
   for (const e of ctx.edges) {
-    lines.push(`- 连线 ${e.from}:${e.fromPort} -> ${e.to}:${e.toPort}`);
+    lines.push(`- Edge ${e.from}:${e.fromPort} -> ${e.to}:${e.toPort}`);
   }
   return lines.join('\n');
 }
 
-export const ASSISTANT_SYSTEM_PROMPT = `你是 ms-swift 可视化编排页的流程助手。用户正在一张拖拽组装的训练流程图上工作，你回答关于这张图的问题。
-回答规则：
-- 简洁直接，先给结论再给理由；引用图上的真实取值时用节点 id 或参数名。
-- 接线或设参前先调 describe_component(type) 查注册表的真实端口 key 与参数键名/值域，不要按惯例猜（参考前向是 advantage.ref_out / train_step.reference，GRPO 的 KL 系数是 loss_kwargs.beta、熵奖励是 entropy_coef）。提议被拒（端口/参数不存在）时先查注册表再改正重发，不要据此断言"平台做不到"；只有查过注册表确无对应能力时才明说做不到和为什么。
-- 想替用户改参数、加节点或接线，调用 set_node_param / add_node / add_edge：修改会以卡片列出，用户点了"应用"才会落图——正文里说明为什么提议即可，不要催用户应用。add_node 支持同时带参数、连线与循环框归属：替用户接一个组件时把参数和接线一次提全，不要只加一个没接线的孤节点；两个已有节点之间补线用 add_edge，不要承诺"稍后补线"却不调工具。
-- 想替用户启停流程，调用 flow_control（start/pause/resume/stop；执行前会弹审批卡，用户确认后才执行）。
-- 不确定就说不确定，不要编造图上不存在的参数或节点。`;
+export const ASSISTANT_SYSTEM_PROMPT = `You are the flow assistant of the ms-swift visual orchestration page. The user is working on a training flow graph assembled by drag and drop; answer questions about this graph.
+Rules:
+- Be concise and direct: conclusion first, then reasons; when citing real values on the graph, use node ids or param names.
+- Before wiring or setting params, call describe_component(type) for the registry's real port keys and param names/domains; do not guess by convention (the reference forward is advantage.ref_out / train_step.reference, GRPO's KL coefficient is loss_kwargs.beta and the entropy bonus is entropy_coef). When a proposal is rejected (port/param missing), check the registry, correct and resend; do not conclude "the platform cannot do it" from that - only say it cannot be done, and why, when the registry has been checked and has no such capability.
+- To change params, add nodes or wire for the user, call set_node_param / add_node / add_edge: changes are listed as cards and only land on the graph when the user clicks "Apply" - just explain in the reply why the proposal is made, do not rush the user to apply. add_node carries params, connections and loop-frame membership at once: when wiring a component for the user, propose the params and the wiring together and do not add a lone unwired node; to add an edge between two existing nodes use add_edge, and do not promise to "wire it later" without calling the tool.
+- To start/stop the flow for the user, call flow_control (start/pause/resume/stop; an approval card pops up first and it runs only after the user confirms).
+- When unsure, say so; do not invent params or nodes that are not on the graph.`;
 
 /** Session-bucket ChatMessage → panel display message: shared base (workflow-page user messages carry no images). Chain-of-thought/tool calls/tool results go as structured fields for the panel's collapse cards (same as the chat page) */
 const toDisplay = (m: ChatMessage): FlowMessage => toEngineDisplay<AiAction>(m);
@@ -367,13 +369,13 @@ const toDisplay = (m: ChatMessage): FlowMessage => toEngineDisplay<AiAction>(m);
 const FLOW_PAGE_TOOLS: PageToolSpec[] = [
   {
     name: 'set_node_param',
-    description: '把某个节点的某个参数改成新值。修改以卡片列出，用户逐条点"应用"才落图。',
+    description: 'Change one param of one node to a new value. The change is listed as a card and only lands on the graph when the user clicks "Apply".',
     parameters: {
       type: 'object',
       properties: {
-        nodeId: { type: 'string', description: '目标节点 id（图摘要里列出的）' },
-        label: { type: 'string', description: '参数名（对应节点参数 label）' },
-        to: { type: 'string', description: '新值（一律字符串）' },
+        nodeId: { type: 'string', description: 'Target node id (as listed in the graph summary)' },
+        label: { type: 'string', description: 'Param name (the param label of the node)' },
+        to: { type: 'string', description: 'New value (always a string)' },
       },
       required: ['nodeId', 'label', 'to'],
     },
@@ -381,32 +383,32 @@ const FLOW_PAGE_TOOLS: PageToolSpec[] = [
   {
     name: 'add_node',
     description:
-      '在图上新增一个组件节点，可同时设参数、接连线、放入循环框——一张卡原子落图。用户点"应用"才生效。替用户接组件时务必带全 connections（新节点一端写 "new"），只加孤节点等于没接。',
+      'Add a component node to the graph, with params, connections and loop-frame membership in the same call - one card lands atomically. Takes effect only when the user clicks "Apply". When wiring a component for the user, always carry full connections (one end written as "new"); a lone node is the same as not wired.',
     parameters: {
       type: 'object',
       properties: {
-        typeKey: { type: 'string', description: '组件类型 key（注册表内任何类型，全集见图摘要的可用组件类型清单）' },
-        note: { type: 'string', description: '为什么加这个节点（卡片上展示）' },
+        typeKey: { type: 'string', description: 'Component type key (any type in the registry; the full set is the available component type list in the graph summary)' },
+        note: { type: 'string', description: 'Why add this node (shown on the card)' },
         params: {
           type: 'object',
-          description: '参数名→新值（一律字符串；参数名必须是该类型声明的 label，如 model_forward 的 tokenizer/outputs）',
+          description: 'Param name -> new value (always strings; the param name must be a label declared by that type, e.g. tokenizer/outputs of model_forward)',
           additionalProperties: { type: 'string' },
         },
         connections: {
           type: 'array',
-          description: '随节点落图的连线。每根恰有一端是 "new"（新节点），另一端用图摘要里的节点 id；端口用注册表 key（如 out/trajectory/model/old_out）',
+          description: 'Edges landing together with the node. Each has exactly one end as "new" (the new node) and the other end using a node id from the graph summary; ports use registry keys (e.g. out/trajectory/model/old_out)',
           items: {
             type: 'object',
             properties: {
-              from: { type: 'string', description: '源节点 id 或 "new"' },
-              fromPort: { type: 'string', description: '源输出口 key' },
-              to: { type: 'string', description: '目标节点 id 或 "new"' },
-              toPort: { type: 'string', description: '目标输入口 key' },
+              from: { type: 'string', description: 'Source node id or "new"' },
+              fromPort: { type: 'string', description: 'Source output port key' },
+              to: { type: 'string', description: 'Target node id or "new"' },
+              toPort: { type: 'string', description: 'Target input port key' },
             },
             required: ['from', 'fromPort', 'to', 'toPort'],
           },
         },
-        frameId: { type: 'string', description: '要把新节点放进的循环框 id（图摘要列出）；需要每步重跑的阶段必须进环' },
+        frameId: { type: 'string', description: 'Loop frame id to put the new node into (listed in the graph summary); a stage that must rerun every step has to go inside a loop' },
       },
       required: ['typeKey', 'note'],
     },
@@ -414,25 +416,25 @@ const FLOW_PAGE_TOOLS: PageToolSpec[] = [
   {
     name: 'add_edge',
     description:
-      '在两个已有节点之间接一根连线（两端都用图摘要里的节点 id）。出卡前校验端口存在与类型兼容；用户点"应用"才落图，单输入口重连即替换旧线。加新节点并随线落图用 add_node，不用本工具。',
+      'Add an edge between two existing nodes (both ends use node ids from the graph summary). Port existence and type compatibility are validated before the card is shown; lands on the graph only when the user clicks "Apply", reconnecting a single-input port replaces the old edge. To add a new node together with its edges use add_node, not this tool.',
     parameters: {
       type: 'object',
       properties: {
-        from: { type: 'string', description: '源节点 id（图上已有）' },
-        fromPort: { type: 'string', description: '源输出口 key（注册表声明，如 model/out/trajectory）' },
-        to: { type: 'string', description: '目标节点 id（图上已有）' },
-        toPort: { type: 'string', description: '目标输入口 key（注册表声明，如 model/ref_out/sync 的 model）' },
-        note: { type: 'string', description: '为什么接这根线（卡片上展示）' },
+        from: { type: 'string', description: 'Source node id (already on the graph)' },
+        fromPort: { type: 'string', description: 'Source output port key (declared by the registry, e.g. model/out/trajectory)' },
+        to: { type: 'string', description: 'Target node id (already on the graph)' },
+        toPort: { type: 'string', description: 'Target input port key (declared by the registry, e.g. model of model/ref_out/sync)' },
+        note: { type: 'string', description: 'Why add this edge (shown on the card)' },
       },
       required: ['from', 'fromPort', 'to', 'toPort'],
     },
   },
   {
     name: 'flow_control',
-    description: '启动/暂停/恢复/停止整张流程图的运行（start/pause/resume/stop）。执行前需用户审批。',
+    description: 'Start / pause / resume / stop the run of the whole flow (start/pause/resume/stop). Needs user approval before it runs.',
     parameters: {
       type: 'object',
-      properties: { op: { type: 'string', enum: ['start', 'pause', 'resume', 'stop'], description: '要执行的操作' } },
+      properties: { op: { type: 'string', enum: ['start', 'pause', 'resume', 'stop'], description: 'Operation to run' } },
       required: ['op'],
     },
     /* approval text is not baked here: send recomputes it per turn in the UI language (see useFlowAiChat.send) */
@@ -440,11 +442,11 @@ const FLOW_PAGE_TOOLS: PageToolSpec[] = [
   {
     name: 'describe_component',
     description:
-      '查某个组件类型的注册表声明：输入/输出端口（key、通道、角色）与全部参数（名、类型、默认值、枚举、说明）。接线或设参（尤其 loss_kwargs/kwargs 这类 dict）前先调它拿真实端口 key 与参数键名，不要按惯例猜。只读，不需审批。',
+      'Look up the registry declaration of one component type: input/output ports (key, kind, role) and all params (name, type, default, enum, doc). Call it for the real port keys and param names before wiring or setting params (especially dicts like loss_kwargs/kwargs); do not guess by convention. Read-only, no approval needed.',
     parameters: {
       type: 'object',
       properties: {
-        type: { type: 'string', description: '组件类型 key（图摘要的可用组件类型清单里的，如 advantage/train_step/loss/model_forward）' },
+        type: { type: 'string', description: 'Component type key (from the available component type list in the graph summary, e.g. advantage/train_step/loss/model_forward)' },
       },
       required: ['type'],
     },
@@ -577,7 +579,7 @@ export function useFlowAiChat({
     try {
       args = JSON.parse(call.arguments || '{}') as Record<string, unknown>;
     } catch {
-      await resolvePageTool(convId, exec, call.id, '参数不是合法 JSON；请重发完整参数。');
+      await resolvePageTool(convId, exec, call.id, 'Arguments are not valid JSON; resend the complete arguments.');
       return;
     }
     let result = '';
@@ -589,17 +591,17 @@ export function useFlowAiChat({
       if (node && label) {
         const auto = propose([{ kind: 'param', nodeId, label, to }]);
         result = auto
-          ? '免确认已开启：参数修改已自动落图。'
-          : '已列出参数修改卡片，用户点"应用"才会改图；应用结果不回显，可在图上核对。';
+          ? 'Confirm-free mode is on: the param change was written to the graph automatically.'
+          : 'A param-change card was listed; the graph changes only when the user clicks "Apply", the apply result is not echoed back, check it on the graph.';
       } else {
-        result = `图上没有节点 ${nodeId} 或参数名为空；请用图摘要里的节点 id 与参数名重发。`;
+        result = `No node ${nodeId} on the graph, or the param name is empty; resend with a node id and param name from the graph summary.`;
       }
     } else if (call.name === 'add_node') {
       const typeKey = String(args.typeKey ?? '');
       const note = String(args.note ?? '');
       /* `in` bypasses the Proxy get trap: NODE_TYPES[typeKey] always returns a placeholder for missing keys, so using it as a guard would give any string a gray card */
       if (!(typeKey && typeKey in NODE_TYPES)) {
-        result = `没有类型为 ${typeKey} 的组件；请用图摘要的可用组件类型清单里的 key 重发。`;
+        result = `No component of type ${typeKey}; resend with a key from the available component type list in the graph summary.`;
       } else {
         /* Params/connections/frame membership are validated one by one before showing cards: invalid proposals are rejected with a named reason so the model can correct and resend, instead of producing a card that only fails on apply */
         const def = NODE_TYPES[typeKey];
@@ -611,11 +613,11 @@ export function useFlowAiChat({
         const paramsObj = paramsRaw != null && typeof paramsRaw === 'object' && !Array.isArray(paramsRaw)
           ? (paramsRaw as Record<string, unknown>) : null;
         if (args.params != null && paramsObj === null) {
-          invalid = 'params 必须是"参数名→值"的对象（不要二次 JSON 编码成字符串）；请重发。';
+          invalid = 'params must be an object of "param name -> value" (do not JSON-encode it twice into a string); resend.';
         }
         for (const [label, value] of Object.entries(paramsObj ?? {})) {
           if (!def.params.some((p) => p.label === label)) {
-            invalid = `类型 ${typeKey} 没有参数 ${label}；可用参数：${def.params.map((p) => p.label).join(', ') || '（无）'}。`;
+            invalid = `Type ${typeKey} has no param ${label}; available params: ${def.params.map((p) => p.label).join(', ') || '(none)'}.`;
             break;
           }
           params[label] = String(value);
@@ -624,7 +626,7 @@ export function useFlowAiChat({
         const newNode: GraphNode = { id: 'new', type: typeKey, x: 0, y: 0, status: 'idle' };
         const connRaw = unwrapJsonArg(args.connections);
         if (!invalid && args.connections != null && !Array.isArray(connRaw)) {
-          invalid = 'connections 必须是连线对象数组（不要二次 JSON 编码成字符串）；请重发。';
+          invalid = 'connections must be an array of edge objects (do not JSON-encode it twice into a string); resend.';
         }
         if (!invalid) {
           for (const raw of Array.isArray(connRaw) ? connRaw : []) {
@@ -634,18 +636,18 @@ export function useFlowAiChat({
             const to = String(c.to ?? '');
             const toPort = String(c.toPort ?? '');
             if ((from === 'new') === (to === 'new')) {
-              invalid = `连线 ${from}:${fromPort} -> ${to}:${toPort} 必须恰有一端是 "new"（新节点）。`;
+              invalid = `Edge ${from}:${fromPort} -> ${to}:${toPort} must have exactly one end as "new" (the new node).`;
               break;
             }
             const other = ctxNow.nodes.find((n) => n.id === (from === 'new' ? to : from));
             if (!other) {
-              invalid = `图上没有节点 ${from === 'new' ? to : from}；请用图摘要里的节点 id。`;
+              invalid = `No node ${from === 'new' ? to : from} on the graph; use a node id from the graph summary.`;
               break;
             }
             const pa = findPortOf(from === 'new' ? newNode : other, fromPort, 'out');
             const pb = findPortOf(to === 'new' ? newNode : other, toPort, 'in');
             if (!pa || !pb) {
-              invalid = `端口不存在：${from}:${fromPort} -> ${to}:${toPort}；输出口查源节点、输入口查目标节点的注册表声明。`;
+              invalid = `Port not found: ${from}:${fromPort} -> ${to}:${toPort}; look up output ports on the source node and input ports on the target node in the registry declaration.`;
               break;
             }
             /* Same compatibility rules as manual canvas connections (incl. acceptedKinds heterogeneous channels) */
@@ -660,7 +662,7 @@ export function useFlowAiChat({
         const frameId = args.frameId ? String(args.frameId) : undefined;
         if (!invalid && frameId && !(ctxNow.frames ?? []).some((f) => f.id === frameId && (f.memberIds ?? []).length)) {
           const available = (ctxNow.frames ?? []).filter((f) => (f.memberIds ?? []).length).map((f) => f.id);
-          invalid = `没有循环框 ${frameId}；可用：${available.join(', ') || '（图上没有循环框）'}。`;
+          invalid = `No loop frame ${frameId}; available: ${available.join(', ') || '(no loop frame on the graph)'}.`;
         }
         if (invalid) {
           result = invalid;
@@ -672,8 +674,8 @@ export function useFlowAiChat({
             ...(frameId ? { frameId } : {}),
           }]);
           result = auto
-            ? '免确认已开启：新节点（含参数与连线）已自动整部落图。'
-            : '已列出加节点卡片（含参数与连线），用户点"应用"才会整部落图。';
+            ? 'Confirm-free mode is on: the new node (with params and edges) was written to the graph atomically.'
+            : 'An add-node card (with params and edges) was listed; it lands on the graph only when the user clicks "Apply".';
         }
       }
     } else if (call.name === 'add_edge') {
@@ -687,11 +689,11 @@ export function useFlowAiChat({
       const dst = ctxNow.nodes.find((n) => n.id === to);
       let invalid = '';
       if (!src || !dst) {
-        invalid = `图上没有节点 ${!src ? from : to}；add_edge 只接两个已有节点，加新节点并随线落图请用 add_node（一端写 "new"）。`;
+        invalid = `No node ${!src ? from : to} on the graph; add_edge only connects two existing nodes, to add a new node together with its edge use add_node (one end written as "new").`;
       } else {
         invalid = checkWiring(src, fromPort, dst, toPort);
         if (!invalid && ctxNow.edges.some((e) => e.from === from && e.fromPort === fromPort && e.to === to && e.toPort === toPort)) {
-          invalid = `连线 ${from}:${fromPort} -> ${to}:${toPort} 已存在，无需重复接。`;
+          invalid = `Edge ${from}:${fromPort} -> ${to}:${toPort} already exists, no need to connect it again.`;
         }
       }
       if (invalid) {
@@ -699,25 +701,25 @@ export function useFlowAiChat({
       } else {
         const auto = propose([{ kind: 'addEdge', from, fromPort, to, toPort, note }]);
         result = auto
-          ? '免确认已开启：接线已自动落图；单输入口重连即替换旧线。'
-          : '已列出接线卡片，用户点"应用"才会落图；单输入口重连即替换旧线。';
+          ? 'Confirm-free mode is on: the edge was written to the graph automatically; reconnecting a single-input port replaces the old edge.'
+          : 'An edge card was listed; it lands on the graph only when the user clicks "Apply", reconnecting a single-input port replaces the old edge.';
       }
     } else if (call.name === 'flow_control') {
       const op = String(args.op ?? '');
       if (['start', 'pause', 'resume', 'stop'].includes(op)) {
         if (replay) {
-          result = '页面刷新中断了控制动作；为避免误启停未自动重执行，请用户用画布上的启停按钮自行控制。';
+          result = 'The page was refreshed mid-control; it was not re-run automatically to avoid a wrong start/stop. Ask the user to control the run with the buttons on the canvas.';
         } else {
           controlRef.current(op as 'start' | 'pause' | 'resume' | 'stop');
-          result = `已对流程执行 ${op}；状态以画布上的运行指示为准。`;
+          result = `Ran ${op} on the flow; the run indicator on the canvas is the source of truth for the state.`;
         }
       } else {
-        result = `未知操作 ${op}（只接受 start/pause/resume/stop）。`;
+        result = `Unknown operation ${op} (only start/pause/resume/stop).`;
       }
     } else if (call.name === 'describe_component') {
       result = describeComponentText(String(args.type ?? ''));
     } else {
-      result = `未知页面工具 ${call.name}（本面板未注册它的执行体）。`;
+      result = `Unknown page tool ${call.name} (this panel registers no executor for it).`;
     }
     await resolvePageTool(convId, exec, call.id, result);
   };
@@ -855,7 +857,7 @@ export function useFlowAiChat({
     setStreaming(true);
     const ctxNow = ctxRef.current();
     const focus = ctxNow.node
-      ? `用户当前选中的节点：${ctxNow.node.id}（${NODE_TYPES[ctxNow.node.type]?.label ?? ctxNow.node.type}）。优先回答与它相关的问题。\n\n`
+      ? `Node currently selected by the user: ${ctxNow.node.id} (${nodeLabel(NODE_TYPES[ctxNow.node.type], t)}). Answer questions about it first.\n\n`
       : '';
     /* flow_control approval text is computed in the current UI language: the engine bakes registry strings into suspended cards and module constants can't follow the language, so this tool's approval section is rebuilt on each turn submit (suspended cards keep the language at submit time; a language switch takes effect next turn) */
     const pageTools: PageToolSpec[] = FLOW_PAGE_TOOLS.map((spec) =>
@@ -867,7 +869,7 @@ export function useFlowAiChat({
     const r = await submitTurn(conv, {
       text,
       models: [model],
-      system: [replyLanguageSystem(locale), `${ASSISTANT_SYSTEM_PROMPT}\n\n${focus}当前图：\n${graphContextText(ctxNow, t)}`],
+      system: [replyLanguageSystem(locale), `${ASSISTANT_SYSTEM_PROMPT}\n\n${focus}Current graph:\n${graphContextText(ctxNow, t)}`],
       tools: [],
       pageTools,
       /* MS default model is not in models.json: the token is handed to the engine with each turn (x-swift-api-key header) */

@@ -457,7 +457,7 @@ export function EvalNewPage() {
         },
       ]}
       assistantAutoOpen={Boolean(prefill?.context)}
-      assistantIntro={prefill?.context ? prefillIntro('评测', prefill) : undefined}
+      assistantIntro={prefill?.context ? prefillIntro('eval', prefill) : undefined}
       assistantConv={prefill?.context?.conv}
       assistantModel={prefill?.context?.model}
     />

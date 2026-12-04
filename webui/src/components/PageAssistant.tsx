@@ -302,7 +302,7 @@ export function PageAssistant({
       result = await proposeFormFields(call.arguments);
     } else if (call.name === 'submit_form') {
       result = replay
-        ? '页面刷新中断了提交动作；为避免重复提交未自动重执行，请用户在页面上直接点启动按钮完成。'
+        ? 'The page was refreshed mid-submit; it was not re-run automatically to avoid a duplicate submission. Ask the user to click the start button on the page to finish.'
         : await triggerSubmit();
     } else if (call.name === 'create_link') {
       /* A creation intent from the home page brought into this panel (chats flow between the home page and each page, the suspension comes along with continuation/replay): no longer an 'unknown tool' error - show a navigation card (apply = go view and prefill, ignore = later) and return to resume the turn only on the user's decision, same semantics as the home page's pendingLinks. With confirmBeforeApply off there is nothing to confirm, so fall straight through to the prefilled navigation (that setting means 'just do it, don't ask'). */
@@ -314,11 +314,11 @@ export function PageAssistant({
         link = null;
       }
       if (!link) {
-        result = '跳转意图载荷损坏；请重新调 create_* 生成新的跳转。';
+        result = 'The navigation payload is corrupted; call the create_* tool again to produce a new navigation.';
       } else if (!confirmBeforeApplyRef.current) {
         writePrefill(link.module, link.payload);
         navigate(link.to);
-        result = `用户开启了免确认：已自动落预填并跳转到 ${link.to}，目标页的助手会带着这段对话续聊。`;
+        result = `Confirm-free mode is on: the prefilled navigation to ${link.to} was performed automatically; the target page's assistant continues this conversation.`;
       } else {
         setMessages((ms) => [
           ...ms,
@@ -334,7 +334,7 @@ export function PageAssistant({
         return;
       }
     } else {
-      result = `未知页面工具 ${call.name}（本面板未注册它的执行体）。`;
+      result = `Unknown page tool ${call.name} (this panel registers no executor for it).`;
     }
     await resolvePageTool(convId, exec, call.id, result);
   };
@@ -466,7 +466,7 @@ export function PageAssistant({
       const parsed = JSON.parse(argumentsText || '{}') as { fields?: unknown };
       list = Array.isArray(parsed.fields) ? parsed.fields : [];
     } catch {
-      return '参数不是合法 JSON；请重发完整的 fields 数组。';
+      return 'Arguments are not valid JSON; resend the complete fields array.';
     }
     const actions: ConfigAction[] = [];
     const rejected: string[] = [];
@@ -496,12 +496,12 @@ export function PageAssistant({
         continue;
       }
       if (f.active && !f.active(form)) {
-        const formDesc = formModeOf(form) || '（空）';
-        inactive.push(`${key}（需${f.scopeNote ?? '特定表单形态'}；本批应用后：${formDesc}）`);
+        const formDesc = formModeOf(form) || '(none)';
+        inactive.push(`${key} (needs ${f.scopeNote ?? 'a specific form shape'}; after this batch applies: ${formDesc})`);
         continue;
       }
       if (f.options && !f.options.includes(to)) {
-        rejected.push(`${key}: "${to}" 不在合法值（${f.options.join(' / ')}）`);
+        rejected.push(`${key}: "${to}" is not a legal value (${f.options.join(' / ')})`);
         continue;
       }
       if (!f.apply) {
@@ -516,17 +516,17 @@ export function PageAssistant({
     const notes: string[] = [];
     if (inactive.length) {
       notes.push(
-        `以下字段在当前/本批形态下不生效（值不会进命令）：${inactive.join('；')}。把条件字段（task_type/rl_type/tuner/mode）与它们放进同一批提议即可一次生效。`,
+        `Fields below are inactive under the current / this-batch shape (their values will not reach the command): ${inactive.join('; ')}. Put the condition fields (task_type/rl_type/tuner/mode) into the same batch as them and they take effect at once.`,
       );
     }
-    if (notWritable.length) notes.push(`以下字段不在可写面（本页没有这个字段）：${notWritable.join('、')}。`);
-    if (readOnly.length) notes.push(`以下字段只读，不能通过本工具修改：${readOnly.join('、')}。`);
-    if (already.length) notes.push(`以下字段已是目标值，无需修改：${already.join('、')}。`);
-    if (formMode) notes.push(`表单形态（本批提议应用后）：${formMode}。`);
+    if (notWritable.length) notes.push(`Fields below are not writable (this page has no such field): ${notWritable.join(', ')}.`);
+    if (readOnly.length) notes.push(`Fields below are read-only and cannot be changed with this tool: ${readOnly.join(', ')}.`);
+    if (already.length) notes.push(`Fields below already hold the target value, no change needed: ${already.join(', ')}.`);
+    if (formMode) notes.push(`Form shape (after this batch's proposals apply): ${formMode}.`);
     if (!actions.length && !notWritable.length && !readOnly.length && !already.length && !rejected.length && !inactive.length) {
-      notes.push('提议清单为空，没有任何字段。');
+      notes.push('The proposal list is empty, no fields at all.');
     }
-    if (rejected.length) notes.push(`以下提议被拒绝（不在字段合法值域）：${rejected.join('；')}。请改用正确的字段与值。`);
+    if (rejected.length) notes.push(`Proposals below were rejected (value outside the legal range): ${rejected.join('; ')}. Use the correct fields and values.`);
     if (actions.length) {
       /* Confirm-free (preference off) has the same semantics as orchestration propose: write the form immediately and mark the card applied - the panel gives no apply button in confirm-free mode, so a pending card would become a dead card 'shown applied while the form is unchanged'. apply is a synchronous setState; the following submit_form section (triggerSubmit) already waits a frame before reading the form, so the automatic write makes it into this submit. */
       const auto = confirmBeforeApplyRef.current === false;
@@ -547,9 +547,9 @@ export function PageAssistant({
       ]);
       notes.push(
         auto
-          ? `免确认已开启：${actions.length} 条修改已自动写入表单（${actions.map((a) => `${a.key}=${a.to}`).join('、')}）。`
-          : `已列出 ${actions.length} 条修改卡片（${actions.map((a) => `${a.key}=${a.to}`).join('、')}）。` +
-              '用户可逐条点"应用"写入表单；用户批准 submit_form 提交时未决卡片会自动应用。',
+          ? `Confirm-free mode is on: ${actions.length} change(s) were written to the form automatically (${actions.map((a) => `${a.key}=${a.to}`).join(', ')}).`
+          : `${actions.length} change cards were listed (${actions.map((a) => `${a.key}=${a.to}`).join(', ')}).` +
+              'The user clicks "Apply" per card to write the form; pending cards are applied automatically when the user approves submit_form.',
       );
     }
     return notes.join(' ');
@@ -557,7 +557,7 @@ export function PageAssistant({
 
   /* Page executor for submit_form: engine approval has passed (the user explicitly approved 'submit with this config', i.e. endorsed this batch of proposals), so write pending cards into the form first, then trigger submit - otherwise a user who says ok without clicking apply per card submits an empty form. Auto-applied values must actually take part in this submit: apply is consecutive synchronous setState and React does not flush the re-render until the next macrotask, so a synchronous onSubmit right after reads pre-apply state (old card count / old placement) - page validation passes on old values while the command uses the new combination (seen: 4 cards + disaggregated needing 5 cards slipped past validation and only failed on the CLI-side Ray resource assertion). Hence wait a frame after apply for React to flush, then take the latest closure via onSubmitRef (the onSubmit prop inside SSE callbacks is also a stale closure, same problem and pattern as messagesRef). */
   const triggerSubmit = async (): Promise<string> => {
-    if (!onSubmit) return '本页没有接提交动作，请用户在页面上点启动。';
+    if (!onSubmit) return 'This page wires no submit action; ask the user to click the start button on the page.';
     let applied = 0;
     for (const m of messagesRef.current) {
       if (!m.actions?.length) continue;
@@ -592,13 +592,13 @@ export function PageAssistant({
       const outcome = await Promise.resolve(onSubmitRef.current?.());
       /* Feed the real outcome back: failure reasons (page validation or creation error) go to the model so it can complete the config and resubmit (e.g. add orm itself when GRPO lacks a reward channel), instead of treating 'submit triggered' as success while no task was created. */
       if (typeof outcome === 'string' && outcome) {
-        return `提交失败：${outcome}。请修正后重试。`;
+        return `Submit failed: ${outcome}. Fix and retry.`;
       }
       return applied
-        ? `已先自动应用 ${applied} 条待确认的修改；任务已创建并跳转任务列表。`
-        : '已提交；任务已创建并跳转任务列表。';
+        ? `${applied} pending change(s) were applied first; the task was created and the page switched to the task list.`
+        : 'Submitted; the task was created and the page switched to the task list.';
     } catch (e) {
-      return `提交失败: ${String(e)}`;
+      return `Submit failed: ${String(e)}`;
     }
   };
   
@@ -609,22 +609,22 @@ export function PageAssistant({
       if (fields) {
         specs.push({
           name: 'set_form_fields',
-          description: `批量修改${label}表单字段。每条修改会以卡片列出，用户逐条点"应用"才落表单。可写字段（恒全集，不随表单当前形态裁剪）：${
+          description: `Batch-edit ${label} form fields. Each change is listed as a card and only lands in the form when the user clicks "Apply" per card. Writable fields (always the full set, never trimmed by the form's current shape): ${
             fields
-              .map((f) => f.key + (f.options ? `（${f.options.join(' / ')}）` : '') + (f.scopeNote ? `［需${f.scopeNote}］` : ''))
-              .join(', ') || '（无）'
-          }。带生效条件的字段（［…］标注者）把条件字段与本字段放进同一批提议即可一次生效——同批切 task_type=rl 并配 orm/num_generations 等专有字段是常规操作，不需要分两轮`,
+              .map((f) => f.key + (f.options ? ` (${f.options.join(' / ')})` : '') + (f.scopeNote ? ` [needs ${f.scopeNote}]` : ''))
+              .join(', ') || '(none)'
+          }. For a field with an activation condition (marked [needs ...]), put the condition field and this field into the same batch and they take effect at once - switching task_type=rl and setting orm/num_generations etc. in one batch is the normal flow, two rounds are not needed`,
           parameters: {
             type: 'object',
             properties: {
               fields: {
                 type: 'array',
-                description: '要改的字段清单',
+                description: 'List of fields to change',
                 items: {
                   type: 'object',
                   properties: {
-                    key: { type: 'string', description: '字段 key（与表单/CLI flag 同名）' },
-                    value: { type: 'string', description: '目标值（一律字符串；枚举字段只接受其合法值）' },
+                    key: { type: 'string', description: 'Field key (same name as the form / CLI flag)' },
+                    value: { type: 'string', description: 'Target value (always a string; enum fields only accept their legal values)' },
                   },
                   required: ['key', 'value'],
                 },
@@ -637,7 +637,7 @@ export function PageAssistant({
       if (onSubmit) {
         specs.push({
           name: 'submit_form',
-          description: `按当前表单内容提交创建${label}任务（等价于用户点启动按钮）。属于重操作，执行前需用户审批`,
+          description: `Submit the ${label} creation task with the current form content (same as the user clicking the start button). Heavy operation, needs user approval before it runs`,
           parameters: { type: 'object', properties: {} },
           approval: { title: t('assistant.approveSubmitTitle', { label }), reason: t('assistant.approveSubmitDesc') },
         });
@@ -650,8 +650,8 @@ export function PageAssistant({
   const system = useMemo(
     () =>
       fields
-        ? `你是新建${label}页面的配置助手。回答字段怎么填、给起手值；要改表单用 set_form_fields（修改以卡片列出、用户逐条确认）；用户确认后可用 submit_form 提交（需审批）。工具拿不到的字段值就以用户的话为准，别猜。用户提到的模型名是简称或口语（如 "qwen3.5-4b"）时，先用 search_models 解析出真实 hub id 再写 model 字段；查不到就向用户确认，不要把原话直接当 id。改枚举字段只能用其合法值（工具描述里列了）。可写字段清单是恒全集、不随表单当前形态变化：带生效条件的字段（如 RL 专有参数需 task_type=rl、奖励通道需在线族）在提议时把条件字段（task_type/rl_type/mode/tuner）与本字段放进同一批，一次生效——不要让用户先手动切类型再分批补配。在线 RL（grpo/ppo/rft）提交前必须先配 orm 奖励通道（至少一条，如 orm=accuracy format），否则提交会被拒绝。简单问题直接答，不要为了严谨去翻文档或源码。`
-        : `你是${label}模块页面的助手。可以 list_tasks 查看任务、stop_task / delete_task 停止或删除（需用户审批）、rename_task 重命名。操作前先核对任务 id。`,
+        ? `You are the configuration assistant of the new-${label} page. Answer how to fill fields and suggest starting values; to change the form use set_form_fields (changes are listed as cards and confirmed by the user one by one); once the user confirms, submit with submit_form (needs approval). For field values the tools cannot reach, follow the user's words and do not guess. When the model name the user mentions is a short or colloquial form (e.g. "qwen3.5-4b"), resolve the real hub id with search_models before writing the model field; if nothing is found, confirm with the user instead of using the raw words as the id. Enum fields only accept their legal values (listed in the tool description). The writable field list is always the full set and does not change with the form's current shape: for a field with an activation condition (e.g. RL-specific parameters need task_type=rl, reward channels need the online family), put the condition field (task_type/rl_type/mode/tuner) and this field into the same batch so they take effect at once - do not make the user switch the type by hand and then fill in the rest in a second batch. Before submitting online RL (grpo/ppo/rft) the orm reward channel must be configured (at least one, e.g. orm=accuracy format), otherwise the submission is rejected. Answer simple questions directly; do not dig through docs or source just to be thorough.`
+        : `You are the assistant of the ${label} module page. You can list tasks with list_tasks, stop or delete with stop_task / delete_task (needs user approval), and rename with rename_task. Check the task id before acting.`,
     [label, fields],
   );
 
@@ -668,8 +668,8 @@ export function PageAssistant({
         pageToolExecutors.current.get(action.callId) ?? model,
         action.callId,
         next === 'applied'
-          ? `用户已点击跳转到 ${action.link.to}，表单已按上述参数预填；目标页的 AI 助手会带着这段对话续聊，后续引导交给它。`
-          : '用户暂不跳转（稍后再说）；跳转未发生，不要声称已跳转或已预填。',
+          ? `The user clicked through to ${action.link.to} and the form was prefilled with the parameters above; the target page's assistant continues this conversation, leave the follow-up to it.`
+          : 'The user chose not to navigate for now; no navigation happened, do not claim it did or that anything was prefilled.',
       );
       setMessages((ms) =>
         ms.map((m) => (m.id === msgId ? { ...m, states: m.states?.map((s, i) => (i === index ? next : s)) } : m)),

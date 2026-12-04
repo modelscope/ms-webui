@@ -17,6 +17,7 @@ import { createHash, randomUUID } from 'node:crypto';
 import { createTurnEngine, type TurnEngineHandle } from './server/turnEngine';
 import { composeWakeupMessage, composeScriptWakeupMessage } from './src/agent/wakeup';
 import type { ChatMessage } from './src/api/models';
+import { tStatic } from './src/i18n/static';
 
 /** swift-side API: model config management and OpenAI-protocol proxy. Lives in the dev server because TrainBench has no separate backend; config is stored in ~/.trainbench on the host (TRAINBENCH_HOME overrides the root) and requests to remote models or Tavily search are proxied server-side so API keys never reach the browser. Uses the standard OpenAI wire shape (/chat/completions, messages, SSE stream) so any OpenAI-compatible service plugs in directly. */
 
@@ -679,25 +680,25 @@ function redirectsToRealFile(cmd: string): boolean {
 
 /** Argument-level write/execution exclusions for whitelisted commands: the command itself is read-only, but certain arguments cross the line (sed -i in-place edits, find -exec running arbitrary commands, awk system(), sort -o writing files, non-read-only pip/git subcommands). */
 function unsafeArgs(first: string, rest: string[]): string | null {
-  if (first === 'sed' && rest.some((a) => /^-i/.test(a))) return 'sed 带 -i 会就地改写文件';
+  if (first === 'sed' && rest.some((a) => /^-i/.test(a))) return tStatic('agent.shellSedInplace');
   if (first === 'find' && rest.some((a) => /^-(exec|execdir|delete|ok|okdir|fprint0?|fprintf|fls)$/.test(a))) {
-    return 'find 的 -exec/-delete 等参数会执行命令或写文件';
+    return tStatic('agent.shellFindExec');
   }
   if (first === 'awk' && /\bsystem\s*\(/.test(rest.join(' '))) {
-    return 'awk 程序里的 system() 可以执行任意命令';
+    return tStatic('agent.shellAwkSystem');
   }
-  if (first === 'sort' && rest.some((a) => /^-o/.test(a))) return 'sort 带 -o 会写文件';
+  if (first === 'sort' && rest.some((a) => /^-o/.test(a))) return tStatic('agent.shellSortOutput');
   /* pip/git: only read-only subcommands allowed; install/uninstall/push/reset and other mutating ones still require approval */
   if (first === 'pip' || first === 'pip3') {
     const sub = rest.find((a) => !a.startsWith('-'));
     if (!['list', 'show', 'freeze'].includes(sub ?? '')) {
-      return `pip ${sub ?? '(无子命令)'} 不是只读操作（list/show/freeze 直接放行）`;
+      return tStatic('agent.shellPip', { sub: sub ?? tStatic('agent.noSubcommand') });
     }
   }
   if (first === 'git') {
     const sub = rest.find((a) => !a.startsWith('-'));
     if (!['status', 'log', 'diff', 'show', 'branch', 'rev-parse'].includes(sub ?? '')) {
-      return `git ${sub ?? '(无子命令)'} 可能改动仓库（status/log/diff/show/branch 直接放行）`;
+      return tStatic('agent.shellGit', { sub: sub ?? tStatic('agent.noSubcommand') });
     }
   }
   /* python: only version probes allowed; running scripts/-c/-m is arbitrary code execution and requires approval */
@@ -705,7 +706,7 @@ function unsafeArgs(first: string, rest: string[]): string | null {
     const sub = rest.filter((a) => !a.startsWith('-'));
     const flags = rest.filter((a) => a.startsWith('-') && a !== '-V' && a !== '--version');
     if (sub.length || flags.length) {
-      return `python 的 ${sub[0] ?? flags[0]} 会执行任意代码（仅 -V/--version 直接放行）`;
+      return tStatic('agent.shellPython', { sub: sub[0] ?? flags[0] });
     }
   }
   return null;
@@ -722,8 +723,8 @@ function effectiveCommandIndex(toks: string[]): number {
 }
 
 function classifyShell(cmd: string): { safe: boolean; reason?: string; command?: string } {
-  if (/`|\$\(/.test(cmd)) return { safe: false, reason: '包含命令替换（反引号或 $()），实际执行内容不可静态判定' };
-  if (redirectsToRealFile(cmd)) return { safe: false, reason: '包含输出重定向，会写文件' };
+  if (/`|\$\(/.test(cmd)) return { safe: false, reason: tStatic('agent.shellSubstitution') };
+  if (redirectsToRealFile(cmd)) return { safe: false, reason: tStatic('agent.shellRedirect') };
   const segments = cmd.split(/&&|\|\||;|\||\n/);
   for (let i = 0; i < segments.length; i++) {
     const toks = segments[i].trim().split(/\s+/).filter((t) => t && !/^[A-Za-z_][A-Za-z0-9_]*=/.test(t));
@@ -736,11 +737,11 @@ function classifyShell(cmd: string): { safe: boolean; reason?: string; command?:
       return {
         /* command is the name of the command that triggered the approval segment: the frontend's 'always allow in this session' is keyed on it, and the allow check re-examines every segment of the full command (see the builtin shell executor) */
         command: first,
-        reason: `第 ${i + 1} 段的"${first}"不在只读白名单（ls/cat/grep/jq/awk 等直接放行；rm/chmod/python3 等改动或执行类需批准）`,
+        reason: tStatic('agent.shellNotWhitelisted', { n: i + 1, cmd: first }),
       };
     }
     const bad = unsafeArgs(first, toks.slice(cut + 1));
-    if (bad) return { safe: false, command: first, reason: `第 ${i + 1} 段：${bad}` };
+    if (bad) return { safe: false, command: first, reason: tStatic('agent.shellSegment', { n: i + 1, reason: bad }) };
   }
   /* command is returned only when there is a single main command (for the frontend pass-through check); multi-segment combinations fall back to the first segment */
   const heads = segments

@@ -314,7 +314,11 @@ export function TrainNewPage() {
       for (const [k, v] of Object.entries(f.params)) {
         if (typeof v === 'string' || typeof v === 'number' || typeof v === 'boolean') kv[k] = v;
       }
+      /* remote=true (the AI asked the user first on a GPU-less machine): the run location switches to the ModelScope training service; the server address/token effects below fill the rest like a manual switch */
+      if (f.remote === true) kv.mode = 'remote';
       setParams(kv);
+    } else if (f.remote === true) {
+      setParams((prev) => ({ ...prev, mode: 'remote' }));
     }
     if (Array.isArray(f.gpus) && f.gpus.length) {
       setGpuSel({ ...EMPTY_GPU_SELECTION, mode: 'local', cards: f.gpus.map(Number).filter(Number.isInteger) });
@@ -675,20 +679,20 @@ export function TrainNewPage() {
   });
   /* Online-family predicate and condition text: shared by sampler_mode / reward channels / vLLM memory ratio */
   const onlineRlActive = (v: Record<string, string>) => v.task_type === 'rl' && ONLINE_RL_TYPES.includes(v.rl_type ?? '');
-  const ONLINE_RL_SCOPE = 'task_type=rl 且 rl_type 为在线族（grpo/ppo/rft/gkd/opsd/mopd）';
+  const ONLINE_RL_SCOPE = 'task_type=rl and rl_type in the online family (grpo/ppo/rft/gkd/opsd/mopd)';
   const fields: ConfigField[] = [
-    { key: 'task_type', label: 'task_type（任务类型）', value: taskType, options: ['sft', 'pt', 'rl'], apply: (v) => setTaskType(v as TaskType) },
+    { key: 'task_type', label: 'task_type (task type)', value: taskType, options: ['sft', 'pt', 'rl'], apply: (v) => setTaskType(v as TaskType) },
     /* Same path as the page's algorithm selector (changeRlType also clears leftover algorithm values) */
-    { key: 'rl_type', label: 'rl_type（RL 算法，task_type=rl 时生效）', value: rlType, options: RL_TYPE_OPTIONS.flatMap((g) => g.items.map((i) => i.value)), apply: changeRlType },
+    { key: 'rl_type', label: 'rl_type (RL algorithm, effective when task_type=rl)', value: rlType, options: RL_TYPE_OPTIONS.flatMap((g) => g.items.map((i) => i.value)), apply: changeRlType },
     { key: 'model', label: t('tn.modelLabel'), value: model, apply: ckptField.onChange },
     { key: 'adapters', label: t('tn.adaptersLabel'), value: String(params.adapters ?? ''), apply: (v) => setParam('adapters', v.trim()) },
     { key: 'dataset', label: t('tn.fDataset'), value: datasets.join(' '), apply: (v) => setDatasets(v.split(/[\s,]+/).filter(Boolean)) },
     { key: 'tuner', label: t('tn.tunerLabel'), value: tuner, options: isRemoteMode ? ['lora'] : ['lora', 'full', 'trainable_tokens'], apply: (v) => setTuner(v as Tuner) },
-    { key: 'external_plugins', label: 'external_plugins（插件文件/目录/hub id，多个用空格分隔）', value: plugins.join(' '), apply: (v) => setPlugins(v.split(/[\s,]+/).filter(Boolean)) },
+    { key: 'external_plugins', label: 'external_plugins (plugin files/dirs/hub ids, several separated by spaces)', value: plugins.join(' '), apply: (v) => setPlugins(v.split(/[\s,]+/).filter(Boolean)) },
     /* GPUs and RL placement: the AI only writes two coarse knobs (card ids/count, colocate/disaggregated); parallel_spec/segment string aren't written by it. The existing self-heal chain resets a mismatched segment string to the default allocation when card count or placement changes; fine mesh dimensions stay in the GPU & sharding modal. Without these two, if the AI switches task_type=rl while the pool stays unchanged, validation reports 'N cards exceed M available' and the AI can't fix that (GpuPicker/rlPlacement aren't in its writable surface). */
     {
       key: 'gpus',
-      label: `gpus（${gpuSel.mode === 'local' ? '本机卡号，逗号分隔，如 0,2,3；避开被占用的卡' : '声明卡数，如 4'}）`,
+      label: `gpus (${gpuSel.mode === 'local' ? 'local card ids, comma separated, e.g. 0,2,3; avoid cards in use' : 'declared card count, e.g. 4'})`,
       value: gpuSel.mode === 'local' ? gpuSel.cards.join(',') : String(gpuSel.count ?? ''),
       apply: (v) => {
         const nums = v.split(/[\s,]+/).map(Number).filter(Number.isInteger);
@@ -701,7 +705,7 @@ export function TrainNewPage() {
     },
     {
       key: 'ray_address',
-      label: 'ray_address（Ray 集群地址；mode=ray 时生效，留空 = 本机集群 auto）',
+      label: 'ray_address (Ray cluster address; effective when mode=ray, empty = local cluster auto)',
       value: gpuSel.rayAddress,
       active: (v) => v.mode === 'ray',
       scopeNote: 'mode=ray',
@@ -709,7 +713,7 @@ export function TrainNewPage() {
     },
     {
       key: 'sampler_mode',
-      label: 'sampler_mode（RL 放置：colocate=采样器与训练同卡；disaggregated=独立分片，至少 2 张卡）',
+      label: 'sampler_mode (RL placement: colocate = sampler and training share the cards; disaggregated = separate shards, at least 2 cards)',
       value: rlPlacement.placement,
       options: ['colocate', 'disaggregated'] as const,
       active: onlineRlActive,
@@ -720,11 +724,11 @@ export function TrainNewPage() {
     ...ONLINE_RL_PARAMS.map((f) => {
       const cfg = paramCfg(f, onlineRlActive, ONLINE_RL_SCOPE);
       if (f.key === 'orm') {
-        cfg.label = `orm（${t('tf.orm')}；grpo 必须至少一条。规则注册表：${ormRules.orm.join(' ') || '（探测中，可用 accuracy 等内置规则）'}）`;
+        cfg.label = `orm (${t('tf.orm')}; grpo needs at least one. Rule registry: ${ormRules.orm.join(' ') || '(probing, built-in rules such as accuracy are usable)'})`;
       } else if (f.key === 'prm') {
-        cfg.label = `prm（${t('tf.prm')}；可选，可与 orm 并存）`;
+        cfg.label = `prm (${t('tf.prm')}; optional, can coexist with orm)`;
       } else if (f.key === 'vllm_gpu_memory_utilization') {
-        cfg.label = 'vllm_gpu_memory_utilization（colocate 下 vLLM 占卡显存比例；默认 0.9 会挤爆共卡训练，建议 0.5）';
+        cfg.label = 'vllm_gpu_memory_utilization (fraction of card memory vLLM takes under colocate; the default 0.9 starves co-located training, 0.5 is recommended)';
       }
       return cfg;
     }),
@@ -744,7 +748,7 @@ export function TrainNewPage() {
       paramCfg(
         field,
         (v) => v.task_type === 'rl' && algos.includes(v.rl_type ?? ''),
-        `task_type=rl 且 rl_type ∈ {${algos.join('/')}}`,
+        `task_type=rl and rl_type in {${algos.join('/')}}`,
       ),
     ),
   ];
@@ -1211,7 +1215,7 @@ export function TrainNewPage() {
       sections={cliSections}
       onSubmit={() => submit()}
       assistantAutoOpen={Boolean(prefill?.context)}
-      assistantIntro={prefill?.context ? prefillIntro('训练', prefill) : undefined}
+      assistantIntro={prefill?.context ? prefillIntro('train', prefill) : undefined}
       assistantConv={prefill?.context?.conv}
       assistantModel={prefill?.context?.model}
     />

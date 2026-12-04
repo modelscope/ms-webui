@@ -398,7 +398,7 @@ export function DeployNewPage() {
         },
       ]}
       assistantAutoOpen={Boolean(prefill?.context)}
-      assistantIntro={prefill?.context ? prefillIntro('部署', prefill) : undefined}
+      assistantIntro={prefill?.context ? prefillIntro('deploy', prefill) : undefined}
       assistantConv={prefill?.context?.conv}
       assistantModel={prefill?.context?.model}
     />

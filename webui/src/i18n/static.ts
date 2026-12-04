@@ -24,6 +24,11 @@ export function setCurrentLocale(l: Locale): void {
   currentLocale = l;
 }
 
+/** Read the locale mirror: for data overlays outside the component tree (e.g. registry doc translations) that pick a language without going through a MessageKey */
+export function getCurrentLocale(): Locale {
+  return currentLocale;
+}
+
 /* AI reply-language directive: a system injection block that makes the model reply in the UI language, shared by every turn assembly site (PageAssistant / aiAssist / ChatPage / turnEngine wake turns). Written in the target language itself (strongest constraint on the model); not UI copy and not routed through i18n keys. Lives in this pure static module so the node side (wake turns) can import it. The exclusion clause for code/commands/param names exists because without it the model translates them into Chinglish or Chinese transliterations and quoted logs no longer match. */
 export function replyLanguageSystem(locale: Locale): string {
   return locale === 'en'

@@ -346,7 +346,7 @@ export function ExportNewPage() {
         },
       ]}
       assistantAutoOpen={Boolean(prefill?.context)}
-      assistantIntro={prefill?.context ? prefillIntro('导出', prefill) : undefined}
+      assistantIntro={prefill?.context ? prefillIntro('export', prefill) : undefined}
       assistantConv={prefill?.context?.conv}
       assistantModel={prefill?.context?.model}
     />

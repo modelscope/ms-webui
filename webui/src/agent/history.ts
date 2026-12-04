@@ -52,13 +52,13 @@ export function estimateTokens(messages: ChatMessage[]): number {
 
 /** Text form of one message in the summary transcript (chain of thought excluded: summaries want conclusions, not process) */
 function serializeForSummary(m: ChatMessage): string {
-  if (m.role === 'user') return `[用户] ${m.content}${m.images?.length ? `（附图 ${m.images.length} 张）` : ''}`;
-  if (m.role === 'tool') return `[工具结果] ${m.content}`;
+  if (m.role === 'user') return `[user] ${m.content}${m.images?.length ? ` (${m.images.length} image(s) attached)` : ''}`;
+  if (m.role === 'tool') return `[tool result] ${m.content}`;
   if (m.toolCalls?.length) {
-    const calls = m.toolCalls.map((c) => `${c.name}(${c.arguments})`).join('、');
-    return `[助手|调用工具] ${calls}${m.content ? `\n[助手] ${m.content}` : ''}`;
+    const calls = m.toolCalls.map((c) => `${c.name}(${c.arguments})`).join(', ');
+    return `[assistant | tool calls] ${calls}${m.content ? `\n[assistant] ${m.content}` : ''}`;
   }
-  return `[助手] ${m.content}`;
+  return `[assistant] ${m.content}`;
 }
 
 /** Deterministic pruning before any model call (no summary request involved): tool results before the compression cut point (outside the recent window) longer than PRUNE_MIN_CHARS shrink to their head plus a refetch pointer. Once a turn scrolls out of the recent window, its large tool results are otherwise re-sent in full on every later turn (a 50k-char file read stays 50k chars until the compress threshold is hit, which under a 100K setting may never happen); the model has already read them, and the pointer tells it how to get details back. Short conversations (nothing before the cut point) are untouched. Only the outgoing request body changes - persistence and rendering are verbatim (the caller appends tool results itself). */
@@ -69,7 +69,7 @@ function pruneToolResults(dialogue: ChatMessage[], before: number): ChatMessage[
     if (i >= before || m.role !== 'tool' || m.content.length <= PRUNE_MIN_CHARS) return m;
     return {
       ...m,
-      content: `${m.content.slice(0, PRUNE_KEEP_CHARS)}\n…（较早的工具结果已省略约 ${m.content.length - PRUNE_KEEP_CHARS} 字符；完整内容在对话记录里，可用读取工具带 offset/limit 重新获取）`,
+      content: `${m.content.slice(0, PRUNE_KEEP_CHARS)}\n…(an earlier tool result, about ${m.content.length - PRUNE_KEEP_CHARS} more characters omitted; the full content is in the conversation record and can be fetched again with a read tool using offset/limit)`,
     };
   });
 }
@@ -172,9 +172,9 @@ export function removeSummaries(convId: string): void {
 }
 
 const SUMMARIZER_SYSTEM =
-  '你是对话摘要器。把给定的对话记录（可能已含上一版摘要）压缩成一份供后续对话使用的要点摘要：' +
-  '用户的目标与约束、已经确定的决定与参数、关键数据与数字、工具操作的结果、尚未完成的事项。' +
-  '保留对继续对话有用的细节，丢弃寒暄与过程性内容。直接输出摘要正文，不要任何前缀说明。';
+  'You are a conversation summarizer. Compress the given conversation transcript (it may already contain a previous summary) into a bullet-point summary for the following conversation: ' +
+  'the user\'s goals and constraints, decisions and parameters already settled, key data and numbers, the results of tool operations, and unfinished business. ' +
+  'Keep the details useful for continuing the conversation and drop pleasantries and process chatter. Write the summary in the same language as the conversation. Output the summary body directly, without any preamble.';
 
 /** Compression entry: returns unchanged below the threshold; above it, summarizes dialogue[0..cut) into one system message (cut is the cut point after windowing; long conversations catch up over several rounds). On summary failure it degrades to 'truncation notice + recent window' instead of the full history - the full history would blow the per-turn budget and leave truncation spinning every round. */
 export async function compressHistory(opts: {
@@ -207,7 +207,7 @@ export async function compressHistory(opts: {
   /* Cut point equals covered = cache hit, summary content needs no update */
   if (covered === k && prevSummary) {
     return [
-      { role: 'system', content: `此前对话的要点摘要：\n${prevSummary}` },
+      { role: 'system', content: `Summary of the earlier conversation:\n${prevSummary}` },
       ...outgoing.slice(k),
     ];
   }
@@ -227,7 +227,7 @@ export async function compressHistory(opts: {
   }
 
   const transcript = [
-    ...(prevSummary ? [`[上一版摘要]\n${prevSummary}`] : []),
+    ...(prevSummary ? [`[Previous summary]\n${prevSummary}`] : []),
     ...dialogue.slice(covered, cut).map(serializeForSummary),
   ].join('\n\n');
 
@@ -236,7 +236,7 @@ export async function compressHistory(opts: {
     {
       role: 'system',
       content:
-        '此前对话较长，较早已从本回合截断以守住上下文预算（完整原文在对话记录里；重要结论请写入文件而不是依赖历史回看）。',
+        'The earlier part of this conversation was truncated to stay within the context budget (the full verbatim is in the conversation record; write important conclusions to files instead of relying on looking back at the history).',
     },
     ...outgoing.slice(cut),
   ];
@@ -277,7 +277,7 @@ export async function compressHistory(opts: {
       }
       saveSummary(convId, modelId, { summary, covered: cut });
       return [
-        { role: 'system', content: `此前对话的要点摘要：\n${summary}` },
+        { role: 'system', content: `Summary of the earlier conversation:\n${summary}` },
         ...outgoing.slice(cut),
       ];
     }

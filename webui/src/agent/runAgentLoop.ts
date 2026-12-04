@@ -4,6 +4,7 @@ import { streamChat, type ChatMessage, type DeltaParts, type ToolCall } from '..
 import { MAX_TOOL_ROUNDS } from './builtin';
 import { CONTEXT_RESERVE_TOKENS, DEFAULT_CONTEXT_TOKENS, estimateTokens, recordPromptTokens } from './history';
 import { executeToolCall, toolSchemas, type AgentTool, type ToolContext } from './tools';
+import { tStatic } from '../i18n/static';
 
 /** Common core of the agent loop: executes tool calls issued by the model, feeds results back and continues until the model stops calling or the round cap is hit. Extracted from ChatPage and shared by every page assistant. The loop maintains the history sent to the model (locally accumulated); the message stream (rendering + persistence) is advanced by the caller through events callbacks, so each consumer keeps its own message shape. The assistant message accumulates incrementally via onAssistantStart + onDelta; the full shape only enters history. Tool results go through onToolResult; presentation (message card, action card) is the caller's choice. */
 
@@ -57,18 +58,18 @@ function trimHistoryForBudget(
   let trimmed = 0;
   for (let i = 0; i < out.length && estimateTokens(out) > budgetTokens; i++) {
     const m = out[i];
-    /* Already-truncated results are not truncated again (head/tail of head/tail would leave only the note) */
-    if (m.role !== 'tool' || m.content.length <= TRIM_MIN_CHARS || m.content.includes('预算截短：')) continue;
+    /* Already-truncated results are not truncated again (head/tail of head/tail would leave only the note). The legacy zh marker is still recognized so old persisted sessions are not re-trimmed. */
+    if (m.role !== 'tool' || m.content.length <= TRIM_MIN_CHARS || m.content.includes('budget trim:') || m.content.includes('预算截短：')) continue;
     const head = m.content.slice(0, 1200);
     const tail = m.content.slice(-800);
     out[i] = {
       ...m,
-      content: `${head}\n…（预算截短：中段约 ${m.content.length - head.length - tail.length} 字符已省略，完整内容在对话记录里，可用读取工具带 offset/limit 重新获取）\n${tail}`,
+      content: `${head}\n…(budget trim: about ${m.content.length - head.length - tail.length} characters in the middle omitted; the full content is in the conversation record and can be fetched again with a read tool using offset/limit)\n${tail}`,
     };
     trimmed += 1;
   }
   if (trimmed) {
-    notice(`⚠ 单回合上下文接近模型上限，已截短 ${trimmed} 条较早的工具结果（保头尾，中段省略）；后续产出请精简，重要结论写进文件而不是依赖历史回看。`);
+    notice(tStatic('agent.noticeTrim', { n: trimmed }));
   }
   return out;
 }
@@ -133,19 +134,17 @@ export async function runAgentLoop(opts: AgentLoopOptions): Promise<void> {
         break;
       }
       /* Explicit reporting of truncation and empty rounds: they no longer masquerade as natural endings. Zero body output (thinking ate the budget, still truncated after retry) reports an error and terminates - thinking is kept in the folding block; with partial output, append a notice and wrap up normally (truncation with toolCalls still executes; broken params are caught by the JSON-parse-failure feedback). */
-      const budget = roundMaxTokens !== undefined ? `（max_tokens=${roundMaxTokens}）` : '';
+      const budget = roundMaxTokens !== undefined ? tStatic('agent.budgetSuffix', { n: roundMaxTokens }) : '';
       /* Record this round's tool state first: none of the break paths below (truncation/empty round/natural final round) may leave the previous round's value behind */
       lastHadTools = toolCalls.length > 0;
       if (finishReason === 'length' && !toolCalls.length && !acc) {
-        events.onError(
-          `⚠ 本轮思维链耗尽了回复长度${budget}，没有产出正文（思考过程保留在上方折叠块）。重发一次通常即可。`,
-        );
+        events.onError(tStatic('agent.noticeReasoningLength', { budget }));
         break;
       }
       if (finishReason === 'length') {
-        events.onNotice?.(`⚠ 本轮回复被回复长度上限${budget}截断，以上内容可能不完整。`);
+        events.onNotice?.(tStatic('agent.noticeReplyTruncated', { budget }));
       } else if (!toolCalls.length && !acc && !accReasoning) {
-        events.onError('⚠ 模型本轮没有输出（上游返回了空流，偶发）。重发一次即可。');
+        events.onError(tStatic('agent.noticeEmpty'));
         break;
       }
       /* Stopped or natural final round: no further rounds; on stop, received deltas stay in the tail message */
@@ -161,7 +160,7 @@ export async function runAgentLoop(opts: AgentLoopOptions): Promise<void> {
       for (const call of toolCalls) {
         /* Stop semantics: a tool already executing runs to completion (cutting a write mid-way is worse), but the unstarted ones in the same batch no longer run - a placeholder result keeps tool_calls and tool messages paired (a dangling tool_call makes the continuation request rejected under the OpenAI protocol). */
         const result = opts.signal?.aborted
-          ? '（用户已停止本回合，该工具未执行）'
+          ? '(the user stopped this turn, the tool was not executed)'
           : await executeToolCall(tools, call, ctx);
         history = [...history, { role: 'tool', content: result, toolCallId: call.id }];
         events.onToolResult(call, result);
@@ -178,6 +177,6 @@ export async function runAgentLoop(opts: AgentLoopOptions): Promise<void> {
   }
   /* Round cap reached while the last round still carries tool calls: results were fed back but the model has no final summarizing round, which looks like a silent stop mid-way. Like truncation/empty-round onError, it must be reported explicitly. */
   if (lastHadTools && !opts.signal?.aborted) {
-    events.onNotice?.(`⚠ 单回合工具轮次已达上限（${maxRounds}），工具结果已回喂但模型没有收尾总结；重发一句话即可继续。`);
+    events.onNotice?.(tStatic('agent.noticeMaxRounds', { n: maxRounds }));
   }
 }

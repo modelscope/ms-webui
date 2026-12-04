@@ -44,26 +44,26 @@ export async function executeToolCall(
   try {
     args = JSON.parse(call.arguments || '{}') as Record<string, unknown>;
   } catch {
-    /* Most common cause is insufficient max_tokens: long content is cut mid-write, leaving invalid JSON. Feed the cause and the way out back to the model: write in shorter chunks or ask the user to raise the reply length; attach the argument tail, not the full text (feeding the full text only burns tokens again). */
+    /* Most common cause is insufficient max_tokens: long content is cut mid-write, leaving invalid JSON. Feed the cause and the way out back to the model: write in shorter chunks; attach the argument tail, not the full text (feeding the full text only burns tokens again). */
     const tail = (call.arguments ?? '').slice(-120);
     return [
-      '参数不是合法 JSON（常见成因：回复长度（max_tokens）不够，参数写一半被截断）。',
-      '对策：把内容拆短分次写入（先写前半，再用 edit_file 或追加方式续写），或提示用户在输入框配置里调大"回复长度"。',
-      `收到的参数尾部: …${tail}`,
+      'Arguments are not valid JSON (usual cause: the output was cut mid-write because max_tokens ran out).',
+      'Fix: split the content into smaller chunks and write them one at a time (first half, then continue with edit_file or an append), or ask the user to retry.',
+      `Tail of the received arguments: …${tail}`,
     ].join('\n');
   }
   const tool = tools.find((t) => t.schema.function.name === call.name);
   /* Name the cause and list the real tool surface of this turn so the model can tell a typo/doc example from a genuinely unmounted tool. The capsule hint only applies to page sessions; server research turns already mount the full set. */
   if (!tool)
     return [
-      `未知工具: ${call.name}（本轮没有挂载它）。`,
-      `本轮可用工具：${tools.map((t) => t.schema.function.name).join('、') || '（无）'}。`,
-      '名字不在上面就是笔误或来自文档示例，换用列表里的工具；若缺文件/shell/脚本类工具：页面会话需输入框上方"代码"胶囊开启后重发，服务端 Auto Research 回合已挂全套工具、不存在此问题。',
+      `Unknown tool: ${call.name} (not mounted in this turn).`,
+      `Tools available in this turn: ${tools.map((t) => t.schema.function.name).join(', ') || '(none)'}.`,
+      'If the name is not in the list above it is a typo or came from a doc example: switch to a listed tool. If file/shell/script tools are missing: in a page session the user must enable the "Code" capsule above the input box and resend; server-side Auto Research turns already mount the full set.',
     ].join('\n');
 
   try {
     return await tool.execute(args, ctx);
   } catch (e) {
-    return `工具执行失败: ${String(e)}`;
+    return `Tool execution failed: ${String(e)}`;
   }
 }

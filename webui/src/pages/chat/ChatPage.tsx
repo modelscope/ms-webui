@@ -476,18 +476,31 @@ function ChatColumn({
 }
 
 /* Fixed prefixes of wakeup event messages, kept in sync with the composing side (the script pump and the research pump's composeWakeupMessage). Still a user-role entry in model history (protocol constraint); the renderer uses the prefix only to choose the display form */
-const SCRIPT_EVENT_PREFIX = '[脚本事件]';
-const RESEARCH_EVENT_PREFIX = '[Auto Research 唤醒]';
+const escapeRegExp = (s: string) => s.replace(/[.*+?^${}()|[\]\\]/g, '\\$&');
+const SCRIPT_EVENT_PREFIX = '[Script event]';
+const RESEARCH_EVENT_PREFIX = '[Auto Research wakeup]';
+/* Prefixes of wakeup messages composed before the prompts switched to English: still present in stored history and must keep rendering as event cards */
+const LEGACY_SCRIPT_EVENT_PREFIX = '[脚本事件]';
+const LEGACY_RESEARCH_EVENT_PREFIX = '[Auto Research 唤醒]';
 
 function isWakeEvent(text: string): boolean {
-  return text.startsWith(SCRIPT_EVENT_PREFIX) || text.startsWith(RESEARCH_EVENT_PREFIX);
+  return [SCRIPT_EVENT_PREFIX, RESEARCH_EVENT_PREFIX, LEGACY_SCRIPT_EVENT_PREFIX, LEGACY_RESEARCH_EVENT_PREFIX].some((p) =>
+    text.startsWith(p),
+  );
 }
 
 /** Wakeup event card: a centered system notification with no avatar or user slot; the body shows the log tail in small monospace text */
 function WakeEventCard({ text, trCtx }: { text: string; trCtx: PanelTrCtx | null }) {
   const { t } = useT();
-  const script = text.startsWith(SCRIPT_EVENT_PREFIX);
-  const body = text.replace(script ? SCRIPT_EVENT_PREFIX : RESEARCH_EVENT_PREFIX, '').trim();
+  const script = text.startsWith(SCRIPT_EVENT_PREFIX) || text.startsWith(LEGACY_SCRIPT_EVENT_PREFIX);
+  const body = text
+    .replace(
+      script
+        ? new RegExp(`^(${escapeRegExp(SCRIPT_EVENT_PREFIX)}|${escapeRegExp(LEGACY_SCRIPT_EVENT_PREFIX)})`)
+        : new RegExp(`^(${escapeRegExp(RESEARCH_EVENT_PREFIX)}|${escapeRegExp(LEGACY_RESEARCH_EVENT_PREFIX)})`),
+      '',
+    )
+    .trim();
   /* Display-layer translation: the stored body is the scheduling instruction for the model (user role, not translated in history), but the card is an event notification for the user, so its body follows the UI language (tracebacks keep the original text). trCtx comes from the page top level: the card does not call useTrCtx, avoiding duplicate model-list fetches across cards */
   const bodyTr = useTrMap(body ? [body] : [], trCtx);
   return (
@@ -927,7 +940,7 @@ export function ChatPage() {
       activeConv,
       modelId,
       item.callId,
-      `用户已点击跳转到 ${item.link.to}，表单已按上述参数预填；目标页的 AI 助手会带着这段对话续聊，后续引导交给它。`,
+      `The user clicked "go to view" and navigated to ${item.link.to}; the form is prefilled with the parameters above. The target page's AI assistant continues this conversation - leave the follow-up guidance to it.`,
     );
   };
   /* Later: no navigation, the button stays (still clickable later), and the engine is notified so the suspended turn finishes and the model can keep tuning parameters */
@@ -936,7 +949,7 @@ export function ChatPage() {
       activeConv,
       modelId,
       item.callId,
-      '用户暂未跳转（"前往查看"按钮保留在对话里）；可继续在本对话里调整参数，用户也可能稍后自行前往页面创建。',
+      'The user did not navigate yet (the "go to view" button stays in the conversation); keep tuning the parameters here - the user may also go to the page and create the task later.',
     );
   };
 
@@ -1138,7 +1151,7 @@ export function ChatPage() {
       try {
         const r = await fsTool({ op: 'read', path: 'EXPERIMENTS.md', root: 'workspace', limit: 60 });
         const c = (r.content ?? '').trim();
-        if (c) lessonsSystem = `## 过往实验与踩坑记录（workspace/EXPERIMENTS.md 头部，最新在前；更早的条目用 read_file 读全文件）\n${c}`;
+        if (c) lessonsSystem = `## Past experiments and pitfalls (head of workspace/EXPERIMENTS.md, newest first; read the whole file with read_file for older entries)\n${c}`;
       } catch {
         /* File missing or unreadable: no lessons to inject */
       }

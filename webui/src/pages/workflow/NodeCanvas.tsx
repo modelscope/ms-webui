@@ -48,6 +48,7 @@ import { useT } from '@/i18n';
 import { NODE_TYPES, NODE_W, PORT_TYPES, findPortOf, nodeDefOf, nodeDisplayName, nodeLabel, paramsOf } from './nodeTypes';
 import type { TFn } from './nodeTypes';
 import { ROLE_HINTS } from './registryNodes';
+import { portRoleOf } from './registryDocs';
 import type { GraphEdge, GraphFrame, GraphNode, PortDef } from './nodeTypes';
 
 /** Padding between a frame and its members, so the frame does not hug the nodes */
@@ -64,7 +65,7 @@ function nominalHeight(node: GraphNode): number {
 function roleText(role: string | undefined, t: TFn): string | undefined {
   if (!role) return undefined;
   const key = ROLE_HINTS[role];
-  return key ? t(key) : role;
+  return key ? t(key) : portRoleOf(role);
 }
 
 /** Frame position: with members, wraps their bbox (recomputed each render, follows dragged nodes); without, falls back to manual coordinates, used when all members are deleted or none are declared. */

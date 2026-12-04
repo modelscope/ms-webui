@@ -55,7 +55,7 @@ const GROUP_LABEL: Record<SkillEntry['group'], string> = {
 /** Fallback when description is missing: the first 240 characters of the SKILL.md body (frontmatter stripped) */
 function fallbackDescription(content: string): string {
   const body = content.replace(/^---\n[\s\S]*?\n---\n/, '').trim();
-  return body ? `${body.slice(0, 240)}${body.length > 240 ? '…' : ''}` : '（无描述——读主文档了解用途）';
+  return body ? `${body.slice(0, 240)}${body.length > 240 ? '…' : ''}` : '(no description: read the main doc to learn its purpose)';
 }
 
 /** Assembles the skill list into the system prompt section: indexed on-demand expansion. Each skill injects only one usage line + the list of readable docs; the body is read via the read_skill tool (main doc path like "swift-usage/SKILL.md", long docs in offset/limit windows). Keeps the resident footprint at the ~1k-character level (full-text residency was ~60k characters, about 15k tokens, and permanently ate the context budget); the cap is a runaway guard, not routine truncation. */
@@ -64,25 +64,24 @@ export function buildSkillsSystem(skills: SkillEntry[], maxLength = 120000): str
   const sections = skills.map((s) => {
     const desc = s.description.trim() || fallbackDescription(s.content);
     const docs = [
-      `主文档：${s.name}/SKILL.md`,
+      `Main doc: ${s.name}/SKILL.md`,
       ...(s.files.length
-        ? [`附属深度文档（CLI 全参数、组件、插件、server-client、平台操作等）：${s.files.map((f) => `${s.name}/${f}`).join('、')}`]
+        ? [`Attached in-depth docs (full CLI arguments, components, plugins, server-client, platform operations, etc.): ${s.files.map((f) => `${s.name}/${f}`).join(', ')}`]
         : []),
     ].join('\n');
-    return [`### [${GROUP_LABEL[s.group]}] ${s.name}`, `用途：${desc}`, `可读文档（用 read_skill 工具，长文带 offset/limit 分段）：\n${docs}`].join('\n');
+    return [`### [${GROUP_LABEL[s.group]}] ${s.name}`, `Purpose: ${desc}`, `Readable docs (via the read_skill tool; long docs in offset/limit windows):\n${docs}`].join('\n');
   });
   let text = [
-    '## 附带的技能（skills，索引式按需展开）',
-    '本工作台附带以下技能；上下文里只保留每份的一行用途说明，正文不常驻。',
-    '当前任务命中某份技能的用途描述时，先用 read_skill 读它的主文档',
-    '（path 形如 "swift-usage/SKILL.md"），再按其中指引读附属深度文档——',
-    '回答 swift 用法、插件开发、自定义数据集、ModelScope 平台操作等问题前',
-    '先查对应技能，不要凭记忆或 swift --help 猜测。',
+    '## Bundled skills (indexed, expanded on demand)',
+    'This workbench bundles the skills below; only a one-line purpose per skill stays in the context, the bodies are not resident.',
+    'When the current task matches a skill\'s purpose line, first read its main doc with read_skill',
+    '(path like "swift-usage/SKILL.md"), then follow its guidance to the attached in-depth docs. Before answering questions on swift usage, plugin development, custom datasets or ModelScope platform operations,',
+    'check the matching skill first instead of guessing from memory or swift --help.',
     '',
     ...sections,
   ].join('\n');
   if (text.length > maxLength) {
-    text = `${text.slice(0, maxLength)}\n\n（技能索引过长，已截断；完整清单以工作台文件为准）`;
+    text = `${text.slice(0, maxLength)}\n\n(Skill index too long, truncated; the files in the workbench are the complete list)`;
   }
   return text;
 }

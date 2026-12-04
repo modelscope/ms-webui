@@ -21,7 +21,7 @@ import { webSearchTool } from '../src/agent/builtin';
 import { RESEARCH_GUIDE, researchTools } from '../src/agent/researchTools';
 import { HOME_SYSTEM, homeTools, moduleTaskTools, type CreatedLink } from '../src/agent/taskTools';
 import { listSkills, buildSkillsSystem } from '../src/api/skills';
-import { replyLanguageSystem } from '../src/i18n/static';
+import { replyLanguageSystem, setCurrentLocale } from '../src/i18n/static';
 
 /** Execution-plane dependencies injected by vite.config.ts (avoids importing the config file here) */
 export interface TurnEngineDeps {
@@ -292,7 +292,7 @@ export function createTurnEngine(deps: TurnEngineDeps): TurnEngineHandle {
         if (!isCurrent()) {
           clearInterval(poll);
           pendingPageTools.delete(key);
-          resolve(`页面工具 ${name} 因服务重启被中断，本次操作未完成。`);
+          resolve(`Page tool ${name} was interrupted by a server restart; this operation did not complete.`);
           return;
         }
         /* Consumed by resolvePageTool/abort: stop sampling */
@@ -309,7 +309,7 @@ export function createTurnEngine(deps: TurnEngineDeps): TurnEngineHandle {
       execute: async (args: Record<string, unknown>, ctx: ToolContext) => {
         if (spec.approval) {
           const ok = await ctx.requestApproval(spec.approval.title, spec.approval.reason);
-          if (!ok) return '用户拒绝了本次操作。请继续调整或询问用户意图。';
+          if (!ok) return 'The user rejected this operation. Adjust and retry, or ask the user what they want.';
         }
         return await hangPageTool(conv, bucket, model, spec.name, args);
       },
@@ -384,6 +384,8 @@ export function createTurnEngine(deps: TurnEngineDeps): TurnEngineHandle {
       bucketKey?: string;
     },
   ): Promise<void> => {
+    /* Sync the static locale mirror to the machine UI language: agent tools, approval cards and notices run here (server-side) and read tStatic, which otherwise stays zh. Page turns get their reply-language directive from the client-built system array; this mirror covers the user-facing copy produced inside the loop. */
+    setCurrentLocale(deps.uiLocale());
     const bucket = opts.bucketKey ?? model;
     const key = `${conv}\u0000${bucket}`;
     const turnId = opts.ownedTurnId ?? randomUUID();
@@ -570,7 +572,7 @@ export function createTurnEngine(deps: TurnEngineDeps): TurnEngineHandle {
         /* Wakeup turn assembly: research guide + lessons file + task/action guide + skills index (one-line purpose + read_skill expands the body on demand). Toolset = the full research set (workspace + research + home + standing query tools). */
         const experimentsHead = deps.readExperimentsHead();
         const lessonsSystem = experimentsHead
-          ? `## 过往实验与踩坑记录（workspace/EXPERIMENTS.md 头部，最新在前；更早的条目用 read_file 读全文件）\n${experimentsHead}`
+          ? `## Past experiments and pitfalls (head of workspace/EXPERIMENTS.md, newest first; read the whole file with read_file for older entries)\n${experimentsHead}`
           : '';
         let skillsSystem = '';
         try {
@@ -652,7 +654,7 @@ export function createTurnEngine(deps: TurnEngineDeps): TurnEngineHandle {
         const bucket = key.slice(conv.length + 1).split('\u0000')[0];
         if (buckets.has(bucket)) {
           pendingPageTools.delete(key);
-          entry.resolve(`用户停止了回合，页面工具 ${entry.name} 未执行。`);
+          entry.resolve(`The user stopped the turn; page tool ${entry.name} was not executed.`);
         }
       }
     },

@@ -1238,7 +1238,7 @@ export function WorkflowEditorPage() {
           <NodePalette onAdd={addAtViewCenter} />
           {/* Floating global config panel: persistent top-left entry, collapsible; takes effect when a run is submitted */}
           {panelOpen ? (
-            <div className="border-border bg-card/95 absolute left-56 top-2 z-30 w-72 rounded-xl border p-3 shadow-lg">
+            <div className="border-border bg-card/95 absolute left-56 top-2 z-30 w-96 rounded-xl border p-3 shadow-lg">
               <div className="flex w-full items-center justify-between">
                 <span className="text-foreground text-[13px] font-medium">{t('wf.globalConfig')}</span>
                 <button

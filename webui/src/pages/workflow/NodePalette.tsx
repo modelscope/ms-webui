@@ -5,6 +5,7 @@ import { Search } from 'lucide-react';
 import { Hint } from '@/components/Hint';
 import { Input } from '@/components/ui/input';
 import { CATEGORY_ORDER, NODE_TYPE_LIST, PORT_TYPES, nodeLabel } from './nodeTypes';
+import { portRoleOf } from './registryDocs';
 import type { NodeTypeDef } from './nodeTypes';
 import { useT } from '@/i18n';
 
@@ -66,7 +67,7 @@ function PaletteItem({ def, onAdd }: { def: NodeTypeDef; onAdd: (k: string) => v
     <div className="grid grid-cols-[max-content_1fr] gap-x-2 gap-y-0.5">
       {ps.flatMap((p) => [
         <span key={p.key} className="flex-none">{t(PORT_TYPES[p.type].label)}</span>,
-        <span key={`${p.key}-role`} className="opacity-75">{p.role || '—'}</span>,
+        <span key={`${p.key}-role`} className="opacity-75">{portRoleOf(p.role ?? '') || '—'}</span>,
       ])}
     </div>
   );
