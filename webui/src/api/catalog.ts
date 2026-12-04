@@ -110,6 +110,68 @@ export function modelOption(m: CatalogEntry): { value: string; hint?: string } {
   return { value: m.id, ...(hint ? { hint } : {}) };
 }
 
+/* Remote twinkle-server listings (/api/remote-models, /api/remote-loras). The session token
+   travels in x-swift-api-key (the server never holds it in expo); an empty token sends no header and
+   the server uses its stored credential. `base` is the visitor's server_base_url setting, empty = hub
+   default. The server caches 1h and drops the LoRA listing when a remote run ends. */
+interface RemoteListingOpts {
+  token?: string;
+  base?: string;
+}
+
+async function remoteListing<T extends object>(path: string, opts: RemoteListingOpts): Promise<T & { baseUrl: string }> {
+  const query = new URLSearchParams();
+  if (opts.base?.trim()) query.set('base', opts.base.trim());
+  const qs = query.toString();
+  const token = (opts.token ?? '').trim();
+  const res = await fetch(apiBase() + path + (qs ? `?${qs}` : ''), {
+    ...(token ? { headers: { 'x-swift-api-key': token } } : {}),
+  });
+  const body = (await res.json().catch(() => ({}))) as T & { baseUrl: string; error?: string };
+  if (!res.ok) throw new Error(body.error ?? `HTTP ${res.status}`);
+  return body;
+}
+
+/** Trainable models of the remote server; in expo mode they sit on top of the train page's model dropdown */
+export async function listRemoteModels(opts: RemoteListingOpts = {}): Promise<string[]> {
+  const body = await remoteListing<{ models?: unknown }>('/api/remote-models', opts);
+  return Array.isArray(body.models) ? body.models.map(String) : [];
+}
+
+/** One LoRA training run of this user on the remote server */
+export interface RemoteLora {
+  runId: string;
+  baseModel: string;
+  /** Set once a checkpoint was pushed to ModelScope */
+  hubModelId?: string;
+  hubRevision?: string;
+  checkpoints: Array<{ id: string; uri: string }>;
+}
+
+/** Whether an OpenAI base URL is a twinkle-server gateway: a hub default base or the configured remote server, with or without the /api/v1 prefix (same rule as the server's isTwinkleEndpoint). */
+export function isTwinkleBaseUrl(url: string | undefined, serverBaseUrl?: string | null): boolean {
+  const base = (url ?? '').replace(/\/+$/, '').replace(/\/api\/v1$/, '');
+  if (!base) return false;
+  const session = (serverBaseUrl ?? '').replace(/\/+$/, '').replace(/\/api\/v1$/, '');
+  const roots = ['https://www.modelscope.cn/twinkle', 'https://modelscope.ai/twinkle', ...(session ? [session] : [])];
+  return roots.some((root) => base === root);
+}
+
+/** Remote LoRA checkpoint -> dropdown candidate (the same caption on every page; the hint names the run and the hub id once pushed). Fits both SearchSelect and the plain select. */
+export function remoteLoraOption(l: RemoteLora, c: { id: string; uri: string }): { value: string; label: string; hint?: string } {
+  return {
+    value: c.uri,
+    label: `${l.baseModel.split('/').pop() || l.baseModel}:${c.id}`,
+    hint: [l.runId, l.hubModelId].filter(Boolean).join(' · '),
+  };
+}
+
+/** LoRA checkpoints of the user's remote runs: twinkle:// uris for inference and resume-from, hub ids for anything outside twinkle-server */
+export async function listRemoteLoras(opts: RemoteListingOpts = {}): Promise<{ baseUrl: string; loras: RemoteLora[] }> {
+  const body = await remoteListing<{ loras?: RemoteLora[] }>('/api/remote-loras', opts);
+  return { baseUrl: body.baseUrl, loras: Array.isArray(body.loras) ? body.loras : [] };
+}
+
 /** Dataset entry -> search dropdown candidate (hint shows tags; the fire icon marks datasets flagged important by legacy docs) */
 export function datasetOption(d: CatalogEntry): { value: string; hint?: string } {
   const hint = d.tags.slice(0, 3).join(' · ');

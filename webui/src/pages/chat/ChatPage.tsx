@@ -67,6 +67,8 @@ import {
   moveConvBuckets,
 } from '@/api/turns';
 import { useSettings } from '@/settings/SettingsContext';
+import { useRemoteLoras } from '@/hooks/useRemoteListing';
+import { isTwinkleBaseUrl, remoteLoraOption } from '@/api/catalog';
 import { convTokens, fmtTokens } from '@/lib/tokenStats';
 import { translateHistoryMessages, type PanelTrCtx } from '@/api/translate';
 import { useTrCtx, useTrMap } from '@/hooks/useTrCtx';
@@ -765,9 +767,25 @@ export function ChatPage() {
   const [single, setSingle] = useState('');
   /* Login session and default models: msModelIds marks the models that authenticate with the session token (sent as the x-swift-api-key header on submit). Always empty when logged out: one code path for both modes */
   /* Global (machine-side) settings: the persona prompt is resolved here, default sampling is synced once after load, and the token shares the same origin */
-  const { settings, loaded: settingsLoaded } = useSettings();
+  const { mode: launch, settings, loaded: settingsLoaded } = useSettings();
   const token = settings.msToken;
   const [msModelIds, setMsModelIds] = useState<Set<string>>(new Set());
+  /* twinkle-server connections authenticate with the session token like the MS default models:
+     their LoRA checkpoints live under the visitor's own token (the proxy prefers the header key). */
+  const twinkleIds = useMemo(
+    () => new Set(modelConfigs.filter((c) => isTwinkleBaseUrl(c.baseUrl, settings.serverBaseUrl)).map((c) => c.id)),
+    [modelConfigs, settings.serverBaseUrl],
+  );
+  const needsToken = (modelId: string) => msModelIds.has(modelId) || twinkleIds.has(modelId);
+  /* twinkle-server LoRA of the single-model chat: the user's remote checkpoints (twinkle:// paths;
+     the hub id once pushed). Each turn sends the pick as adapter_uri; needs a credential - the
+     machine-side key in normal mode, the session token in expo. */
+  const [loraUri, setLoraUri] = useState('');
+  const sessionToken = token && token !== '***' ? token : '';
+  const { loras: remoteLoras } = useRemoteLoras(launch !== 'expo' || !!sessionToken, {
+    token: sessionToken,
+    base: settings.serverBaseUrl,
+  });
   /* Current conversation: '' = not started yet (hero state or right after 'New chat'); created when the first message is sent */
   const [activeConv, setActiveConv] = useState('');
   /* The home session list only shows home conversations: PageAssistant sessions carry a page marker and continue in their own page's assistant list */
@@ -842,7 +860,7 @@ export function ChatPage() {
         translateHistoryMessages({
           locale,
           model: m,
-          apiKey: msModelIds.has(m) && token ? token : undefined,
+          apiKey: needsToken(m) && token ? token : undefined,
           msgs,
         }),
       ),
@@ -882,7 +900,7 @@ export function ChatPage() {
   /* Display-layer translation of the embedded research panel title (research goal): trCtx uses the currently selected model (same as the embedded panel); the original is kept when no model is selected */
   const goalTr = useTrMap(
     research?.goal ? [research.goal] : [],
-    single ? { locale, model: single, apiKey: msModelIds.has(single) && token ? token : undefined } : null,
+    single ? { locale, model: single, apiKey: needsToken(single) && token ? token : undefined } : null,
   );
 
   /* Bucket fetch (shared by conversation activation and page visibility restore): the server is the single source of truth; when the local copy is shorter than the server's, the server version is adopted (turns written by wakeup turns while the page was closed and increments lost to dropped SSE frames are filled in here). The component does not remount when the tab becomes visible again, so the fetch must follow visibility */
@@ -952,6 +970,22 @@ export function ChatPage() {
   }, []);
 
   const modelOptions = ids.map((m) => ({ value: m, label: m }));
+  /* LoRA candidates follow the selected model: a LoRA only loads on its own base. A pick that no
+     longer matches the model (switched afterwards) is not sent. */
+  const loraOptions = useMemo(() => {
+    const base = modelConfigs.find((c) => c.id === single)?.model;
+    if (!base) return [];
+    return remoteLoras
+      .filter((l) => l.baseModel === base)
+      .flatMap((l) => [
+        ...l.checkpoints.map((c) => remoteLoraOption(l, c)),
+        /* The pushed copy outlives the server's checkpoint store */
+        ...(l.hubModelId ? [{ value: l.hubModelId, label: l.hubModelId, hint: l.runId }] : []),
+      ]);
+  }, [modelConfigs, single, remoteLoras]);
+  const activeLora = loraOptions.some((o) => o.value === loraUri) ? loraUri : '';
+  /* Radix items reject an empty value: the bare-model entry is this sentinel */
+  const NO_LORA = 'base';
   const columnTurns = (modelId: string): ChatMessage[] => turns[activeConv]?.[modelId] ?? [];
 
   /* Estimated token usage per column of the current conversation: memoized per message so streaming increments only recompute the last message (the only one whose reference changes per frame); history entries are never recalculated. Columns sit side by side in compare mode, so the header numbers compare directly */
@@ -1144,13 +1178,13 @@ export function ChatPage() {
       return false;
     }
     /* Default models authenticate with the session token: without login there are no usable credentials (same rule in both modes) */
-    if (!token && targets.some((x) => msModelIds.has(x))) {
+    if (!token && targets.some((x) => needsToken(x))) {
       toast.error(t('chat.errLoginDefault'));
       return false;
     }
     sending.current = true;
     /* Send the session token when the target columns include an MS login default model (same auth rule as page-side at the engine proxy) */
-    const apiKey = targets.some((x) => msModelIds.has(x)) ? token : undefined;
+    const apiKey = targets.some((x) => needsToken(x)) ? token : undefined;
     /* With no conversation (hero first send / right after 'New chat') create one titled from the first sentence; continuing only refreshes the time */
     const conv = activeConv || `c${Date.now().toString(36)}`;
     if (!activeConv) setActiveConv(conv);
@@ -1243,7 +1277,14 @@ export function ChatPage() {
         ...(apiKey ? { apiKey } : {}),
         /* Master switch: the engine approves every approval in this turn directly (the engine-side equivalent of the former approveOrBypass) */
         ...(noApproval ? { noApproval: true } : {}),
-        sampling: { temperature, topP, maxTokens },
+        /* The LoRA choice is explicit: a pick, or '' for the bare base model over a connection's default LoRA */
+        sampling: {
+          temperature,
+          topP,
+          maxTokens,
+          ...(!compare && activeLora ? { adapterUri: activeLora } : {}),
+          ...(!compare && !activeLora && modelConfigs.find((c) => c.id === single)?.adapterUri ? { adapterUri: '' } : {}),
+        },
       });
       if ('error' in r) {
         toast.error(t('chat.errSubmit'));
@@ -1691,6 +1732,15 @@ export function ChatPage() {
             ) : (
               <div className="flex items-center gap-2">
                 <SelectInput value={single} onChange={switchModel} options={modelOptions} className="w-80" />
+                {/* twinkle-server LoRA: only the remote checkpoints trained on the selected base; the first entry is the bare model */}
+                {loraOptions.length > 0 && (
+                  <SelectInput
+                    value={activeLora || NO_LORA}
+                    onChange={(v) => setLoraUri(v === NO_LORA ? '' : v)}
+                    options={[{ value: NO_LORA, label: t('chat.noLora') }, ...loraOptions]}
+                    className="w-72"
+                  />
+                )}
                 {/* Research status badge doubling as panel toggle: opens an inline research record + event stream inside the chat area */}
                 {research && (
                   <Tooltip>
@@ -1812,7 +1862,7 @@ export function ChatPage() {
                     <IterationsPanel
                       s={view}
                       trCtx={single
-                        ? { locale, model: single, apiKey: msModelIds.has(single) && token ? token : undefined }
+                        ? { locale, model: single, apiKey: needsToken(single) && token ? token : undefined }
                         : null}
                     />
                     <div className="h-3" />
@@ -1820,7 +1870,7 @@ export function ChatPage() {
                     <EventLogPanel
                       s={view}
                       trCtx={single
-                        ? { locale, model: single, apiKey: msModelIds.has(single) && token ? token : undefined }
+                        ? { locale, model: single, apiKey: needsToken(single) && token ? token : undefined }
                         : null}
                     />
                   </>

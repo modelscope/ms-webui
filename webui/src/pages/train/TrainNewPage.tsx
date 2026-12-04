@@ -13,7 +13,8 @@ import { Input } from '@/components/ui/input';
 import { Switch } from '@/components/ui/switch';
 import { Button } from '@/components/ui/button';
 import { MODULES } from '@/theme/modules';
-import { listCatalog, modelOption, datasetOption, listCkptCatalog, ckptOption, useCkptModelField, type CatalogEntry } from '@/api/catalog';
+import { listCatalog, modelOption, datasetOption, listCkptCatalog, ckptOption, remoteLoraOption, useCkptModelField, type CatalogEntry } from '@/api/catalog';
+import { useRemoteLoras, useRemoteModels } from '@/hooks/useRemoteListing';
 import { listPlugins } from '@/api/plugins';
 import { listTrains, startTrain, type TrainTaskInfo, fetchDatasetPreview, fetchModelStructure, listOrmRules, type DatasetPreviewRow, type ModelStructure } from '@/api/train';
 import { listGpus, type GpuInfo } from '@/api/deploy';
@@ -109,10 +110,37 @@ export function TrainNewPage() {
   /* Reward rule-name registry (decides whether an orm/prm entry is a rule name or a model id, i.e. whether it occupies a group) */
   const [ormRules, setOrmRules] = useState<{ orm: string[]; prm: string[] }>({ orm: [], prm: [] });
   const [submitting, setSubmitting] = useState(false);
-  /** Candidate lists: models/datasets (catalog), plugins (registered names in plugins.json) */
-  const [modelOptions, setModelOptions] = useState<SearchOption[]>([]);
+  /** Catalog part of the model candidates (registry + local ckpts); the remote list is merged on top */
+  const [baseModelOptions, setBaseModelOptions] = useState<SearchOption[]>([]);
+  /* Expo: the models the remote twinkle-server can train sit on top of the dropdown, so a visitor
+     picks one without typing. Needs the visitor's token (sent in a header, never stored server-side). */
+  const sessionToken = token && token !== '***' ? token : '';
+  const remoteModels = useRemoteModels(launch === 'expo' && !!sessionToken, {
+    token: sessionToken,
+    base: settings.serverBaseUrl,
+  });
+  const modelOptions = useMemo<SearchOption[]>(() => {
+    if (!remoteModels.length) return baseModelOptions;
+    /* Remote models first; the same id further down the catalog list is dropped */
+    const remote = new Set(remoteModels);
+    return [
+      ...remoteModels.map((id) => ({ value: id, hint: t('tn.remoteModel') })),
+      ...baseModelOptions.filter((o) => !remote.has(o.value)),
+    ];
+  }, [baseModelOptions, remoteModels, t]);
   /* Local training checkpoints: a picked one lands on model/adapters through this hook. */
   const ckptField = useCkptModelField(setModel, (path) => setParam('adapters', path));
+  /* The user's remote LoRA checkpoints: in remote mode the continue-from field lists them (one
+     twinkle:// uri per checkpoint, the hub id once pushed). Needs a credential - the machine-side key
+     in normal mode, the session token in expo. */
+  const { loras: remoteLoras } = useRemoteLoras(params.mode === 'remote' && (launch !== 'expo' || !!sessionToken), {
+    token: sessionToken,
+    base: settings.serverBaseUrl,
+  });
+  const remoteLoraOptions = useMemo<SearchOption[]>(
+    () => remoteLoras.flatMap((l) => l.checkpoints.map((c) => remoteLoraOption(l, c))),
+    [remoteLoras],
+  );
   const [datasetOptions, setDatasetOptions] = useState<SearchOption[]>([]);
   const [pluginOptions, setPluginOptions] = useState<SearchOption[]>([]);
   /* Visual preflight state: model structure and dataset samples are both manually triggered (first use needs hub network/download); gpuList gives the memory estimate its baseline (local GPU memory). Old results are discarded on model/dataset switch. */
@@ -206,7 +234,7 @@ export function TrainNewPage() {
         .catch(() => [] as CatalogEntry[]),
       listCkptCatalog(),
     ]).then(([models, ckpts]) => {
-      setModelOptions([...ckpts.map(ckptOption), ...models.map(modelOption)]);
+      setBaseModelOptions([...ckpts.map(ckptOption), ...models.map(modelOption)]);
       ckptField.setCheckpoints(ckpts);
     });
     listPlugins()
@@ -249,9 +277,11 @@ export function TrainNewPage() {
         }
         /* rl_type is managed by a dedicated selector, not part of the params form surface */
         delete known.rl_type;
-        /* adapters/model_name/model_author are linked fields (not in ALL_PARAMS) and must be merged into known for restore: setParams(known) is a wholesale replace, an earlier setParam would be wiped by batch order. */
-        for (const k of ['adapters', 'model_name', 'model_author'] as const) {
-          if (typeof src.params[k] === 'string' && src.params[k]) known[k] = src.params[k];
+        /* adapters/model_name/model_author and the remote continue-from / push fields are managed outside ALL_PARAMS and must be merged into known for restore: setParams(known) is a wholesale replace, an earlier setParam would be wiped by batch order. */
+        for (const k of ['adapters', 'model_name', 'model_author', 'resume_from_checkpoint', 'resume_only_model', 'push_to_hub'] as const) {
+          const v = src.params[k];
+          if (typeof v === 'string' && v) known[k] = v;
+          else if (v === true) known[k] = true;
         }
         setParams(known);
         setExtraArgs(src.extraArgs ?? '');
@@ -325,10 +355,16 @@ export function TrainNewPage() {
   const changeMode = (next: string) => {
     setParam('mode', next === 'local' ? undefined : next);
     if (next !== 'remote') {
+      /* The remote server address, its key and the twinkle:// LoRA picked for continue-from only
+         exist on that server: a local run could not open any of them */
       setParams((prev) => {
         const cleaned = { ...prev };
         delete cleaned.server_base_url;
         delete cleaned.server_api_key;
+        if (typeof cleaned.resume_from_checkpoint === 'string' && cleaned.resume_from_checkpoint.startsWith('twinkle://')) {
+          delete cleaned.resume_from_checkpoint;
+          delete cleaned.resume_only_model;
+        }
         return cleaned;
       });
     }
@@ -356,6 +392,36 @@ export function TrainNewPage() {
 
   /* Run location drives GPU allocation: local (default) = pick local GPUs / declare card count; ray = declare count only (actual placement by the ray scheduler; local CUDA_VISIBLE_DEVICES doesn't apply); remote (Twinkle Server) = training runs on the remote server, no local GPUs to assign, whole group hidden. */
   const isRemoteMode = params.mode === 'remote';
+  /* remote trains LoRA only (the server rejects the rest on /api/train): the tuner dropdown offers LoRA
+     alone and a tuner carried over from a local/ray form or a template is reset to lora */
+  useEffect(() => {
+    if (isRemoteMode && tuner !== 'lora') setTuner('lora');
+  }, [isRemoteMode, tuner]);
+  /* remote pushes the finished LoRA to ModelScope by default: the recipe uploads the twinkle://
+     checkpoint under {user}/{model}-{time} (the server token names the user), so a visitor of a
+     shared host keeps a durable copy - the twinkle uri alone is only findable while the browser
+     session lasts. Entering remote sets it when unset; leaving remote drops it (local push needs
+     an explicit hub_model_id). */
+  useEffect(() => {
+    setParams((prev) => {
+      if (isRemoteMode) return prev.push_to_hub === undefined ? { ...prev, push_to_hub: true } : prev;
+      if (prev.push_to_hub === undefined) return prev;
+      const { push_to_hub: _drop, ...rest } = prev;
+      return rest;
+    });
+  }, [isRemoteMode]);
+  /* Continue from a remote LoRA: resume_from_checkpoint takes the twinkle:// uri or a hub id typed
+     freely; resume_only_model starts a new run from its weights. A listed pick also fills the base model. */
+  const onPickRemoteLora = (v: string) => {
+    if (v) {
+      setParams((prev) => ({ ...prev, resume_from_checkpoint: v, resume_only_model: true }));
+    } else {
+      setParam('resume_from_checkpoint', undefined);
+      setParam('resume_only_model', undefined);
+    }
+    const hit = remoteLoras.find((l) => l.checkpoints.some((c) => c.uri === v));
+    if (hit) setModel(hit.baseModel);
+  };
   const isRayMode = params.mode === 'ray';
   /* Converge the GPU tier when run mode changes: ray forces cluster, local forces local, and the other tier's leftover selection (card ids/count) is cleared, otherwise invisible stale values leak into the command preview and submission. Depends only on run mode: under local both tiers are freely switchable, and watching gpuSel.mode would immediately snap the user's manual switch to 'declare count' back (making it unclickable). */
   useEffect(() => {
@@ -617,7 +683,7 @@ export function TrainNewPage() {
     { key: 'model', label: t('tn.modelLabel'), value: model, apply: ckptField.onChange },
     { key: 'adapters', label: t('tn.adaptersLabel'), value: String(params.adapters ?? ''), apply: (v) => setParam('adapters', v.trim()) },
     { key: 'dataset', label: t('tn.fDataset'), value: datasets.join(' '), apply: (v) => setDatasets(v.split(/[\s,]+/).filter(Boolean)) },
-    { key: 'tuner', label: t('tn.tunerLabel'), value: tuner, options: ['lora', 'full', 'trainable_tokens'], apply: (v) => setTuner(v as Tuner) },
+    { key: 'tuner', label: t('tn.tunerLabel'), value: tuner, options: isRemoteMode ? ['lora'] : ['lora', 'full', 'trainable_tokens'], apply: (v) => setTuner(v as Tuner) },
     { key: 'external_plugins', label: 'external_plugins（插件文件/目录/hub id，多个用空格分隔）', value: plugins.join(' '), apply: (v) => setPlugins(v.split(/[\s,]+/).filter(Boolean)) },
     /* GPUs and RL placement: the AI only writes two coarse knobs (card ids/count, colocate/disaggregated); parallel_spec/segment string aren't written by it. The existing self-heal chain resets a mismatched segment string to the default allocation when card count or placement changes; fine mesh dimensions stay in the GPU & sharding modal. Without these two, if the AI switches task_type=rl while the pool stays unchanged, validation reports 'N cards exceed M available' and the AI can't fix that (GpuPicker/rlPlacement aren't in its writable surface). */
     {
@@ -930,18 +996,39 @@ export function TrainNewPage() {
               placeholder={MODEL_PLACEHOLDER}
               display={ckptField.display}
               onEditingChange={setModelEditing}
-              /* The registry has 1000+ entries: empty input doesn't pop the full list, search results appear after typing */
-              searchOnly
+              /* The registry has 1000+ entries: without the remote list an empty input doesn't pop the
+                 full list (search results appear after typing); with it the list opens directly */
+              searchOnly={!remoteModels.length}
             />
           </Field>
-          {/* LoRA resume: --adapters points at the checkpoint dir produced by training to continue on top of the original adapter. Params keys are CLI flags (command preview and backend assembly share the source). */}
-          <Field label={t('tn.adaptersLabel')} hint={t('tn.adaptersHint')}>
-            <Input
-              value={String(params.adapters ?? '')}
-              onChange={(e) => setParam('adapters', e.target.value)}
-              placeholder="/root/.trainbench/train/<任务>/output/<run>/checkpoints/checkpoint"
-            />
-          </Field>
+          {isRemoteMode ? (
+            /* Continue from this user's remote LoRA (twinkle:// uri, or a hub id typed freely) */
+            <Field label={t('tn.resumeFromLabel')} hint={t('tn.resumeFromHint')}>
+              <SearchSelect
+                value={String(params.resume_from_checkpoint ?? '')}
+                onChange={onPickRemoteLora}
+                options={remoteLoraOptions}
+                placeholder="twinkle://<run>/<checkpoint>"
+              />
+            </Field>
+          ) : (
+            /* LoRA resume: --adapters points at the checkpoint dir produced by training to continue on top of the original adapter. Params keys are CLI flags (command preview and backend assembly share the source). */
+            <Field label={t('tn.adaptersLabel')} hint={t('tn.adaptersHint')}>
+              <Input
+                value={String(params.adapters ?? '')}
+                onChange={(e) => setParam('adapters', e.target.value)}
+                placeholder="/root/.trainbench/train/<任务>/output/<run>/checkpoints/checkpoint"
+              />
+            </Field>
+          )}
+          {isRemoteMode && (
+            <Field label={t('tn.pushToHubLabel')} hint={t('tn.pushToHubHint')}>
+              <div className="flex h-8 items-center gap-2.5">
+                <Switch checked={params.push_to_hub === true} onCheckedChange={(c) => setParam('push_to_hub', c)} />
+                <span className="text-muted-foreground text-[12px]">{params.push_to_hub === true ? t('tn.switchOn') : t('tn.switchOff')}</span>
+              </div>
+            </Field>
+          )}
           <Field label={t('tn.datasetLabel')} hint={t('tn.datasetHint')}>
             <TagInput
               values={datasets}
@@ -996,11 +1083,11 @@ export function TrainNewPage() {
       title: t('tn.tunerLabel'),
       content: (
         <FieldStack>
-          <Field label="tuner" hint={t('tn.tunerHint')}>
+          <Field label="tuner" hint={isRemoteMode ? t('tn.tunerRemoteHint') : t('tn.tunerHint')}>
             <SelectInput
               value={tuner}
               onChange={(v) => setTuner(v as Tuner)}
-              options={[
+              options={isRemoteMode ? [{ value: 'lora', label: 'LoRA' }] : [
                 { value: 'lora', label: 'LoRA' },
                 { value: 'full', label: t('tn.optFull') },
                 { value: 'trainable_tokens', label: t('tn.optTokens') },

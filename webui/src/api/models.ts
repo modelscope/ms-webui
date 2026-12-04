@@ -14,6 +14,8 @@ export interface ModelConfig {
   apiKey?: string;
   /** Real remote model name */
   model: string;
+  /** twinkle-server LoRA the connection uses by default (twinkle:// path or hub id); a request adapter_uri wins */
+  adapterUri?: string;
   note?: string;
   /** Liveness probe result for local deploy entries (backend probes only entries whose note marks a swift deploy); remote APIs are not probed */
   alive?: boolean;
@@ -316,6 +318,8 @@ export async function streamChat(
     maxTokens?: number;
     tools?: unknown[];
     apiKey?: string;
+    /** twinkle-server LoRA for this request (adapter_uri in the body: twinkle:// path or hub id); the turn engine carries it on its sampling object */
+    adapterUri?: string;
     signal?: AbortSignal;
   },
 ): Promise<{ toolCalls: ToolCall[]; finishReason?: string }> {
@@ -350,6 +354,8 @@ export async function streamChat(
         messages: messages.map(toOpenAiShape),
         stream: true,
         ...(options?.tools ? { tools: options.tools } : {}),
+        /* Always sent once chosen: '' is the bare base model and overrides a connection default */
+        ...(options?.adapterUri !== undefined ? { adapter_uri: options.adapterUri } : {}),
         ...(options?.temperature !== undefined && { temperature: options.temperature }),
         ...(options?.topP !== undefined && { top_p: options.topP }),
         ...(options?.maxTokens !== undefined && { max_tokens: options.maxTokens }),

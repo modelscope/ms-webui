@@ -32,6 +32,8 @@ import {
   AlertDialogTrigger,
 } from '@/components/ui/alert-dialog';
 import { deleteModel, listModels, saveModel, type ModelConfig } from '@/api/models';
+import { useRemoteLoras } from '@/hooks/useRemoteListing';
+import { remoteLoraOption } from '@/api/catalog';
 import { ColorSchemeEditor } from './ColorSchemeEditor';
 
 /** Model config form state: id is read-only when editing an existing model (id is the primary key; renaming means adding a new config) */
@@ -108,6 +110,26 @@ export function SettingsPage() {
   const [models, setModels] = useState<ModelConfig[]>([]);
   const [draft, setDraft] = useState<Draft | null>(null);
   const manualModels = models.filter((m) => m.note !== 'swift 部署');
+  /* Remote LoRA checkpoints (twinkle-server): "add from LoRA list" turns one into a connection to its server's OpenAI endpoint - the base model with adapter_uri. Auth is the machine-side key, so normal mode only (expo keeps models.json read-only anyway). */
+  const sessionToken = settings.msToken && settings.msToken !== '***' ? settings.msToken : '';
+  const { baseUrl: loraServer, loras: remoteLoras } = useRemoteLoras(mode !== 'expo', {
+    token: sessionToken,
+    base: settings.serverBaseUrl,
+  });
+  const loraPicks = remoteLoras.flatMap((l) => l.checkpoints.map((c) => remoteLoraOption(l, c)));
+  const addLoraModel = (uri: string) => {
+    const run = remoteLoras.find((l) => l.checkpoints.some((c) => c.uri === uri));
+    if (!run) return;
+    const gateway = loraServer.replace(/\/+$/, '');
+    setDraft({
+      ...EMPTY_DRAFT,
+      id: `${run.baseModel.split('/').pop() || run.baseModel}:${uri.split('/').pop()}`,
+      baseUrl: gateway.endsWith('/api/v1') ? gateway : `${gateway}/api/v1`,
+      model: run.baseModel,
+      adapterUri: uri,
+      note: 'twinkle LoRA',
+    });
+  };
 
   const refreshModels = useCallback(async () => {
     try {
@@ -505,6 +527,15 @@ export function SettingsPage() {
               <Button size="sm" variant="outline" onClick={() => setDraft({ ...EMPTY_DRAFT })}>
                 <Plus /> {t('md.add')}
               </Button>
+              {loraPicks.length > 0 && (
+                <SelectInput
+                  value=""
+                  onChange={addLoraModel}
+                  options={loraPicks}
+                  placeholder={t('md.addFromLora')}
+                  className="h-8 w-56"
+                />
+              )}
             </div>
           )}
           {draft && (
@@ -545,6 +576,12 @@ export function SettingsPage() {
                     hint={t('md.noteHint')}
                     value={draft.note ?? ''}
                     onChange={(v) => setDraft({ ...draft, note: v })}
+                  />
+                  <Field
+                    label={t('md.adapterUri')}
+                    hint={t('md.adapterUriHint')}
+                    value={draft.adapterUri ?? ''}
+                    onChange={(v) => setDraft({ ...draft, adapterUri: v.trim() || undefined })}
                   />
                 </div>
                 <div className="flex justify-end gap-2">

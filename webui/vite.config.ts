@@ -9,10 +9,11 @@ import { join, resolve, sep, dirname, extname, relative } from 'node:path';
 import { Readable } from 'node:stream';
 import { StringDecoder } from 'node:string_decoder';
 import { readFileSync, writeFileSync, appendFileSync, renameSync, rmSync, statfsSync, mkdirSync, existsSync, readdirSync, statSync, realpathSync, createReadStream, openSync, readSync, closeSync } from 'node:fs';
+import { type ServerResponse } from 'node:http';
 import { createInterface } from 'node:readline';
 import { spawn, spawnSync, type ChildProcess } from 'node:child_process';
 import { connect, createServer } from 'node:net';
-import { randomUUID } from 'node:crypto';
+import { createHash, randomUUID } from 'node:crypto';
 import { createTurnEngine, type TurnEngineHandle } from './server/turnEngine';
 import { composeWakeupMessage, composeScriptWakeupMessage } from './src/agent/wakeup';
 import type { ChatMessage } from './src/api/models';
@@ -25,6 +26,8 @@ interface StoredModel {
   baseUrl: string;
   apiKey?: string;
   model: string;
+  /** twinkle-server LoRA used by default (twinkle:// path or hub id); a request adapter_uri wins */
+  adapterUri?: string;
   note?: string;
 }
 
@@ -1742,8 +1745,16 @@ function remoteEndpointPref(): { baseUrl: string; apiKey: string } {
 }
 
 /* Default twinkle-server endpoint: follows the hub (ms = China site, hf = international site), read through the same priority chain as hubMode so switching hub changes the endpoint without restart. A value explicitly set in settings takes priority; this is only the fallback. */
+const TWINKLE_BASES = { ms: 'https://www.modelscope.cn/twinkle', hf: 'https://modelscope.ai/twinkle' } as const;
 function twinkleDefaultBase(): string {
-  return hubMode() === 'hf' ? 'https://modelscope.ai/twinkle' : 'https://www.modelscope.cn/twinkle';
+  return TWINKLE_BASES[hubMode() === 'hf' ? 'hf' : 'ms'];
+}
+
+/** Whether an OpenAI base URL is a twinkle-server gateway: the hub default base or the configured remote server, each with or without the /api/v1 prefix. Those endpoints take the remote-training credential (server key or MS token) and the adapter_uri LoRA field. */
+function isTwinkleEndpoint(baseUrl: string): boolean {
+  const base = baseUrl.replace(/\/+$/, '');
+  const roots = [...Object.values(TWINKLE_BASES), remoteEndpointPref().baseUrl.replace(/\/+$/, '')].filter(Boolean);
+  return roots.some((root) => base === root || base.startsWith(`${root}/api/v1`));
 }
 
 /** Effective remote endpoint of a task: task-level server_* params override the global preference, which overrides the hub default; null when not remote */
@@ -1798,6 +1809,80 @@ async function assertRemoteEndpointReachable(baseUrl: string): Promise<void> {
 function twinkleApiBase(baseUrl: string): string {
   const base = baseUrl.replace(/\/+$/, '');
   return base.endsWith('/api/v1') ? base : `${base}/api/v1`;
+}
+
+/* Read-only twinkle-server listings shared by the frontend (trainable models, LoRA checkpoints).
+   Cached 1h per (listing, endpoint, token hash): every request within the hour shares one answer
+   and the server is not asked on each page open. Failures are never cached; concurrent requests
+   for the same key share one in-flight call. The LoRA listing is dropped whenever a remote
+   training run ends, so a finished run is listed right away. */
+const REMOTE_CALL_TTL_MS = 60 * 60 * 1000;
+const remoteCallCache = new Map<string, { value: unknown; expires: number }>();
+const remoteCallInflight = new Map<string, Promise<unknown>>();
+
+async function cachedRemoteCall<T>(key: string, load: () => Promise<T>): Promise<T> {
+  const hit = remoteCallCache.get(key);
+  if (hit && hit.expires > Date.now()) return hit.value as T;
+  const pending = remoteCallInflight.get(key);
+  if (pending) return pending as Promise<T>;
+  const task = load();
+  remoteCallInflight.set(key, task);
+  try {
+    const value = await task;
+    /* Prune expired entries on each write so the map stays bounded across many visitors */
+    for (const [k, v] of remoteCallCache) if (v.expires <= Date.now()) remoteCallCache.delete(k);
+    remoteCallCache.set(key, { value, expires: Date.now() + REMOTE_CALL_TTL_MS });
+    return value;
+  } finally {
+    remoteCallInflight.delete(key);
+  }
+}
+const remoteCallKey = (baseUrl: string, apiKey: string, listing: string) =>
+  `${listing}\n${baseUrl}\n${createHash('sha256').update(apiKey).digest('hex')}`;
+
+/** Models the remote twinkle-server can train (get_server_capabilities -> supported_models[].model_name) */
+function fetchRemoteModels(baseUrl: string, apiKey: string): Promise<string[]> {
+  return cachedRemoteCall(remoteCallKey(baseUrl, apiKey, 'models'), async () => {
+    const data = await twinkleServerFetch({ baseUrl, apiKey }, '/twinkle/get_server_capabilities');
+    const items = Array.isArray(data.supported_models) ? (data.supported_models as Array<Record<string, unknown>>) : [];
+    return items.map((m) => String(m.model_name ?? '').trim()).filter(Boolean);
+  });
+}
+
+/** One LoRA training run of this visitor on the remote server */
+interface RemoteLora {
+  runId: string;
+  baseModel: string;
+  /* Set once a checkpoint was pushed to ModelScope (swift recipe push or upload_to_hub) */
+  hubModelId?: string;
+  hubRevision?: string;
+  checkpoints: Array<{ id: string; uri: string }>;
+}
+
+/** LoRA checkpoints of the visitor's remote runs: each run's checkpoints as twinkle:// uris, plus the hub id once pushed. The server lists runs per token, so a visitor only sees their own. */
+function fetchRemoteLoras(baseUrl: string, apiKey: string): Promise<RemoteLora[]> {
+  return cachedRemoteCall(remoteCallKey(baseUrl, apiKey, 'loras'), async () => {
+    const endpoint = { baseUrl, apiKey };
+    const data = await twinkleServerFetch(endpoint, '/twinkle/training_runs?limit=100');
+    const runs = (Array.isArray(data.training_runs) ? data.training_runs : []) as Array<Record<string, unknown>>;
+    const lists = await Promise.all(runs.map((r) => serverTrainingCheckpoints(endpoint, String(r.training_run_id ?? '')).catch(() => [])));
+    return runs.flatMap((r, i) => {
+      const metadata = (r.user_metadata ?? {}) as Record<string, unknown>;
+      const hubModelId = String(metadata.hub_model_id ?? '').trim();
+      return [{
+        runId: String(r.training_run_id ?? ''),
+        baseModel: String(r.base_model ?? ''),
+        ...(hubModelId ? { hubModelId } : {}),
+        ...(metadata.hub_revision ? { hubRevision: String(metadata.hub_revision) } : {}),
+        checkpoints: lists[i].map((c) => ({ id: c.name, uri: c.path })),
+      }];
+    }).filter((run) => run.checkpoints.length > 0);
+  });
+}
+
+/** A remote run that just ended saved a checkpoint the LoRA listing does not hold yet: drop every visitor's copy (one cheap re-list per finished run beats a 1h blind spot). */
+function invalidateRemoteLoras(): void {
+  for (const key of remoteCallCache.keys()) if (key.startsWith('loras\n')) remoteCallCache.delete(key);
 }
 
 /** Server API call with endpoint auth; non-2xx responses put the status code and body into the thrown error (visible in logs) */
@@ -1925,6 +2010,7 @@ function runTrainTask(task: TrainTask): void {
       task.status = 'failed';
       pushTrainLog(task, `[TrainBench] 训练失败 (exit ${code ?? -1})`);
     }
+    invalidateRemoteLoras();
     /* On terminal state, appends the produced checkpoint list to the lineage (used for resume) */
     writeTrainLineage(task);
   });
@@ -3484,6 +3570,7 @@ function adoptTrainTick(): void {
       /* No exit_code file: exited during a TrainBench shutdown window before the callback could run */
     }
     task.pid = undefined;
+    invalidateRemoteLoras();
     if (exitCode === 0) {
       task.status = 'done';
       pushTrainLog(task, '[TrainBench] 训练完成');
@@ -4829,6 +4916,45 @@ function swiftApiPlugin(): Plugin {
         res.end(JSON.stringify({ hub: hubMode(), locked: hubEnvLocked() }));
       });
 
+      /* Remote twinkle-server listings share one credential and endpoint resolution. Token: the
+         visitor's x-swift-api-key header (expo keeps tokens in the browser), else the machine-side key
+         (normal mode). Endpoint: the caller's server_base_url (query `base`, honored only together
+         with a header token - the machine-side key must never be forwarded to a caller-chosen URL) >
+         settings serverBaseUrl > hub default (ms/hf), the same chain as remote training.
+         400 without a credential, 502 on an upstream error. */
+      const remoteListing = (
+        load: (endpoint: { baseUrl: string; apiKey: string }) => Promise<Record<string, unknown>>,
+      ) =>
+        async (req: { headers: Record<string, string | string[] | undefined>; url?: string }, res: ServerResponse) => {
+          res.setHeader('Content-Type', 'application/json');
+          try {
+            /* '***' is the display mask, never a credential */
+            const headerKey = String(req.headers['x-swift-api-key'] ?? '').trim();
+            const visitorKey = headerKey === MASK ? '' : headerKey;
+            const callerBase = visitorKey ? (new URL(req.url ?? '', 'http://localhost').searchParams.get('base') ?? '').trim() : '';
+            const endpoint = effectiveRemoteEndpoint({ params: { mode: 'remote', server_base_url: callerBase, server_api_key: visitorKey } });
+            if (!endpoint?.apiKey) {
+              res.statusCode = 400;
+              res.end(JSON.stringify({ error: 'no credential: send x-swift-api-key or configure an MS token' }));
+              return;
+            }
+            res.end(JSON.stringify({ baseUrl: endpoint.baseUrl, ...(await load(endpoint)) }));
+          } catch (e) {
+            res.statusCode = 502;
+            res.end(JSON.stringify({ error: String(e instanceof Error ? e.message : e) }));
+          }
+        };
+
+      /* Trainable models: GET /api/remote-models -> { models, baseUrl } */
+      server.middlewares.use('/api/remote-models', remoteListing(async (ep) => ({
+        models: await fetchRemoteModels(ep.baseUrl, ep.apiKey),
+      })));
+
+      /* LoRA checkpoints of the visitor's remote runs: GET /api/remote-loras -> { loras, baseUrl } */
+      server.middlewares.use('/api/remote-loras', remoteListing(async (ep) => ({
+        loras: await fetchRemoteLoras(ep.baseUrl, ep.apiKey),
+      })));
+
       /* Home page default models: GET /api/ms-models -> { models, default, source }. Callable in both modes (not consumed by the frontend in normal mode); returns an empty list when dolphin is unreachable. */
       server.middlewares.use('/api/ms-models', async (_req, res) => {
         try {
@@ -5393,6 +5519,16 @@ function expoWorkflowBlocked(graph: { resource?: { mode?: unknown; cluster_addre
     || (mode === 'cluster' && !String(resource?.cluster_address ?? '').trim());
 }
 
+/* remote resources train LoRA only (same rule as remote training on /api/train): model nodes declared with
+   train_type=full on a remote graph are rejected by name. trainable_tokens does not exist on the canvas. */
+function remoteFullParamNodes(graph: { resource?: { mode?: unknown }; nodes?: Array<{ type?: unknown; id?: unknown; params?: unknown }> }): string[] {
+  if (String(graph?.resource?.mode ?? 'local') !== 'remote') return [];
+  /* normalizeGraph keeps id/type/params only (no display name), so violations are named by node id */
+  return (graph.nodes ?? [])
+    .filter((n) => n.type === 'model' && String((n.params as Record<string, unknown> | undefined)?.train_type ?? '') === 'full')
+    .map((n) => String(n.id ?? '') || String(n.type));
+}
+
       server.middlewares.use('/api/workflow', async (req, res) => {
         try {
           const url = new URL(req.url ?? '/', 'http://local');
@@ -5510,6 +5646,13 @@ function expoWorkflowBlocked(graph: { resource?: { mode?: unknown; cluster_addre
               res.end(JSON.stringify({ error: '展览模式仅支持 ray 集群或 remote 的编排' }));
               return;
             }
+            const warmFull = remoteFullParamNodes(graph);
+            if (warmFull.length) {
+              res.statusCode = 400;
+              res.setHeader('Content-Type', 'application/json');
+              res.end(JSON.stringify({ error: `remote 资源仅支持 LoRA：模型节点 ${warmFull.join('、')} 的 train_type=full 请改为 lora` }));
+              return;
+            }
             const session = ensureSession(key, graph);
             res.setHeader('Content-Type', 'application/json');
             res.end(JSON.stringify({ id: session.id, state: session.state }));
@@ -5533,6 +5676,13 @@ function expoWorkflowBlocked(graph: { resource?: { mode?: unknown; cluster_addre
               res.statusCode = 403;
               res.setHeader('Content-Type', 'application/json');
               res.end(JSON.stringify({ error: '展览模式仅支持 ray 集群或 remote 的编排' }));
+              return;
+            }
+            const fullNodes = remoteFullParamNodes(graph);
+            if (fullNodes.length) {
+              res.statusCode = 400;
+              res.setHeader('Content-Type', 'application/json');
+              res.end(JSON.stringify({ error: `remote 资源仅支持 LoRA：模型节点 ${fullNodes.join('、')} 的 train_type=full 请改为 lora` }));
               return;
             }
             const target = String(body?.target ?? '').trim() || undefined;
@@ -6113,6 +6263,17 @@ if (req.method === 'POST' && !seg0) {
               return;
             }
             const id = `train-${Date.now().toString(36)}-${Math.random().toString(36).slice(2, 6)}`;
+            /* remote trains LoRA only: the twinkle-server installs a named adapter on the resident base and has
+               no mechanism for full-parameter or trainable_tokens. Checked here so every caller is covered
+               (form, AI assistant, AutoResearch start_train). --tuner in the free extra args is rejected too:
+               it is appended after the structured flag and would win in argparse. */
+            if (params.mode === 'remote'
+              && (tuner !== 'lora' || splitExtraArgs(extraArgs ?? '').some((a) => a === '--tuner' || a.startsWith('--tuner=')))) {
+              res.statusCode = 400;
+              res.setHeader('Content-Type', 'application/json');
+              res.end(JSON.stringify({ error: 'remote 训练仅支持 LoRA：远端服务只在常驻基座上挂 adapter，不支持全参或 trainable_tokens。请将 tuner 设为 lora，并去掉额外参数中的 --tuner' }));
+              return;
+            }
             /* Remote endpoint snapshot is pinned per task: task params > global preferences > hub defaults (ms→modelscope.cn/twinkle, hf→modelscope.ai/twinkle, read live per hubMode). The resolved result is written back to params.server_base_url — list/detail show where this training run actually runs, with the same field semantics as resume restoration (argv→params); credentials are not pinned (server_api_key keeps its injection chain via task params or global preferences). Reachability is probed before pinning: the CLI retries forever on an unreachable endpoint, so failing to connect within 3s rejects creation with 400 and the error is shown on the creation form. */
             if (params.mode === 'remote') {
               const endpoint = effectiveRemoteEndpoint({ params });
@@ -6904,7 +7065,7 @@ if (req.method === 'POST' && !seg0) {
             }
             const sampling =
               body.sampling && typeof body.sampling === 'object'
-                ? (body.sampling as { temperature?: number; topP?: number; maxTokens?: number })
+                ? (body.sampling as { temperature?: number; topP?: number; maxTokens?: number; adapterUri?: string })
                 : undefined;
             if (!text || !models.length || !engine) {
               res.statusCode = 400;
@@ -7197,8 +7358,13 @@ if (req.method === 'POST' && !seg0) {
           /* MS inference endpoints authenticate with the server-resolved MS PAT (settings
              file or MS_TOKEN env); other endpoints keep their own configured key. */
           const isMsInference = config.baseUrl.replace(/\/+$/, '') === MS_INFERENCE_BASE.replace(/\/+$/, '');
-          const apiKey = sessionKey || config.apiKey || (isMsInference ? serverMsToken : '');
+          /* twinkle-server gateways take the remote-training credential instead (server key or MS token) */
+          const apiKey =
+            sessionKey || config.apiKey || (isMsInference ? serverMsToken : isTwinkleEndpoint(config.baseUrl) ? remoteEndpointPref().apiKey : '');
           const { model: _id, ...openaiBody } = body;
+          /* adapter_uri: a LoRA named by the request wins over the connection's default */
+          /* The request's choice wins, '' included (the bare base model over a connection default) */
+          const adapterUri = openaiBody.adapter_uri !== undefined ? openaiBody.adapter_uri : config.adapterUri;
           const upstreamAbort = new AbortController();
           /* Abort on client disconnect: with an upstream black hole (connection established but the request body is never consumed and no response is returned), the browser eventually gives up/refreshes/closes; without following, the middleware would keep holding the hung upstream fetch and the request body stuck in the send buffer (connection leak). Hook res close (fired on both response completion and disconnect, distinguished by writableEnded; req close on newer node only means the request stream was fully consumed and does not fire on disconnect — verified). The turn executor lives in the engine, so a browser disconnect does not affect turn completion; only connection hygiene matters here. */
           res.on('close', () => {
@@ -7215,7 +7381,7 @@ if (req.method === 'POST' && !seg0) {
                 'Content-Type': 'application/json',
                 ...(apiKey ? { Authorization: `Bearer ${apiKey}` } : {}),
               },
-              body: JSON.stringify({ ...openaiBody, model: config.model }),
+              body: JSON.stringify({ ...openaiBody, model: config.model, ...(adapterUri ? { adapter_uri: adapterUri } : {}) }),
               signal: upstreamAbort.signal,
             },
           );

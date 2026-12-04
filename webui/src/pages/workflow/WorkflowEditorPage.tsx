@@ -51,6 +51,7 @@ import {
 } from '@/components/ui/dropdown-menu';
 import { contentHeight } from '@/layout/metrics';
 import { useSettings } from '@/settings/SettingsContext';
+import { useRemoteModels } from '@/hooks/useRemoteListing';
 import { MODULES } from '@/theme/modules';
 
 /** Name each node so it can be referenced in YAML and code. A numeric suffix is added only when the type repeats — a single loss is named loss, not loss_1. */
@@ -414,6 +415,14 @@ export function WorkflowEditorPage() {
   const [clusterAddress, setClusterAddress] = useState('');
   /** The resource declaration has been backfilled from the persisted graph: the session snapshot's stale declaration no longer overrides it (see the load effect) */
   const resourceFromGraph = useRef(false);
+  /* Remote resource: the models the server can train become suggestions of the model node's id field.
+     Endpoint follows the run declaration (the picker's server_url, else the settings default); in expo
+     mode the visitor's token must be present - it is sent per request and never stored server-side. */
+  const remoteSessionToken = msToken && msToken !== '***' ? msToken : '';
+  const remoteModels = useRemoteModels(
+    gpuSel.mode === 'remote' && (mode !== 'expo' || !!remoteSessionToken),
+    { token: remoteSessionToken, base: gpuSel.serverUrl.trim() || settings.serverBaseUrl },
+  );
 
   /** The single conversion for resource page declarations, shared by run submit (serializeGraph) and save (graphOut) */
   const resourceDecl = (): WorkflowResourceDecl => gpuSel.mode === 'cluster'
@@ -1131,11 +1140,12 @@ export function WorkflowEditorPage() {
           </DropdownMenuContent>
         </DropdownMenu>
 
-        {/* Training type: two topologies of the same scaffold; switching rebuilds the whole graph */}
+        {/* Training type: two topologies of the same scaffold; switching rebuilds the whole graph.
+            remote offers LoRA only: full-parameter nodes are rejected at run (train_type=full) */}
         <SegmentedControl
           value={trainType}
           onChange={(v) => loadPreset(preset.key, v as TrainType)}
-          options={[
+          options={gpuSel.mode === 'remote' ? [{ value: 'lora', label: t('wf.trainTypeLora') }] : [
             { value: 'lora', label: t('wf.trainTypeLora') },
             { value: 'full', label: t('wf.trainTypeFull') },
           ]}
@@ -1309,6 +1319,8 @@ export function WorkflowEditorPage() {
               baseConv={aiBaseConv}
               model={aiModel}
               apiKey={aiApiKey}
+              remote={gpuSel.mode === 'remote'}
+              remoteModels={remoteModels}
               onClose={() => setInspectorOpen(false)}
               onRun={runNode}
               onParamChange={setParamAt}

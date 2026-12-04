@@ -53,6 +53,8 @@ export function NodeInspector({
   baseConv,
   model,
   apiKey,
+  remote = false,
+  remoteModels = [],
 }: {
   node: GraphNode;
   nodes: GraphNode[];
@@ -83,6 +85,10 @@ export function NodeInspector({
   model: string;
   /** Session token for the MS default model (submitted per turn for auth); not passed for models.json entries */
   apiKey?: string;
+  /** The graph runs on a remote resource: model nodes train LoRA only (train_type=full is rejected at run) */
+  remote?: boolean;
+  /** Models the remote server can train: suggestions of the model node's id field */
+  remoteModels?: string[];
 }) {
   const def = nodeDefOf(node) ?? NODE_TYPES[node.type];
   const { t } = useT();
@@ -257,7 +263,9 @@ export function NodeInspector({
                             <SelectValue />
                           </SelectTrigger>
                           <SelectContent>
-                            {p.options.map((o) => (
+                            {(remote && node.type === 'model' && p.label === 'train_type'
+                              ? p.options.filter((o) => o !== 'full')
+                              : p.options).map((o) => (
                               <SelectItem key={o} value={o}>
                                 {o}
                               </SelectItem>
@@ -267,6 +275,10 @@ export function NodeInspector({
                       ) : (
                         <Input
                           className="h-8"
+                          /* Remote model node: the server's trainable models as native suggestions; free input stays */
+                          {...(remote && node.type === 'model' && p.label === 'model' && remoteModels.length
+                            ? { list: 'wf-remote-models' }
+                            : {})}
                           value={p.value}
                           onChange={(e) => onParamChange(node.id, i, e.target.value)}
                         />
@@ -281,6 +293,14 @@ export function NodeInspector({
             <div className="bg-secondary text-muted-foreground mt-3.5 rounded-[10px] px-3 py-2.5 text-xs leading-[19px]">
               {t(def.hint)}
             </div>
+          )}
+          {/* Suggestion list for the remote model node's id field (referenced by the Input's list attr) */}
+          {remote && node.type === 'model' && remoteModels.length > 0 && (
+            <datalist id="wf-remote-models">
+              {remoteModels.map((m) => (
+                <option key={m} value={m} />
+              ))}
+            </datalist>
           )}
         </div>
       )}

@@ -72,7 +72,8 @@ export interface TurnSubmit {
   title?: string;
   /* Single-stream flag of assistant conversations: history is stored in the fixed bucket '*' regardless of the executing model. Home-page multi-model comparison omits it - each column keeps its own per-model bucket with independent context. */
   singleStream?: boolean;
-  sampling?: { temperature?: number; topP?: number; maxTokens?: number };
+  /* adapterUri: a twinkle-server LoRA sent as adapter_uri with the turn's chat requests */
+  sampling?: { temperature?: number; topP?: number; maxTokens?: number; adapterUri?: string };
   /** Conversation token for demo mode (MS default model; required when models.json has no key) */
   apiKey?: string;
   /** Page bypass-approval switch: the engine approves every approval in that turn with the same semantics (wakeup turns unaffected) */
@@ -363,7 +364,8 @@ export function createTurnEngine(deps: TurnEngineDeps): TurnEngineHandle {
       tools: AgentTool[];
       label: string;
       /** Page turns carry page knobs; wakeup turns use machine-level defaults */
-      sampling?: { temperature?: number; topP?: number; maxTokens?: number };
+      /* adapterUri: a twinkle-server LoRA sent as adapter_uri with the turn's chat requests */
+  sampling?: { temperature?: number; topP?: number; maxTokens?: number; adapterUri?: string };
       /** Page-submitted turns can be aborted by the stop button; wakeup turns are not page-controlled */
       abortable?: AbortController;
       /** Conversation token carried by the page (MS default model; required when models.json has no key) */

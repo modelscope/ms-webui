@@ -25,7 +25,8 @@ export interface TurnSubmitPayload {
   /* Page dynamic tools (executed in the page; the engine suspends and raises them to await the result); accepted only for single-model turns. Registry tools such as search_models must not be redefined here. */
   pageTools?: PageToolSpec[];
   title?: string;
-  sampling?: { temperature?: number; topP?: number; maxTokens?: number };
+  /** adapterUri: a twinkle-server LoRA sent as adapter_uri with the turn's chat requests */
+  sampling?: { temperature?: number; topP?: number; maxTokens?: number; adapterUri?: string };
   /** Session token for demo mode (MS default model; required when models.json has no key) */
   apiKey?: string;
   /** Master approval bypass (config popover): the engine skips all approvals for the turn with the same semantics */
