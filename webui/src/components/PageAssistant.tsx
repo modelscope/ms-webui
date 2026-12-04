@@ -181,7 +181,7 @@ export function PageAssistant({
       try {
         const [configs, ms] = await Promise.all([
           listModels(),
-          msToken ? listMsModels().catch(() => null) : Promise.resolve(null),
+          msToken ? listMsModels({ apiKey: msToken }).catch(() => null) : Promise.resolve(null),
         ]);
         setMsModelIds(new Set((ms?.models ?? []).map((m) => m.model)));
         /* Dedup-merge manually added MS inference entries with the popularity list (overlaps shown once) */

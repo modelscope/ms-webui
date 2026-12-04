@@ -4,7 +4,7 @@ import { createContext, useCallback, useContext, useEffect, useMemo, useRef, use
 import { migrateSystemPrompts, PRESET_SYSTEM_PROMPTS, type SystemPromptsState } from '@/store/systemPrompts';
 import { defaultColorSchemes, normalizeColorSchemes, type ColorSchemes } from '@/theme/palettes';
 
-/** Global preferences. The first global state in the project—before it every bit of state was a page's own useState. Reason: the tips toggle is changed on the settings page but takes effect in the footbar, far apart in the component tree. Persisted machine-side (~/.trainbench/trainbench-settings.json, same directory as models.json), read and written in full via /api/settings, so preferences survive stopping TrainBench or switching browsers, which localStorage can't guarantee. Writes are optimistic: change locally, debounced POST; a server write failure only affects the next startup read, no rollback. Exception in expo mode (shared machine): the machine-side file is a shared surface, so this state becomes purely in-memory—starts from defaults, changes vanish with the browser session, no POST ever sent (the server also returns 403 for POST as a second guard) */
+/** Global preferences. The first global state in the project—before it every bit of state was a page's own useState. Reason: the tips toggle is changed on the settings page but takes effect in the footbar, far apart in the component tree. Persisted machine-side (~/.trainbench/trainbench-settings.json, same directory as models.json), read and written in full via /api/settings, so preferences survive stopping TrainBench or switching browsers, which localStorage can't guarantee. Writes are optimistic: change locally, debounced POST; a server write failure only affects the next startup read, no rollback. Exception in expo mode (shared machine): the machine-side file is a shared surface, so this state lives in the tab's sessionStorage—starts from defaults, survives a refresh, vanishes when the tab closes, no POST ever sent (the server also returns 403 for POST as a second guard) */
 
 /** Default chat sampling params (initial slider values for new sessions; manual tweaks inside a session are unaffected) */
 export interface ChatDefaults {
@@ -67,6 +67,9 @@ const DEFAULTS: Settings = {
   systemPrompts: PRESET_SYSTEM_PROMPTS,
   hub: 'ms',
 };
+
+/** Expo mode copy of the settings: the tab's sessionStorage, so a refresh keeps them and closing the tab drops them */
+const EXPO_STORAGE_KEY = 'trainbench-expo-settings';
 
 /** Legacy localStorage key: for migration only (read once and discarded, machine side becomes the single source of truth) */
 const LEGACY_STORAGE_KEY = 'swift-webui.settings.v1';
@@ -148,6 +151,15 @@ export function SettingsProvider({ children }: { children: React.ReactNode }) {
     /* Don't fetch before mode is probed—reading the machine-side file as normal under expo would bring shared config into the session */
     if (!mode) return;
     if (mode === 'expo') {
+      /* The tab's sessionStorage: a refresh keeps the visitor's settings, closing the tab drops them */
+      let next = DEFAULTS;
+      try {
+        const raw = sessionStorage.getItem(EXPO_STORAGE_KEY);
+        if (raw) next = mergeSaved(JSON.parse(raw));
+      } catch {
+        /* Corrupt/unusable session copy: use the defaults */
+      }
+      setSettings(next);
       setLoaded(true);
       return;
     }
@@ -177,6 +189,16 @@ export function SettingsProvider({ children }: { children: React.ReactNode }) {
       cancelled = true;
     };
   }, [mode]);
+
+  /* Expo write-back: the tab's sessionStorage only, never the machine-side file */
+  useEffect(() => {
+    if (!loaded || mode !== 'expo') return;
+    try {
+      sessionStorage.setItem(EXPO_STORAGE_KEY, JSON.stringify(settings));
+    } catch {
+      /* Storage full or blocked: the settings stay in memory for this page lifetime */
+    }
+  }, [settings, loaded, mode]);
 
   /* Debounced write-back to the server: slider-like controls fire many updates in a row and per-update POSTs would overwhelm the middleware */
   const timer = useRef<ReturnType<typeof setTimeout> | null>(null);

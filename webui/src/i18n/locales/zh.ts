@@ -68,6 +68,7 @@ export const zh = {
   'settings.resetDefaults': '恢复默认',
   'settings.resetDone': '已恢复默认设置',
   'settings.msToken': 'ModelScope 访问令牌',
+  'settings.msTokenCharset': '令牌含非 ASCII 字符（中文、全角标点或换行），浏览器无法把它放进请求头，请清除后重新粘贴',
   'settings.msTokenHint': '"研究"对话默认模型、Tinker 服务与 remote 训练的鉴权凭据；留空时读启动环境变量 MS_TOKEN。展览模式仅存本会话内存，本地模式存本机设置文件；填入后不再回显。',
   'settings.hfToken': 'HuggingFace 访问令牌',
   'settings.hfTokenHint': 'hub 为 HuggingFace 模式时下载 gated/私有模型的凭据（HF_TOKEN）；留空回落 shell 里 export 的标准 HF_TOKEN。与 MS Token 相互独立；填入后不再回显。',

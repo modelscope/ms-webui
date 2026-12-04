@@ -73,6 +73,7 @@ export const en: Partial<MessageTable> = {
   'settings.descExpo': 'Expo mode: settings live only in this browser session (reset on reload) and are never written to the host',
   'settings.resetDefaults': 'Reset to defaults',
   'settings.resetDone': 'Settings restored to defaults',
+  'settings.msTokenCharset': 'The token has characters outside ASCII (Chinese text, full-width punctuation, a line break); a browser cannot send it as a header. Clear it and paste the token again',
   'settings.msToken': 'ModelScope access token',
   'settings.msTokenHint': 'Authenticates default models for research chat, the Tinker service and remote training; when empty, the MS_TOKEN environment variable at startup is used. Session-only in expo mode, stored in the local settings file otherwise; stored values never echo back.',
   'settings.hfToken': 'HuggingFace access token',

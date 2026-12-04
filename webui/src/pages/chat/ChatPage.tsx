@@ -947,7 +947,7 @@ export function ChatPage() {
         /* When logged in, move the server-picked default models (the first available DeepSeek/Kimi/Qwen on dolphin) to the top of the dropdown and select the very first one by default; a failed list fetch does not block chat and falls back to the models.json entries. When logged out only models.json is loaded. Manually added MS inference entries are not duplicated against the popularity list */
         const [configs, ms] = await Promise.all([
           listModels(),
-          token ? listMsModels().catch(() => null) : Promise.resolve(null),
+          token ? listMsModels({ apiKey: token }).catch(() => null) : Promise.resolve(null),
         ]);
         if (ms) setMsModelIds(new Set(ms.models.map((m) => m.model)));
         const merged = mergeMsModels(ms, configs);

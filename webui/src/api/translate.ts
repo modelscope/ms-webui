@@ -1,6 +1,6 @@
 // Copyright (c) ModelScope Contributors. All rights reserved.
 
-import { apiBase } from './base';
+import { apiBase, sessionKeyHeader } from './base';
 import type { ChatMessage } from './models';
 import type { Locale } from '@/i18n';
 
@@ -112,7 +112,7 @@ async function translateBatch(texts: string[], locale: Locale, model: string, ap
   try {
     const res = await fetch(`${apiBase()}/api/chat/completions`, {
       method: 'POST',
-      headers: { 'Content-Type': 'application/json', ...(apiKey ? { 'x-swift-api-key': apiKey } : {}) },
+      headers: { 'Content-Type': 'application/json', ...sessionKeyHeader(apiKey) },
       body: JSON.stringify({
         model,
         stream: false,

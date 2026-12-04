@@ -2,7 +2,7 @@
 
 /** Browser-side client of the turn engine (single-writer architecture): submit turns, subscribe to SSE deltas, stop/delete/move buckets. Turns execute on the server - the browser only submits and watches; refresh or close does not affect a running turn, and after reconnecting the single-conversation bucket reconciliation fills in missed deltas. */
 
-import { apiBase } from './base';
+import { apiBase, sessionKeyHeader } from './base';
 import type { ChatMessage, ToolCall } from './models';
 
 /** Dynamic tool definition submitted by the page (isomorphic to PageToolSpec in server/turnEngine.ts; mirrored here because type-only cannot be shared across ends) */
@@ -58,7 +58,7 @@ export async function submitTurn(conv: string, payload: TurnSubmitPayload): Prom
     method: 'POST',
     headers: {
       'Content-Type': 'application/json',
-      ...(payload.apiKey ? { 'x-swift-api-key': payload.apiKey } : {}),
+      ...sessionKeyHeader(payload.apiKey),
     },
     body: JSON.stringify(payload),
   });

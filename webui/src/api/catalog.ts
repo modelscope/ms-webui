@@ -4,7 +4,7 @@
 
 import { useRef, useState } from 'react';
 
-import { apiBase } from './base';
+import { apiBase, sessionKeyHeader } from './base';
 import { tStatic } from '../i18n/static';
 import type { SearchOption } from '../components/SearchSelect';
 
@@ -125,7 +125,7 @@ async function remoteListing<T extends object>(path: string, opts: RemoteListing
   const qs = query.toString();
   const token = (opts.token ?? '').trim();
   const res = await fetch(apiBase() + path + (qs ? `?${qs}` : ''), {
-    ...(token ? { headers: { 'x-swift-api-key': token } } : {}),
+    ...(token ? { headers: sessionKeyHeader(token) } : {}),
   });
   const body = (await res.json().catch(() => ({}))) as T & { baseUrl: string; error?: string };
   if (!res.ok) throw new Error(body.error ?? `HTTP ${res.status}`);

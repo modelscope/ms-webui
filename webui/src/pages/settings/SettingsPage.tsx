@@ -499,6 +499,10 @@ export function SettingsPage() {
               placeholder="ms-…"
               className="w-64"
             />
+            {/* Caught here: a browser cannot put such a value into a request header, every later request would throw */}
+            {settings.msToken && !/^[\x21-\x7e]+$/.test(settings.msToken.trim()) && (
+              <p className="text-destructive text-xs">{t('settings.msTokenCharset')}</p>
+            )}
           </Row>
         </Group>
 

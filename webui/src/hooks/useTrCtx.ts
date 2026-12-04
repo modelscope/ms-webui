@@ -18,7 +18,7 @@ export function useTrCtx(): PanelTrCtx | null {
       try {
         const [configs, ms] = await Promise.all([
           listModels(),
-          msToken ? listMsModels().catch(() => null) : Promise.resolve(null),
+          msToken ? listMsModels({ apiKey: msToken }).catch(() => null) : Promise.resolve(null),
         ]);
         setMsModelIds(new Set((ms?.models ?? []).map((m) => m.model)));
         setTrModel(settings.aiModel || ms?.default || configs[0]?.id || '');

@@ -2,7 +2,7 @@
 
 /** Backend client for model config and chat. The backend is the swift-api middleware in the vite dev server (see vite.config.ts): config lives in ~/.trainbench/models.json on the running machine (TRAINBENCH_HOME overrides the root); keys only exist server-side: the list endpoint returns masks and chat is relayed by the server. */
 
-import { apiBase } from './base';
+import { apiBase, sessionKeyHeader } from './base';
 import { tStatic } from '../i18n/static';
 
 /** Model connection config. apiKey is always a mask or empty string on the frontend */
@@ -73,8 +73,9 @@ export interface MsDefaultModels {
   default: string;
 }
 
-export async function listMsModels(): Promise<MsDefaultModels> {
-  const res = await fetch(apiBase() + '/api/ms-models');
+export async function listMsModels(opts: { apiKey?: string | null } = {}): Promise<MsDefaultModels> {
+  /* The server lists only the candidates that answer a real chat request; that probe needs a token (the visitor's in expo, sent here; the machine-side one in normal mode) */
+  const res = await fetch(apiBase() + '/api/ms-models', { headers: sessionKeyHeader(opts.apiKey) });
   if (!res.ok) throw new Error(tStatic('api.readDefaultModelsFailed', { status: res.status }));
   return (await res.json()) as MsDefaultModels;
 }
@@ -347,7 +348,7 @@ export async function streamChat(
       method: 'POST',
       headers: {
         'Content-Type': 'application/json',
-        ...(options?.apiKey ? { 'x-swift-api-key': options.apiKey } : {}),
+        ...sessionKeyHeader(options?.apiKey),
       },
       body: JSON.stringify({
         model: modelId,

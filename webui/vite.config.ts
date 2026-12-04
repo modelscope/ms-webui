@@ -183,7 +183,7 @@ const CHAT_TASKS = new Set(['text-generation', 'image-text-to-text']);
 /* Three model families injected by default, each taking its top entry; the overall top entry is the default selection */
 const MS_MODEL_FAMILIES = ['deepseek', 'kimi', 'qwen'];
 
-let msDefaultsCache: { at: number; models: MsModel[] } | null = null;
+let msDefaultsCache: { at: number; key: string; models: MsModel[] } | null = null;
 const MS_DEFAULTS_TTL_MS = 5 * 60_000;
 
 /* Set of model ids currently available on the inference service (health check); ids=null means the list could not be fetched */
@@ -211,9 +211,37 @@ async function fetchMsInferenceAvailable(): Promise<Set<string> | null> {
   return ids;
 }
 
-/** Default home-page model list: PUT dolphin -> filter to chat-usable tasks -> health check (intersection with the inference service's /v1/models) -> pick the top available entry per family, falling to the next available model when the top entry is offline. Returns an empty list when dolphin is unreachable or no family matches; no hard-coded models are injected. The filter is skipped when the health check is unavailable. Cached for a few minutes; the cache is empty at startup, so the first home-page load triggers a full check. */
-async function listMsDefaultModels(): Promise<{ models: MsModel[]; default: string }> {
-  if (msDefaultsCache && Date.now() - msDefaultsCache.at < MS_DEFAULTS_TTL_MS) {
+/* Candidates probed per family, most popular first: the first one that answers is listed */
+const MS_FAMILY_CANDIDATES = 5;
+
+type Probe = 'alive' | 'dead' | 'unknown';
+
+/** One minimal chat completion per candidate. 'dead' only on a clear answer about that model: a 4xx naming it (the "no provider supported" case) or a 2xx without choices. Auth failures, 5xx and network errors are 'unknown' - they say nothing about this one model. */
+async function probeMsModel(model: string, apiKey: string): Promise<Probe> {
+  try {
+    const res = await fetch(`${MS_INFERENCE_BASE}/chat/completions`, {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json', Authorization: `Bearer ${apiKey}` },
+      body: JSON.stringify({
+        model,
+        messages: [{ role: 'user', content: 'hi' }],
+        max_tokens: 1,
+        stream: false,
+      }),
+      signal: AbortSignal.timeout(20000),
+    });
+    if (!res.ok) return res.status >= 500 || res.status === 401 || res.status === 403 ? 'unknown' : 'dead';
+    const json = (await res.json().catch(() => ({}))) as { choices?: unknown };
+    return Array.isArray(json.choices) && json.choices.length > 0 ? 'alive' : 'dead';
+  } catch {
+    return 'unknown';
+  }
+}
+
+/** Default home-page model list: PUT dolphin -> filter to chat-usable tasks -> health check (intersection with the inference service's /v1/models) -> with a token, one real chat request per candidate, the first one of each family that answers is listed (without a token the first available one is, unprobed). Returns an empty list when dolphin is unreachable or no family matches; no hard-coded models are injected. Cached for a few minutes per token; the cache is empty at startup, so the first home-page load triggers a full check. */
+async function listMsDefaultModels(apiKey: string = ''): Promise<{ models: MsModel[]; default: string }> {
+  const key = apiKey ? createHash('sha256').update(apiKey).digest('hex') : '';
+  if (msDefaultsCache && msDefaultsCache.key === key && Date.now() - msDefaultsCache.at < MS_DEFAULTS_TTL_MS) {
     return { models: msDefaultsCache.models, default: msDefaultsCache.models[0]?.model ?? '' };
   }
   let picked: { model: string; label: string; index: number }[] = [];
@@ -237,11 +265,21 @@ async function listMsDefaultModels(): Promise<{ models: MsModel[]; default: stri
           (m.Tasks as { Name?: string }[]).some((t) => t && CHAT_TASKS.has(t.Name ?? '')),
       );
     const available = await fetchMsInferenceAvailable();
-    for (const family of MS_MODEL_FAMILIES) {
-      const hit = chatModels.find(({ m }) => {
-        const id = `${String(m.Path ?? '')}/${String(m.Name ?? '')}`;
-        return id.toLowerCase().includes(family) && (!available || available.has(id));
-      });
+    const candidates = MS_MODEL_FAMILIES.map((family) =>
+      chatModels
+        .filter(({ m }) => {
+          const id = `${String(m.Path ?? '')}/${String(m.Name ?? '')}`;
+          return id.toLowerCase().includes(family) && (!available || available.has(id));
+        })
+        .slice(0, MS_FAMILY_CANDIDATES),
+    );
+    const flat = candidates.flat();
+    const probes = apiKey && flat.length ? await Promise.all(flat.map(({ m }) => probeMsModel(`${String(m.Path)}/${String(m.Name)}`, apiKey))) : [];
+    /* Without any live answer (no token, or the service unreachable) nothing is known: keep every candidate */
+    const probeOf = new Map(flat.map((c, i) => [c, probes[i]] as const));
+    const usable = probes.includes('alive');
+    for (const familyCandidates of candidates) {
+      const hit = familyCandidates.find((c) => !usable || probeOf.get(c) === 'alive');
       if (hit) {
         picked.push({
           model: `${String(hit.m.Path)}/${String(hit.m.Name)}`,
@@ -257,7 +295,7 @@ async function listMsDefaultModels(): Promise<{ models: MsModel[]; default: stri
     picked = [];
   }
   const models: MsModel[] = picked.map(({ model, label }) => ({ model, label }));
-  msDefaultsCache = { at: Date.now(), models };
+  msDefaultsCache = { at: Date.now(), key, models };
   return { models, default: models[0]?.model ?? '' };
 }
 
@@ -4955,11 +4993,14 @@ function swiftApiPlugin(): Plugin {
         loras: await fetchRemoteLoras(ep.baseUrl, ep.apiKey),
       })));
 
-      /* Home page default models: GET /api/ms-models -> { models, default, source }. Callable in both modes (not consumed by the frontend in normal mode); returns an empty list when dolphin is unreachable. */
-      server.middlewares.use('/api/ms-models', async (_req, res) => {
+      /* Home page default models: GET /api/ms-models -> { models, default }. Only the candidates that answer a real chat request are listed; that probe needs a token - the visitor's x-swift-api-key header (expo), else the machine-side one (normal mode). Returns an empty list when dolphin is unreachable. */
+      server.middlewares.use('/api/ms-models', async (req, res) => {
         try {
           res.setHeader('Content-Type', 'application/json');
-          res.end(JSON.stringify(await listMsDefaultModels()));
+          /* '***' is the display mask, never a credential */
+          const headerKey = String(req.headers['x-swift-api-key'] ?? '').trim();
+          const apiKey = (headerKey !== MASK ? headerKey : '') || String(loadTrainbenchSettings().msToken ?? '').trim();
+          res.end(JSON.stringify(await listMsDefaultModels(apiKey)));
         } catch (e) {
           res.statusCode = 500;
           res.end(JSON.stringify({ error: String(e) }));
@@ -7344,7 +7385,7 @@ if (req.method === 'POST' && !seg0) {
           const serverMsToken = String(loadTrainbenchSettings().msToken ?? '').trim();
           let config = loadModels().find((m) => m.id === body.model);
           if (!config && (sessionKey || serverMsToken)) {
-            const ms = (await listMsDefaultModels()).models.find((m) => m.model === body.model);
+            const ms = (await listMsDefaultModels(sessionKey || serverMsToken)).models.find((m) => m.model === body.model);
             if (ms) {
               config = { id: ms.model, baseUrl: MS_INFERENCE_BASE, apiKey: '', model: ms.model };
             }
