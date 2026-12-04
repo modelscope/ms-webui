@@ -1,3 +1,5 @@
+// Copyright (c) ModelScope Contributors. All rights reserved.
+
 import { memo, useEffect, useMemo, useRef, useState, type ReactNode } from 'react';
 import { useNavigate, useSearchParams } from 'react-router-dom';
 import ReactMarkdown from 'react-markdown';
@@ -7,7 +9,7 @@ import { toast } from 'sonner';
 import { PageHeader } from '@/components/PageHeader';
 import { Column } from '@/components/Column';
 import { normalizeImage } from '@/components/attachments';
-/* 思维链/工具折叠卡与参数格式化：与各助手面板共用同一套（原本地实现迁出） */
+/* Chain-of-thought/tool collapse cards and parameter formatting, shared with the page assistant panels */
 import { ThinkingBlock, ToolFold, fmtCallArgs } from '@/components/ChatBlocks';
 import { CheckboxGroup, NumberInput, SegmentedControl, SelectInput } from '@/components/FormField';
 import { Badge } from '@/components/ui/badge';
@@ -69,14 +71,11 @@ import { convTokens, fmtTokens } from '@/lib/tokenStats';
 import { translateHistoryMessages, type PanelTrCtx } from '@/api/translate';
 import { useTrCtx, useTrMap } from '@/hooks/useTrCtx';
 
-/**
- * 思考档位：与温度同款的三档滑杆（左/中/右），右侧直接显示 无/低/高。
- * 状态里仍存语义值 off/mid/high，滑杆下标与它按位互转。
- */
-/** 首页默认提示语：标准占位——浅色、不可编辑、开始输入即消失 */
+/** Thinking level: a three-stop slider like temperature (left/middle/right), labeled none/low/high on the right. State stores the semantic value off/mid/high, converted to and from the slider index */
+/** Default hero prompt, used as a plain placeholder: muted, non-editable, disappears once the user types */
 const DEFAULT_PROMPT_KEY: MessageKey = 'chat.defaultPrompt';
 
-/** 会话当前绑定的研究会话（convId 匹配，取最新一个；stopped 视为解绑） */
+/** Research session bound to a conversation (latest match by convId; stopped counts as unbound) */
 function boundResearch(list: ResearchSummary[], convId: string): ResearchSummary | null {
   return [...list].reverse().find((s) => s.convId === convId && s.status !== 'stopped') ?? null;
 }
@@ -84,13 +83,10 @@ function boundResearch(list: ResearchSummary[], convId: string): ResearchSummary
 const THINKING_VALUES = ['off', 'mid', 'high'];
 const THINKING_LABEL_KEYS = ['settings.thinkingOff', 'settings.thinkingMid', 'settings.thinkingHigh'] as const;
 
-/**
- * 对比模式下三列各自的底色。取自 logo 渐变上采样出的靛 / 蓝 / 紫（chart-1..3），
- * 作用是让人一眼看出某句话出自哪个模型——单列时不需要区分，直接走品牌色。
- */
+/** Background colors of the three compare-mode columns (indigo/blue/purple sampled from the logo gradient, chart-1..3), so each model's messages are distinguishable at a glance; single-column view uses the brand color */
 const COLUMN_TONES = ['bg-chart-1', 'bg-chart-2', 'bg-chart-3'];
 
-/** 可开关的工具胶囊，选中时染上品牌淡色 */
+/** Toggleable tool capsule, tinted with the light brand color when selected */
 function Chip({
   active,
   onClick,
@@ -135,28 +131,25 @@ interface ComposerState {
   setTemperature: (v: number) => void;
   topP: number;
   setTopP: (v: number) => void;
-  /** 回复长度（max_tokens），默认 8192；手动清空则不传、走服务端默认 */
+  /** Response length (max_tokens), default 8192; when cleared it is omitted and the server default applies */
   maxTokens: number | undefined;
   setMaxTokens: (v: number | undefined) => void;
-  /** 待发送的图片附件（data URL），随下一条消息一起发出、发出后清空 */
+  /** Pending image attachments (data URLs); sent with the next message, then cleared */
   attachments: string[];
   addImages: (files: File[]) => void;
   removeAttachment: (i: number) => void;
   onSend: () => void;
-  /** 流式进行中：发送键变停止键 */
+  /** Streaming in progress: the send button becomes a stop button */
   streaming: boolean;
-  /** 已点停止、流尚未真正结束：按钮转圈 */
+  /** Stop requested but the stream has not ended yet: the button shows a spinner */
   stopping: boolean;
   onStop: () => void;
-  /**
-   * 会话级「无需审批」：开启后本会话所有后续工具操作（含训练启动）直接
-   * 执行不再弹卡。组件态不落盘——刷新/切会话即回到默认关闭，避免忘关。
-   */
+  /** Session-level 'no approval' switch: when on, all later tool operations in this session (including training launch) run directly without approval cards. Component state only: refresh or session switch resets it to off */
   noApproval: boolean;
   setNoApproval: (v: boolean) => void;
 }
 
-/** 配置浮层里的一行：固定宽度的标签 + 自适应的控件 */
+/** One row in the settings popover: fixed-width label plus a flexible control */
 function ParamRow({ label, children }: { label: string; children: ReactNode }) {
   return (
     <div className="flex items-center gap-3">
@@ -166,7 +159,7 @@ function ParamRow({ label, children }: { label: string; children: ReactNode }) {
   );
 }
 
-/** 大对话框：hero 用大号（big），会话进行中用普通号贴底 */
+/** Main composer: large (big) in hero state, normal size pinned to the bottom during a conversation */
 function Composer({ big, placeholder, state }: { big?: boolean; placeholder?: string; state: ComposerState }) {
   const { t } = useT();
   return (
@@ -176,16 +169,13 @@ function Composer({ big, placeholder, state }: { big?: boolean; placeholder?: st
         big && 'max-w-[720px] shadow-lg',
       )}
     >
-      {/*
-        高度不用 antd 那套 autoSize：shadcn 的 textarea 自带 field-sizing-content，
-        跟着内容长，只要给一个 max-h 兜住就等于原来的 maxRows。
-      */}
+      {/* Height doesn't use antd's autoSize: the shadcn textarea has field-sizing-content and grows with content, so a single max-h equals the old maxRows. */}
       <Textarea
         value={state.value}
         onChange={(e) => state.onChange(e.target.value)}
         placeholder={placeholder}
         onKeyDown={(e) => {
-          /* Enter 发送、Shift+Enter 换行；输入法组词中的 Enter 是选字，不当发送 */
+          /* Enter sends, Shift+Enter inserts a newline; Enter while an IME is composing selects a candidate and does not send */
           if (e.key === 'Enter' && !e.shiftKey && !e.nativeEvent.isComposing) {
             e.preventDefault();
             state.onSend();
@@ -196,11 +186,7 @@ function Composer({ big, placeholder, state }: { big?: boolean; placeholder?: st
           big ? 'min-h-12' : 'min-h-7',
         )}
       />
-      {/*
-        待发附件缩略图：选完即显示，hover 出移除叉，发出前可以反悔。
-        大小钉在 size-16——这里只做「确认带上哪些图」，看大图靠发出后
-        消息里的图。
-      */}
+      {/* Pending attachment thumbnails: shown immediately after selection, hover reveals a remove cross, so the user can back out before sending. Size pinned to size-16; this only confirms which images go along, view the full image in the sent message. */}
       {state.attachments.length > 0 && (
         <div className="mb-2 flex flex-wrap gap-2">
           {state.attachments.map((src, i) => (
@@ -223,11 +209,7 @@ function Composer({ big, placeholder, state }: { big?: boolean; placeholder?: st
         </div>
       )}
       <div className="mt-2 flex items-center gap-2">
-        {/*
-          上传按钮是 label 包隐藏 input 而非 Button onClick：文件选择框没有
-          程序化打开的可靠 API（必须由用户手势触发）。选中后清 value，
-          同一张图移除再选也能触发 onChange。
-        */}
+        {/* The upload button is a label wrapping a hidden input rather than a Button onClick: there is no reliable API to open the file picker programmatically (it must be triggered by a user gesture). Clearing value after selection lets the same image fire onChange again once removed and re-picked. */}
         <label
           title={t('chat.addImage')}
           className="text-muted-foreground hover:bg-muted hover:text-foreground inline-flex size-7 cursor-pointer items-center justify-center rounded-full [&>svg]:size-4"
@@ -247,7 +229,7 @@ function Composer({ big, placeholder, state }: { big?: boolean; placeholder?: st
         <Chip active={state.web} onClick={() => state.setWeb(!state.web)} icon={<Globe />} label={t('chat.webSearch')} />
         <Chip active={state.code} onClick={() => state.setCode(!state.code)} icon={<FlaskConical />} label={t('nav.research')} />
         <div className="ms-auto flex items-center gap-2">
-          {/* 没有任何模型配置时占住位并禁用——空下拉会让人以为加载坏了 */}
+          {/* When there are no model configs, hold the slot and disable; an empty dropdown looks like a broken load */}
           <SelectInput
             value={state.model}
             onChange={state.setModel}
@@ -256,12 +238,7 @@ function Composer({ big, placeholder, state }: { big?: boolean; placeholder?: st
             disabled={state.modelOptions.length === 0}
             className="text-muted-foreground h-7 max-w-56 w-auto gap-1.5 truncate border-0 px-2 text-xs shadow-none"
           />
-          {/*
-            采样配置收进一个浮层：四个旋钮摊在工具行会占满一整排。
-            温度/top_p/回复长度随请求发送（OpenAI 标准字段，服务端透传）；
-            思考档位目前只有前端状态——部署网关尚未放行 enable_thinking 一类
-            chat_template_kwargs，传了也会被丢，先不做假接线。
-          */}
+          {/* Sampling config goes into one popover: four knobs in the toolbar row would fill a whole row. temperature/top_p/response length are sent with the request (standard OpenAI fields, passed through by the server); the thinking level is frontend-only for now since the deployment gateway doesn't yet allow chat_template_kwargs like enable_thinking, it would be dropped; no fake wiring. */}
           <Popover>
             <PopoverTrigger asChild>
               <Button
@@ -299,7 +276,7 @@ function Composer({ big, placeholder, state }: { big?: boolean; placeholder?: st
                       onValueChange={([v]) => state.setTemperature(v)}
                       className="min-w-0 flex-1"
                     />
-                    {/* tabular：拖动时数字不等宽会让整行抖 */}
+                    {/* tabular: non-fixed-width digits make the whole row jitter while dragging */}
                     <span className="text-foreground tabular w-8 text-right text-xs">
                       {state.temperature.toFixed(1)}
                     </span>
@@ -321,10 +298,7 @@ function Composer({ big, placeholder, state }: { big?: boolean; placeholder?: st
                   </div>
                 </ParamRow>
                 <ParamRow label={t('chat.maxTokens')}>
-                  {/*
-                    默认给实值而不是占位：数字框的上下箭头在空值时只能从 min 起步，
-                    有值才与当前数字联动。
-                  */}
+                  {/* Default to concrete values rather than placeholders: a number input's arrows can only start from min when empty and only link to the current value once filled. */}
                   <NumberInput
                     value={state.maxTokens}
                     onChange={state.setMaxTokens}
@@ -333,11 +307,7 @@ function Composer({ big, placeholder, state }: { big?: boolean; placeholder?: st
                     className="h-8 w-30 text-[13px]"
                   />
                 </ParamRow>
-                {/*
-                  会话级免审批总闸：长链 Research（连环只读探查 + 训练启动）
-                  逐条点同意太磨人。开启只作用于本会话后续，刷新/切会话即复位；
-                  界面上红色高亮提示它处于开启态。
-                */}
+                {/* Session-level approval bypass: long Research chains (serial read-only probes + training launch) are tedious to approve one by one. It only applies to the rest of this session and resets on refresh/switch; the UI highlights it in red while on. */}
                 <ParamRow label={t('chat.noApproval')}>
                   <div className="flex items-center gap-2">
                     <Switch checked={state.noApproval} onCheckedChange={state.setNoApproval} />
@@ -349,13 +319,7 @@ function Composer({ big, placeholder, state }: { big?: boolean; placeholder?: st
               </div>
             </PopoverContent>
           </Popover>
-          {/*
-            * 发送键 / 停止键：流式进行中换成停止——没有它，一轮长生成或连环
-            * 工具轮就只能干等。停止走 AbortController，已收增量保留。
-            * 触感三件套：按压缩放（active:scale）、流式中的呼吸光晕（ping）、
-            * 点击后的转圈「停止中」——abort 生效有延迟（如正在跑的工具），
-            * 转圈让「已受理」在按钮上可见。
-            */}
+          {/* Send / stop button: switches to stop while streaming; without it a long generation or chained tool rounds can only be waited out. Stop goes through AbortController and keeps the deltas already received. Feedback trio: press scale (active:scale), breathing halo while streaming (ping), and a spinning 'stopping' state after click since abort takes effect with a delay (e.g. a running tool); the spinner makes 'accepted' visible on the button. */}
           {state.streaming ? (
             <Button
               size="icon"
@@ -389,12 +353,12 @@ function Composer({ big, placeholder, state }: { big?: boolean; placeholder?: st
   );
 }
 
-/** hero 态输入框下方的技术声明：文案里的 {twinkle}/{swift} 占位符渲染成上游仓库的 GitHub 链接 */
+/** Tech notice under the hero input: {twinkle}/{swift} placeholders in the text render as GitHub links to the upstream repos */
 function HeroTechNote() {
   const { t } = useT();
   return (
     <div className="text-muted-foreground text-xs">
-      {/* 带捕获组的 split 把占位符从文案里拆出来换成 <a>，前后文字段原样保留 */}
+      {/* split with a capture group extracts the placeholder and replaces it with <a>; the surrounding text segments are kept as is */}
       {t('chat.heroTechNote')
         .split(/\{(twinkle|swift)\}/)
         .map((seg, i) =>
@@ -426,21 +390,14 @@ function HeroTechNote() {
   );
 }
 
-/**
- * create_* 工具上抛的挂起跳转意图：link 本体 + 引擎挂起关联（callId）。
- * 用户点「前往查看」或「稍后再说」后经 resolvePageTool 回传，引擎续轮——
- * 模型知道用户跳没跳；后台唤醒回合页面不在时挂起等浏览器回来。
- */
+/** Pending navigation intent raised by create_* tools: the link plus the engine suspension id (callId). Sent back through resolvePageTool after the user clicks 'View' or 'Later' so the engine resumes the turn and the model knows whether the user navigated; while the page is absent, a wakeup turn stays suspended until the browser returns */
 interface PendingLink {
   link: CreatedLink;
-  /** 引擎挂起的调用 id：回传续轮用（回合已结束则回传静默失败，跳转仍有效） */
+  /** Engine suspension id, used to resume the turn (silently fails if the turn already ended; navigation still works) */
   callId: string;
 }
 
-/**
- * 单个对话列，多模型对比时并排放多列。tone 是一个背景色 class，见 COLUMN_TONES。
- * messages 是这一列（一个模型）与用户的完整对话；streaming 时末尾画一个光标。
- */
+/** One conversation column; several sit side by side in compare mode. tone is a background class, see COLUMN_TONES. messages is the full dialogue between the user and this column's model; a cursor is drawn at the end while streaming */
 function ChatColumn({
   model,
   tone,
@@ -454,24 +411,20 @@ function ChatColumn({
   model: string;
   tone: string;
   messages: ChatMessage[];
-  /* 本列（该模型桶）的累计 token 消耗（估算）；空列不传不渲染 */
+  /* Estimated cumulative token usage of this column; omitted and not rendered when the column is empty */
   tokens?: number;
-  /* create_* 工具备好的跳转意图：渲染在消息流末尾，点击才落预填并跳转 */
+  /* Navigation intent prepared by a create_* tool: rendered at the end of the message stream; clicking applies the prefill and navigates */
   links?: PendingLink[];
-  /* 按钮点击回调（落预填 + 跳转 + 回传引擎 + 消费掉该意图）；无意图时不传 */
+  /* Click callback (apply prefill + navigate + notify the engine + consume the intent); omitted when there is no intent */
   onGo?: (item: PendingLink) => void;
-  /* 「稍后再说」回调（不跳转、按钮保留、回传引擎让回合收尾）；无意图时不传 */
+  /* 'Later' callback (no navigation, button stays, notifies the engine so the turn can finish); omitted when there is no intent */
   onLater?: (item: PendingLink) => void;
   streaming?: boolean;
 }) {
   const { t } = useT();
-  /* 唤醒事件卡正文的显示层翻译上下文：本列一实例（卡内不重拉模型清单） */
+  /* Display-layer translation context for wakeup event card bodies: one instance per column (cards do not refetch the model list) */
   const trCtx = useTrCtx();
-  /*
-   * 跟随滚动：用户停在底部时随流式输出自动下滚；上翻阅读则不打扰，
-   * 滚回底部（距底 < 80px）自动恢复跟随。内容增高不会触发 scroll 事件，
-   * 只有用户主动滚动才更新 atBottom，二者不互扰。
-   */
+  /* Follow scrolling: auto-scrolls with the stream while the user is at the bottom; scrolling up pauses following, and returning to the bottom (< 80px) resumes it. Height changes fire no scroll event, so atBottom only updates on user scrolls */
   const scrollRef = useRef<HTMLDivElement>(null);
   const atBottomRef = useRef(true);
   const onScroll = () => {
@@ -488,7 +441,7 @@ function ChatColumn({
         <Badge className={cn('gap-1.5 text-white', tone)}>
           <Bot /> {model}
         </Badge>
-        {/* 消耗角标：对比模式下多列并排，同行数字即模型间的横向对比 */}
+        {/* Usage badge: in compare mode the columns sit side by side, so numbers on the same row compare models horizontally */}
         {tokens ? (
           <span className="text-muted-foreground tabular ml-auto text-xs">
             {fmtTokens(tokens)} tokens
@@ -502,7 +455,7 @@ function ChatColumn({
           </div>
         )}
         {messages.map((m, i) => {
-          /* 工具结果消息：独立一行小卡片，与发起它的调用块前后呼应 */
+          /* Tool result message: a small card on its own row, paired with the call block that triggered it */
           if (m.role === 'tool') {
             return (
               <div key={i} className="flex gap-2.5">
@@ -515,19 +468,13 @@ function ChatColumn({
               </div>
             );
           }
-          /* 唤醒事件消息（脚本完成 / Research）：进模型历史仍是 user role，
-             渲染层识别固定前缀画成居中事件卡片——对人是系统通知而非用户发言 */
+          /* Wakeup event message (script finished / Research): still a user-role entry in model history; the renderer recognizes a fixed prefix and draws a centered event card, i.e. a system notification to the user, not a user utterance */
           if (m.role === 'user' && isWakeEvent(m.content)) {
             return <WakeEventCard key={i} text={m.content} trCtx={trCtx} />;
           }
           const mine = m.role === 'user';
           const isLast = i === messages.length - 1;
-          /*
-           * 思维链显示规则：流式思考中（正文未开始）→ 折叠块独占、标题「思考中…」；
-           * 正文出现后 → 折叠块（收起）+ 正文气泡；流结束正文仍为空 → 思维链直接
-           * 顶上当正文——这是非思考模型（整条流没标签、全落进思考桶）和思考被
-           * max_tokens 截断两种情形的兜底，已发出的 delta 无法收回，只能在渲染层判。
-           */
+          /* Reasoning display rules: while reasoning streams and no body text exists yet, the collapse block is shown alone with the title 'Thinking...'; once body text appears, the block is collapsed next to the body bubble; if the stream ends with an empty body, the reasoning becomes the body. The last case covers non-thinking models (no tags in the whole stream, everything lands in the reasoning bucket) and reasoning truncated by max_tokens: emitted deltas cannot be withdrawn, so it is decided at render time */
           const think = mine ? undefined : m.reasoning;
           const thinkingNow = Boolean(think) && streaming && isLast && !m.content;
           const showThink = Boolean(think) && (thinkingNow || Boolean(m.content));
@@ -555,7 +502,7 @@ function ChatColumn({
                     )}
                   >
                     {mine && m.images?.length ? (
-                      /* 消息附带的图片：data URL 直接作 src；max-h 兜住长截图 */
+                      /* Images attached to a message: data URLs used directly as src; max-h keeps long screenshots in check */
                       <div className="mb-1.5 flex flex-wrap justify-end gap-1.5">
                         {m.images.map((src, j) => (
                           <img
@@ -567,7 +514,7 @@ function ChatColumn({
                         ))}
                       </div>
                     ) : null}
-                    {/* assistant 正文走 markdown；用户输入保持纯文本（无排版语义） */}
+                    {/* Assistant body renders as markdown; user input stays plain text (no layout semantics) */}
                     {mine || !body ? body : <MarkdownBody text={body} />}
                     {!mine && streaming && isLast && (
                       <span className="animate-pulse">▍</span>
@@ -575,7 +522,7 @@ function ChatColumn({
                   </div>
                 )}
                 {!mine && m.notice ? (
-                  /* 非致命提示（截短等）独立成行：只给人看，不进模型请求（防复读放大） */
+                  /* Non-fatal notices (e.g. truncation) on their own row: shown to the user only, never sent in model requests (avoids echo amplification) */
                   <div className="text-muted-foreground mt-1 whitespace-pre-wrap text-xs leading-[18px]">
                     {m.notice}
                   </div>
@@ -584,7 +531,7 @@ function ChatColumn({
             </div>
           );
         })}
-        {/* create_* 工具的跳转意图：不在流式期抢路由，等模型说完话用户自己决定 */}
+        {/* Navigation intent from create_* tools: don't hijack the route mid-stream; wait until the model finishes and let the user decide */}
         {!!links?.length && onGo && (
           <div className="flex flex-wrap gap-2 pl-9.5">
             {links.map((item, i) => (
@@ -595,12 +542,11 @@ function ChatColumn({
                   className="h-7 gap-1.5 px-3 text-xs"
                   onClick={() => onGo(item)}
                 >
-                  {/* 模块名按 module 键经 i18n 出词，跟随界面语言——link.label 是
-                   * 构造时固化的中文快照，直拼会出「Open · new 训练」这类中英混杂 */}
+                  {/* The module name goes through i18n by the module key so it follows the UI language; link.label is a Chinese snapshot fixed at construction, concatenating it directly yields mixed Chinese/English text */}
                   {t('chat.goLink', { label: t(MODULES[item.link.module].label) })}
                   <ChevronRight size={12} />
                 </Button>
-                {/* 稍后再说：不跳转但让挂起回合收尾，模型可继续帮用户调参；按钮保留可再点 */}
+                {/* 'Later': no navigation, but the pending turn wraps up so the model can keep helping tune params; the button stays clickable */}
                 {onLater && (
                   <Button
                     size="sm"
@@ -620,11 +566,7 @@ function ChatColumn({
   );
 }
 
-/*
- * 唤醒事件消息的固定前缀：与合成侧成对维护（脚本泵拼「[脚本事件] …」、
- * 研究泵 composeWakeupMessage 拼「[Auto Research 唤醒] …」）。进模型历史仍是
- * user role（协议约束），渲染层只借前缀区分展示形态。
- */
+/* Fixed prefixes of wakeup event messages, kept in sync with the composing side (the script pump and the research pump's composeWakeupMessage). Still a user-role entry in model history (protocol constraint); the renderer uses the prefix only to choose the display form */
 const SCRIPT_EVENT_PREFIX = '[脚本事件]';
 const RESEARCH_EVENT_PREFIX = '[Auto Research 唤醒]';
 
@@ -632,14 +574,12 @@ function isWakeEvent(text: string): boolean {
   return text.startsWith(SCRIPT_EVENT_PREFIX) || text.startsWith(RESEARCH_EVENT_PREFIX);
 }
 
-/** 唤醒事件卡片：居中系统通知形态，无头像不占用户位；正文等宽小字展示日志尾 */
+/** Wakeup event card: a centered system notification with no avatar or user slot; the body shows the log tail in small monospace text */
 function WakeEventCard({ text, trCtx }: { text: string; trCtx: PanelTrCtx | null }) {
   const { t } = useT();
   const script = text.startsWith(SCRIPT_EVENT_PREFIX);
   const body = text.replace(script ? SCRIPT_EVENT_PREFIX : RESEARCH_EVENT_PREFIX, '').trim();
-  /* 正文显示层翻译：落盘是给模型的调度指令原文（user role 不进历史翻译），
-   * 但卡片对人是事件通知——正文跟界面语言（含 traceback 时协议保留原文）。
-   * trCtx 由页面顶层传入：卡内不调 useTrCtx，避免多卡重复拉模型清单 */
+  /* Display-layer translation: the stored body is the scheduling instruction for the model (user role, not translated in history), but the card is an event notification for the user, so its body follows the UI language (tracebacks keep the original text). trCtx comes from the page top level: the card does not call useTrCtx, avoiding duplicate model-list fetches across cards */
   const bodyTr = useTrMap(body ? [body] : [], trCtx);
   return (
     <div className="mx-auto w-full max-w-[85%]">
@@ -656,20 +596,8 @@ function WakeEventCard({ text, trCtx }: { text: string; trCtx: PanelTrCtx | null
   );
 }
 
-/**
- * assistant 正文的 markdown 渲染。
- *
- * 样式用手写的 components 映射贴既有气泡体系（不为一个消费点引入
- * tailwind typography 整个插件）；react-markdown 默认转义 raw HTML，
- * 模型输出注入片段也不会被执行。流式期间未闭合的加粗/标题会短暂
- * 显示字面符号——所有流式 markdown 产品共有的过渡态，不额外处理。
- */
-/*
- * markdown 链接分流：agent 给的站内直达链接（如总结里的「研究详情 · 脚本」
- * /research/:id/scripts#scripts）走 SPA 导航——保留对话页状态，hash 锚点由
- * 详情壳的滚到机制承接；站外链接维持新标签整页打开。保留 <a> 形态
- * （中键新开/复制链接语义不变）。
- */
+/** Markdown rendering of assistant bodies. Styles use a handwritten components map to match the existing bubble system (no tailwind typography plugin for a single consumer). react-markdown escapes raw HTML by default, so injected fragments in model output are not executed. Unclosed bold/heading markers during streaming briefly show as literal symbols: a transient state common to all streaming markdown renderers, left unhandled */
+/* Markdown link routing: in-app links from the agent (e.g. /research/:id/scripts#scripts in a summary) use SPA navigation to keep chat page state, with the hash anchor handled by the detail shell's scroll-to mechanism; external links still open in a new tab. The <a> element is preserved so middle-click and copy-link semantics are unchanged */
 function MarkdownLink({ href, children }: { href?: string; children?: ReactNode }) {
   const navigate = useNavigate();
   const internal = Boolean(href && href.startsWith('/') && !href.startsWith('//'));
@@ -721,7 +649,7 @@ const markdownComponents: NonNullable<Parameters<typeof ReactMarkdown>[0]['compo
   hr: () => <hr className="border-border" />,
 };
 
-// 未改变的历史正文不重复解析；流式末条继续按 text 更新。
+// Unchanged history bodies are not re-parsed; the last message keeps updating from text while streaming.
 const MarkdownBody = memo(function MarkdownBody({ text }: { text: string }) {
   return (
     <div className="flex flex-col gap-2">
@@ -730,7 +658,7 @@ const MarkdownBody = memo(function MarkdownBody({ text }: { text: string }) {
   );
 });
 
-/** 相对时间：会话列表用「x 分钟前」这档粗粒度足够；t 由调用方传入 */
+/** Relative time: coarse granularity ('x minutes ago') is enough for the session list; t is passed by the caller */
 function fmtAgo(at: number, t: (key: MessageKey, vars?: Record<string, string | number>) => string): string {
   const s = Math.max(0, Date.now() - at) / 1000;
   if (s < 60) return t('chat.justNow');
@@ -739,14 +667,8 @@ function fmtAgo(at: number, t: (key: MessageKey, vars?: Record<string, string | 
   return t('chat.daysAgo', { n: Math.floor(s / 86400) });
 }
 
-/*
- * web_search 的工具结果：带编号的标题/链接/摘要块。引用处注明「来源 [n]」
- * 的引导写在工具 description 与 WEB_SEARCH_SYSTEM 里，这里只给数据本身。
- */
-/**
- * 左侧会话列表（会话态专用，hero 态不渲染列表）。「新建对话」入口不放在
- * 这里——侧栏「➕ 新建对话」导航与页头返回键已承担回首页的职责。
- */
+/* web_search tool result: numbered blocks of title/link/snippet. The instruction to cite 'source [n]' lives in the tool description and WEB_SEARCH_SYSTEM; only the data is given here */
+/** Left session list (conversation state only; not rendered in hero state). No 'new chat' entry here: the sidebar chat nav and the header back button already lead back home */
 function ConversationList({
   chats,
   activeConv,
@@ -756,12 +678,11 @@ function ConversationList({
   chats: ChatMeta[];
   activeConv: string;
   onOpen: (id: string) => void;
-  /** 删除一段对话；不传则不显示删除入口 */
+  /** Deletes a conversation; when omitted, no delete entry is shown */
   onRemove?: (id: string) => void;
 }) {
   const { t } = useT();
-  /* 会话名（AI 起的标题/首条消息摘要）显示层翻译：执行模型用全局 AI 模型
-   * 记忆（useTrCtx）；同名缓存全站共享 */
+  /* Display-layer translation of conversation names (AI-generated title / first-message summary): uses the global AI model memory (useTrCtx); the name cache is shared site-wide */
   const trCtx = useTrCtx();
   const titleTr = useTrMap(chats.map((c) => c.title), trCtx);
   return (
@@ -771,10 +692,7 @@ function ConversationList({
           <div className="text-muted-foreground px-3.5 py-2.5 text-[13px]">{t('chat.noChats')}</div>
         )}
         {chats.map((c) => (
-          /*
-            行是 div 而非 button：行内还有删除按钮，button 套 button 不合法。
-            删除按钮 hover 才现身，标题行给它留出 pe-5 的位置。
-          */
+          /* The row is a div rather than a button because it contains a delete button (nested buttons are invalid). The delete button appears on hover; the title row reserves pe-5 for it */
           <div
             key={c.id}
             role="button"
@@ -793,11 +711,7 @@ function ConversationList({
             <span className="text-foreground truncate pe-5 text-[13px]">{titleTr.get(c.title) ?? c.title}</span>
             <span className="text-muted-foreground text-xs">{fmtAgo(c.updatedAt, t)}</span>
             {onRemove && (
-              /*
-                删除要二次确认，但不用 window.confirm：预览面板的 iframe 没有
-                allow-modals 权限时它不弹窗且恒返回 false，按钮看起来就是「点了
-                没反应」。AlertDialog 是 React 渲染的弹层，不受沙箱影响。
-              */
+              /* Deletion asks for confirmation, but not via window.confirm: without allow-modals in the preview iframe it never opens and always returns false, so the button looks unresponsive. AlertDialog is rendered by React and unaffected by the sandbox */
               <AlertDialog>
                 <AlertDialogTrigger asChild>
                   <button
@@ -809,12 +723,7 @@ function ConversationList({
                     <Trash2 size={12} />
                   </button>
                 </AlertDialogTrigger>
-                {/*
-                  Content 渲染在 portal（DOM 在 body 下），但 React 的合成事件沿
-                  React 树冒泡——它仍是列表行 div 的后代，点「取消/删除」会窜到
-                  行的 onClick（切换会话/回首页），把弹窗连同删除一起拆走。
-                  在这里截断，弹层内的点击不再影响外层。
-                */}
+                {/* Content renders in a portal (DOM under body), but React's synthetic events bubble along the React tree; it is still a descendant of the list row div, so clicking cancel/delete would reach the row's onClick (switch session / go home) and tear down the dialog along with the deletion. Stop propagation here so clicks inside the popover don't affect the outer layer. */}
                 <AlertDialogContent onClick={(e) => e.stopPropagation()}>
                   <AlertDialogHeader>
                     <AlertDialogTitle>{t('chat.deleteChatTitle')}</AlertDialogTitle>
@@ -836,14 +745,10 @@ function ConversationList({
   );
 }
 
-/**
- * 对话页。打开即见一个居中的大对话框（hero）；发一条或点开历史会话后，
- * 才切到左列表 + 右对话区。「对比模式」下右侧变多列——对应设计里的多模型并排对比。
- */
+/** Chat page. Opens with a centered hero composer; after the first message or when opening a past conversation it switches to a left list plus a right conversation area. In compare mode the right side becomes multiple columns, one per model */
 export function ChatPage() {
   const { t, locale } = useT();
-  /* 当前语种镜像：异步翻译完成时校验语种是否已切（切了就放弃本次 patch，
-   * 新语种的重拉已在路上）；locale effect 切语言重拉也靠它对齐 */
+  /* Mirror of the current locale: when an async translation finishes, check that the locale has not changed (if it has, drop the patch; the refetch for the new locale is already in flight). The locale effect relies on it to align the refetch on language switch */
   const localeRef = useRef(locale);
   localeRef.current = locale;
   const mod = MODULES.chat;
@@ -853,35 +758,24 @@ export function ChatPage() {
   const [searchParams, setSearchParams] = useSearchParams();
   const convParam = searchParams.get('conv');
 
-  /* 模型配置来自「模型」页管理的 ~/.trainbench/models.json；展览模式再前置注入默认模型 */
+  /* Model config comes from ~/.trainbench/models.json, managed on the Models page; expo mode also prepends the default models */
   const [modelConfigs, setModelConfigs] = useState<ModelConfig[]>([]);
   const ids = modelConfigs.map((m) => m.id);
   const [models, setModels] = useState<string[]>([]);
   const [single, setSingle] = useState('');
-  /*
-   * 登录会话与默认模型：msModelIds 标记哪些模型走会话 token 鉴权（提交时随
-   * x-swift-api-key 头带给服务端）。未登录恒为空集合——两种模式同一条链。
-   */
-  /* 全局设置（机器侧）：人格 prompt 从这里解；默认采样在 loaded 后同步一次；令牌同源 */
+  /* Login session and default models: msModelIds marks the models that authenticate with the session token (sent as the x-swift-api-key header on submit). Always empty when logged out: one code path for both modes */
+  /* Global (machine-side) settings: the persona prompt is resolved here, default sampling is synced once after load, and the token shares the same origin */
   const { settings, loaded: settingsLoaded } = useSettings();
   const token = settings.msToken;
   const [msModelIds, setMsModelIds] = useState<Set<string>>(new Set());
-  /* 当前会话：'' = 尚未开始（hero 态或刚点「新对话」），首条消息发送时建档 */
+  /* Current conversation: '' = not started yet (hero state or right after 'New chat'); created when the first message is sent */
   const [activeConv, setActiveConv] = useState('');
-  /*
-   * 首页会话列表只列首页的对话：页面助手（PageAssistant）的会话带 page
-   * 归属标记，在各页助手的清单里续聊，不混进这里。
-   */
+  /* The home session list only shows home conversations: PageAssistant sessions carry a page marker and continue in their own page's assistant list */
   const chats = useChats().filter((c) => !c.page);
 
-  /*
-   * Research 绑定：当前会话关联的研究会话。切换会话时发现一次；每轮
-   * 发送结束后再补一次（create_research 发生在流式往返里，往返结束才在
-   * 服务端落盘可见）。绑定在 → 事件轮询（见 send 下方的唤醒 effect）+ 对话
-   * 区模型选择器旁的研究状态徽标 + Research 指引与工具常驻注入。
-   */
+  /* Research binding: the research session attached to the current conversation. Discovered on conversation switch and refreshed after each send completes (create_research is persisted server-side only after the round trip ends). When bound: event polling (see the wakeup effect below send), a research status badge next to the column's model selector, and constant injection of the Research guide and tools */
   const [research, setResearch] = useState<ResearchSummary | null>(null);
-  /* 研究面板（对话区内嵌的研究记录+事件流）：徽标点开/收起；详情态另拉全量 */
+  /* Research panel (research record + event stream embedded in the conversation area); toggled by the badge, full detail is fetched only while open */
   const [researchPanelOpen, setResearchPanelOpen] = useState(false);
   const [researchDetail, setResearchDetail] = useState<ResearchSession | null>(null);
   useEffect(() => {
@@ -892,7 +786,7 @@ export function ChatPage() {
     listResearch()
       .then((list) => setResearch(boundResearch(list, activeConv)))
       .catch(() => {
-        /* 服务端研究面暂不可用：本轮不带绑定，不拦对话 */
+        /* Server research endpoint temporarily unavailable: this turn carries no binding, the conversation is not blocked */
       });
   }, [activeConv]);
   const refreshResearchBinding = (conv: string) => {
@@ -901,50 +795,23 @@ export function ChatPage() {
       .catch(() => {});
   };
 
-  /*
-   * turns 是渲染缓存（真相在 server 的 convs.json）：切会话/刷新时从
-   * convParam effect 的拉回填充，回合增量经 SSE patch——localStorage 不再
-   * 是对话本体的存储。
-   */
+  /* turns is a render cache (the source of truth is the server's convs.json): filled by the convParam effect's fetch on conversation switch/refresh, with turn increments applied via SSE patches. localStorage is no longer the storage of the conversation itself */
   const [turns, setTurns] = useState<Record<string, Record<string, ChatMessage[]>>>({});
-  /*
-   * 在跑回合的列名（SSE 维护）：streaming 是它的派生——回合执行在 server，
-   * 页面刷新后靠 SSE 首连 sync 事件恢复，不再随组件生命期复位。
-   */
+  /* Columns with a running turn (maintained via SSE); streaming is derived from it. Turns execute on the server, and after a refresh the busy state is restored by the first SSE sync event rather than reset with the component lifecycle */
   const [busyList, setBusyList] = useState<string[]>([]);
   const streaming = busyList.length > 0;
-  /*
-   * create_* 工具上抛的跳转意图，按「会话 :: 模型列」分桶存（含引擎挂起
-   * callId：点击「前往查看」/「稍后再说」后回传续轮）。点击按钮时才落预填
-   * 并跳转（消融场景下用户可能想先继续对话，自动跳转会打断）。点掉的按钮
-   * 即消费，不点就一直在那，刷新后经 SSE 重连的挂起重放回来（组件态；
-   * 跳转与否本来就是即时决策，不进 turns 持久化）。
-   */
+  /* Navigation intents raised by create_* tools, bucketed by 'conversation :: model column', including the engine suspension callId so the turn resumes after 'View'/'Later'. Prefill and navigation happen only on click (the user may prefer to keep chatting, and auto-navigation would interrupt). A clicked button is consumed; an unclicked one stays and is replayed after a refresh through SSE-suspended replay (component state only: navigation is an immediate decision and is not persisted in turns) */
   const [pendingLinks, setPendingLinks] = useState<Record<string, PendingLink[]>>({});
-  /** 技能注入段：mount 时拉一次清单拼好，send() 直接消费（空串 = 无技能不注入） */
+  /** Skill injection block: the list is fetched and assembled once on mount and consumed by send() (empty string = no skills, nothing injected) */
   const [skillsSystem, setSkillsSystem] = useState('');
 
-  /*
-   * URL 的 conv 参数是会话态的唯一开关：有值进对应会话；被清空（点侧栏「对话」
-   * 导航、点「新对话」、再点当前会话的 toggle）即回首页。依赖只有 convParam，
-   * hero 首发建档即写入 conv 参数（见 send），effect 的 if 分支与发送侧的
-   * setActiveConv/setStarted 同值幂等，不会重置发送态。
-   *
-   * 进会话时顺带恢复该会话实际用过的模型：默认选中（清单第一条或官方默认
-   * 模型）与会话存消息的桶未必是同一个——不恢复的话右侧是空列（消息都在
-   * 另一个模型的桶里，看着像「历史丢了」）。当前选中桶有消息就不动；否则
-   * 切到消息最多的桶（对比会话的主力列，单模型会话就是唯一桶）。只读此处
-   * 闭包里的镜像：会话切换发生在挂载后、turns 全量在手，而流式中途不重跑
-   * （依赖只有 convParam），不会把用户手切的模型又拨回去。
-   */
+  /* The URL conv param is the only switch for conversation state: a value enters that conversation; clearing it (sidebar 'Chat' nav, 'New chat', or clicking the current session again) returns home. convParam is the only dependency: the hero first send writes conv (see send), and the effect's if branch is idempotent with the send side's setActiveConv/setStarted, so send state is never reset. Entering a conversation also restores the model it actually used: the default selection (first list entry or official default model) may differ from the bucket holding the messages, which would leave the right side empty (messages sit in another model's bucket and the history looks lost). The selected bucket is kept if it has messages; otherwise the bucket with the most messages is selected (the primary column of a compare conversation, the only bucket of a single-model one). Only the closure mirror is read: switching happens after mount with turns in hand, and the effect does not rerun mid-stream (convParam is the only dependency), so a manually selected model is not reverted */
   useEffect(() => {
     if (convParam) {
       setActiveConv(convParam);
       setStarted(true);
       restoreBucketModel(convParam, turns[convParam] ?? {});
-      /*
-       * server 桶拉回（会话激活时，visibility 恢复时同函数重做，见下方监听）。
-       */
+      /* Fetch server buckets (when the conversation activates; redone by the same function on visibility restore, see the listener below) */
       void pullServerTurns();
     } else {
       setActiveConv('');
@@ -953,13 +820,7 @@ export function ChatPage() {
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [convParam]);
 
-  /*
-   * 恢复会话主力列：当前选中桶有消息就不动（用户手切过、切模型搬过桶的都
-   * 不拨回）；否则切到消息最多的桶（对比会话的主力列，单模型会话就是唯一
-   * 桶）。刷新时 convParam effect 跑在拉回之前（turns 还是空），恢复动作由
-   * pullServerTurns 拉到 server 桶后补跑——否则 single 停在默认模型上，
-   * 消息都在另一个模型的桶里，右侧是空列（看着像「历史丢了」）。
-   */
+  /* Restore the conversation's primary column: keep the selected bucket if it has messages (manual switches and model-change moves are respected); otherwise select the bucket with the most messages. On refresh the convParam effect runs before the fetch (turns still empty), so the restore is redone by pullServerTurns once the server buckets arrive; otherwise single mode would stay on the default model and show an empty column while the messages sit in another model's bucket */
   const restoreBucketModel = (conv: string, buckets: Record<string, ChatMessage[]>) => {
     if ((buckets[single] ?? []).length) return;
     let best = '';
@@ -973,15 +834,7 @@ export function ChatPage() {
     if (best) setSingle(best);
   };
 
-  /*
-   * 显示层翻译：拉回的 server 桶按当前界面语言把 assistant 消息翻成译文再
-   * 展示，落盘原文不动。原文先合并入列（不阻塞渲染），译文落地后按位
-   * patch——updater 是纯映射（StrictMode 双调幂等），翻译期间 SSE 追加的
-   * 新消息不会被整桶替换冲掉（base 更长时只 patch 前段，base 更短则不动）。
-   * 翻译完成时语种已切则放弃；切语言经 deps effect 重拉对齐。每个桶用该列
-   * 模型执行翻译（MS 默认列带会话 token，models.json 列不带——与回合提交
-   * 同一鉴权口径），缓存命中零模型调用。
-   */
+  /* Display-layer translation: assistant messages in fetched server buckets are translated into the current UI language for display; stored originals are untouched. Originals enter the column first (non-blocking) and translations are patched in place afterwards. The updater is a pure mapping (idempotent under StrictMode double invoke), so messages appended by SSE during translation survive (when base is longer only the covered prefix is patched; when base is shorter nothing changes). The patch is dropped if the locale changed meanwhile; a locale switch refetches via the deps effect. Each bucket is translated with its column's model (the MS default column carries the session token, models.json columns do not: same auth rule as turn submission); cache hits cost zero model calls */
   const translateAndPatch = async (conv: string, buckets: Record<string, ChatMessage[]>) => {
     const entries = Object.entries(buckets);
     const translated = await Promise.all(
@@ -1009,8 +862,7 @@ export function ChatPage() {
         if (!base || base.length < msgs.length) continue;
         const next = base.map((msg, i) => {
           const tr = msgs[i];
-          /* content/reasoning/notice 任一有译文都替换——截短提示只有 notice
-           * 字段（正文无变化），只比 content 会把 notice 译文丢弃 */
+          /* Replace when any of content/reasoning/notice has a translation: a truncation notice only changes notice (content is unchanged), so comparing content alone would drop the notice translation */
           return msg.role === 'assistant' && tr &&
             (tr.content !== msg.content || tr.reasoning !== msg.reasoning || tr.notice !== msg.notice)
             ? tr
@@ -1027,24 +879,18 @@ export function ChatPage() {
   const translateAndPatchRef = useRef(translateAndPatch);
   translateAndPatchRef.current = translateAndPatch;
 
-  /* 内嵌研究面板标题（研究目标）的显示层翻译：trCtx 用当前选中模型（与
-   * 内嵌面板同口径），无模型时保持原文 */
+  /* Display-layer translation of the embedded research panel title (research goal): trCtx uses the currently selected model (same as the embedded panel); the original is kept when no model is selected */
   const goalTr = useTrMap(
     research?.goal ? [research.goal] : [],
     single ? { locale, model: single, apiKey: msModelIds.has(single) && token ? token : undefined } : null,
   );
 
-  /*
-   * 桶拉回（会话激活与页面重新可见共用）：server 是唯一真相源，本地短于
-   * server 时采用 server 版（唤醒回合在页面关闭期间写的轮次、SSE 丢帧的
-   * 增量都由此补齐）。切回标签页/电脑唤醒后组件不会重新 mount，拉回必须
-   * 跟着 visibility 重做。
-   */
+  /* Bucket fetch (shared by conversation activation and page visibility restore): the server is the single source of truth; when the local copy is shorter than the server's, the server version is adopted (turns written by wakeup turns while the page was closed and increments lost to dropped SSE frames are filled in here). The component does not remount when the tab becomes visible again, so the fetch must follow visibility */
   const pullServerTurns = async (): Promise<void> => {
     if (!convParam) return;
     const buckets = await fetchConvBuckets(convParam);
     if (!Object.keys(buckets).length) return;
-    /* 拉到 server 桶即补跑主力列恢复（刷新时 convParam effect 早于拉回） */
+    /* Once the server buckets arrive, rerun the primary-column restore (on refresh the convParam effect runs before the fetch) */
     restoreBucketModel(convParam, buckets);
     setTurns((prev) => {
       const cur = prev[convParam] ?? {};
@@ -1059,8 +905,7 @@ export function ChatPage() {
       if (!changed) return prev;
       return { ...prev, [convParam]: merged };
     });
-    /* 显示层翻译：原文先入列，译文落地后按位 patch（不阻塞渲染）；走 ref
-     * ——convParam effect 的闭包是建立时的 render，读最新语种/令牌/清单 */
+    /* Display-layer translation: originals enter the column first and translations are patched in place afterwards (non-blocking); goes through a ref because the convParam effect closure is the render at creation time, while this needs the latest locale/token/model list */
     void translateAndPatchRef.current(convParam, buckets);
   };
   const pullServerTurnsRef = useRef(pullServerTurns);
@@ -1073,8 +918,7 @@ export function ChatPage() {
     return () => document.removeEventListener('visibilitychange', onVisible);
   }, []);
 
-  /* 切界面语言：重拉 server 桶按新语种重翻展示（缓存键含语种，原语种缓存
-   * 保留，切回零成本）；无会话时 pullServerTurns 内部直接返回 */
+  /* Locale switch: refetch server buckets and retranslate for display under the new locale (the cache key includes the locale, so the old locale's cache is kept and switching back is free); with no conversation, pullServerTurns returns immediately */
   useEffect(() => {
     void pullServerTurnsRef.current();
   }, [locale]);
@@ -1082,12 +926,7 @@ export function ChatPage() {
   useEffect(() => {
     void (async () => {
       try {
-        /*
-         * 已登录时把服务端选出的默认模型（dolphin 的 DeepSeek/Kimi/Qwen 各取
-         * 排最前且可用的一条）前置到下拉首位，默认选中整体最前那条；清单拉取
-         * 失败不拦对话——退回 models.json 条目。未登录只加载 models.json，
-         * 行为不变。手动添加的 MS 推理条目与热度清单重合时不重复显示。
-         */
+        /* When logged in, move the server-picked default models (the first available DeepSeek/Kimi/Qwen on dolphin) to the top of the dropdown and select the very first one by default; a failed list fetch does not block chat and falls back to the models.json entries. When logged out only models.json is loaded. Manually added MS inference entries are not duplicated against the popularity list */
         const [configs, ms] = await Promise.all([
           listModels(),
           token ? listMsModels().catch(() => null) : Promise.resolve(null),
@@ -1103,25 +942,19 @@ export function ChatPage() {
     })();
   }, [token]);
 
-  /*
-   * 技能清单：mount 拉一次拼成 system 注入段。失败静默（技能是增强不是依赖，
-   * 端点异常不该挡对话）；拉到空清单同样不注入。
-   */
+  /* Skill list: fetched once on mount and assembled into the system injection block. Failures are silent (skills are an enhancement, not a dependency; a broken endpoint must not block chat); an empty list injects nothing */
   useEffect(() => {
     listSkills()
       .then((skills) => setSkillsSystem(buildSkillsSystem(skills)))
       .catch(() => {
-        /* 服务端技能面暂不可用：本轮会话不带技能上下文 */
+        /* Server skill endpoint temporarily unavailable: this session turn carries no skill context */
       });
   }, []);
 
   const modelOptions = ids.map((m) => ({ value: m, label: m }));
   const columnTurns = (modelId: string): ChatMessage[] => turns[activeConv]?.[modelId] ?? [];
 
-  /*
-   * 当前会话各列的 token 消耗（估算）：逐条缓存兜住流式增量——每帧换引用的
-   * 只有末条消息，历史条目零重算。对比模式下多列并排，头部数字即横向对比。
-   */
+  /* Estimated token usage per column of the current conversation: memoized per message so streaming increments only recompute the last message (the only one whose reference changes per frame); history entries are never recalculated. Columns sit side by side in compare mode, so the header numbers compare directly */
   const activeBuckets = turns[activeConv];
   const convTokensMap = useMemo(() => {
     const out: Record<string, number> = {};
@@ -1131,19 +964,14 @@ export function ChatPage() {
     return out;
   }, [activeBuckets]);
 
-  /*
-   * 研究静默期的下次自动唤醒（分钟）：stallSince 在场 = 无在飞且非终态（server
-   * 哨兵 2s 维护，有任务/回合在跑即清零），下次触发 = 无在飞满 30 分钟，且距
-   * 上次 stall 事件至少 1 小时（冷却）——两参数镜像自 vite.config.ts 的哨兵。
-   * 决策徽标带上它，用户才不用猜「后台还活着没有」。
-   */
+  /* Next auto-wakeup during a research stall (minutes): stallSince is set when nothing is in flight and the session is non-terminal (maintained by the server sentinel every 2s, cleared whenever a task or turn is running). Next trigger = 30 minutes with nothing in flight and at least 1 hour since the last stall event (cooldown); both parameters mirror the sentinel in vite.config.ts. The decision badge shows it so the user need not guess whether the background job is still alive */
   const idleWakeMin = (() => {
     if (!research || research.status !== 'deciding' || !research.stallSince) return null;
     const next = Math.max(research.stallSince + 30 * 60_000, (research.lastStallAt ?? 0) + 60 * 60_000);
     return Math.max(Math.ceil((next - Date.now()) / 60_000), 1);
   })();
 
-  /* 按钮点击：落预填（含会话续聊上下文）→ 跳转 → 回传引擎续轮（模型知道用户已跳）→ 消费掉这个意图 */
+  /* Click: apply the prefill (with conversation context) -> navigate -> notify the engine to resume the turn (the model learns that the user navigated) -> consume the intent */
   const goCreatedLink = (modelId: string, item: PendingLink) => {
     writePrefill(item.link.module, item.link.payload);
     navigate(item.link.to);
@@ -1161,7 +989,7 @@ export function ChatPage() {
       `用户已点击跳转到 ${item.link.to}，表单已按上述参数预填；目标页的 AI 助手会带着这段对话续聊，后续引导交给它。`,
     );
   };
-  /* 稍后再说：不跳转、按钮保留（用户之后仍可点），回传后挂起回合收尾，模型可继续调参 */
+  /* Later: no navigation, the button stays (still clickable later), and the engine is notified so the suspended turn finishes and the model can keep tuning parameters */
   const laterCreatedLink = (modelId: string, item: PendingLink) => {
     void resolvePageTool(
       activeConv,
@@ -1171,31 +999,20 @@ export function ChatPage() {
     );
   };
 
-  /*
-   * 发送防重入：streaming / draft / activeConv 全是异步提交的 React state——双击
-   * 发送按钮、或在 state 提交生效前再按一次 Enter，第二次调用读到的守卫仍是旧值
-   * （streaming 仍 false、activeConv 仍空），同一条消息会生成两个会话，列表里
-   * 出现成对同名条目。ref 同步生效，锁住整次流式往返。
-   */
+  /* Send re-entrancy guard: streaming / draft / activeConv are asynchronously committed React state, so a double click or a second Enter before the commit reads stale guard values (streaming still false, activeConv still empty) and the same message creates two conversations (paired same-name entries in the list). The ref takes effect synchronously and locks the whole streaming round trip */
   const sending = useRef(false);
 
-  /* shell 会话级允许集：审批卡勾过「总是允许」的命令名，后续同名命令直接执行 */
+  /* Session-level shell allow set: command names approved with 'always allow' run directly on later occurrences */
   const allowedCommands = useRef(new Set<string>());
 
-  /*
-   * 会话级「无需审批」总闸（配置浮层里开）：开启后 requestApproval 直接放行，
-   * 覆盖 shell / 训练启动等全部审批面。真相源在引擎侧（approvals.json 持久，
-   * 后台唤醒回合同样生效）：进会话时如实显示、切换即时同步——持久免审对
-   * 用户始终可见可控。hero 态的 sessionStorage 键只是「下一个会话」的一次
-   * 性意图，带上即消费。
-   */
+  /* Session-level 'no approval' master switch (in the settings popover): when on, requestApproval approves directly, covering shell, training launch and all other approval surfaces. The source of truth is engine-side (persisted in approvals.json, also effective for background wakeup turns): shown as-is on entering a conversation and synced immediately on toggle. The hero-state sessionStorage key is only a one-shot intent for the 'next conversation', consumed when carried over */
   const [noApproval, setNoApprovalState] = useState(false);
-  /* 轮询闭包读最新总闸态用（effect 依赖里不含 noApproval，避免重订阅） */
+  /* Lets polling closures read the latest master-switch state (noApproval is not in the effect deps, to avoid resubscribing) */
   const noApprovalRef = useRef(false);
   noApprovalRef.current = noApproval;
   useEffect(() => {
     if (!activeConv) {
-      /* hero 态：开关反映「下一个会话」的意图（sessionStorage 空后缀键） */
+      /* Hero state: the switch reflects the 'next conversation' intent (sessionStorage key with a suffix) */
       try {
         setNoApprovalState(sessionStorage.getItem('trainbench-noapproval:') === '1');
       } catch {
@@ -1206,13 +1023,7 @@ export function ChatPage() {
     let cancelled = false;
     void (async () => {
       try {
-        /*
-         * 开关的真相源是引擎侧的会话级免审（approvals.json 持久、后台唤醒
-         * 回合同样生效）——进会话先问引擎，如实显示（含上次会话遗留的
-         * 开启态，关标签页并不清引擎侧）。引擎侧未开启时才看 hero 意图：
-         * hero 键是「下一个会话」的一次性意图，带上即消费——长开标签页
-         * 里的后续新会话不再静默继承（免审不成为默认）。
-         */
+        /* The switch's source of truth is the engine-side session-level exemption (persisted in approvals.json, also effective for background wakeup turns): on entering a conversation, ask the engine first and show its state (including one left on by a previous session; closing the tab does not clear the engine side). The hero intent is consulted only when the engine side is off: the hero key is a one-shot 'next conversation' intent, consumed when carried over, so later new conversations in a long-lived tab do not silently inherit it */
         const res = await fetch(`/api/headless/approvals?conv=${encodeURIComponent(activeConv)}`);
         const r = res.ok ? ((await res.json()) as { bypass?: boolean }) : {};
         if (cancelled) return;
@@ -1238,12 +1049,9 @@ export function ChatPage() {
       if (v) sessionStorage.setItem(`trainbench-noapproval:${activeConv}`, '1');
       else sessionStorage.removeItem(`trainbench-noapproval:${activeConv}`);
     } catch {
-      /* 隐私模式等 sessionStorage 不可用：退化为纯组件态（刷新即关） */
+      /* sessionStorage unavailable (e.g. privacy mode): fall back to pure component state (closed on refresh) */
     }
-    /*
-     * 引擎侧即时同步，不等下一回合提交：研究会话由事件唤醒驱动、没有页面
-     * 提交可等，拖到下回合等于关不掉；开启同理立即覆盖后台唤醒回合。
-     */
+    /* Sync to the engine immediately instead of waiting for the next turn submission: research sessions are driven by event wakeups and have no page submission to wait for, so deferring would make the switch impossible to turn off; enabling likewise takes effect for background wakeup turns right away */
     if (activeConv) {
       void fetch('/api/headless/approvals/bypass', {
         method: 'POST',
@@ -1253,11 +1061,11 @@ export function ChatPage() {
     }
   };
 
-  /* shell 等立即执行类操作的审批状态机（统一 agent 层的 hook，卡片渲染在下方） */
+  /* Approval state machine for immediately executed operations such as shell (a unified agent-layer hook; cards are rendered below) */
   const { approval, alwaysAllow, setAlwaysAllow, requestApproval, settleApproval } = useApproval({
     onAlwaysAllow: (command) => {
       allowedCommands.current.add(command);
-      /* 同步 server 白名单：浏览器关闭后的 headless 续轮按同一份放行 */
+      /* Sync the server allowlist: headless resumed turns after the browser closes use the same list */
       void fetch('/api/headless/approvals/allow', {
         method: 'POST',
         headers: { 'Content-Type': 'application/json' },
@@ -1265,11 +1073,7 @@ export function ChatPage() {
       }).catch(() => undefined);
     },
   });
-  /*
-   * headless 审批：浏览器关闭期间 server 侧研究回合挂起的审批，打开页面时
-   * 拉回来渲染（决定走 POST，挂起的 server 回合 1s 内恢复）；同拍把共用白名单
-   * 灌进本地允许集——「总是允许」跨 headless/浏览器一致生效。
-   */
+  /* Headless approvals: approvals suspended by server-side research turns while the browser was closed are fetched and rendered when the page opens (decisions go via POST; the suspended server turn resumes within 1s). The shared allowlist is loaded into the local allow set at the same time, so 'always allow' holds across headless and browser */
   const [headlessApprovals, setHeadlessApprovals] = useState<
     { id: string; title: string; reason: string; command?: string }[]
   >([]);
@@ -1289,18 +1093,14 @@ export function ChatPage() {
         };
         for (const c of r.allowed ?? []) allowedCommands.current.add(c);
         const list = r.approvals ?? [];
-        /*
-         * 免审总闸开着：挂起的引擎审批（含浏览器关闭期间挂起的）直接自动
-         * 批准，不渲染卡——「本会话内所有操作免审批」的同一语义。不带
-         * alwaysAllow：免审是会话期意图，不进跨会话白名单。
-         */
+        /* Master switch on: suspended engine approvals (including those suspended while the browser was closed) are approved automatically with no card rendered, i.e. the same 'no approval within this session' semantics. alwaysAllow is not passed: the exemption is a session-scoped intent and does not enter the cross-session allowlist */
         if (list.length && noApprovalRef.current) {
           for (const a of list) resolveHeadlessApproval(a.id, true, false);
           return;
         }
         setHeadlessApprovals(list);
       } catch {
-        /* 审批面暂不可达：下一拍重试 */
+        /* Approval endpoint temporarily unreachable: retry on the next tick */
       }
     };
     void tick();
@@ -1315,24 +1115,16 @@ export function ChatPage() {
       body: JSON.stringify({ approve, ...(allowCommand ? { alwaysAllow: true } : {}) }),
     }).catch(() => undefined);
   };
-  /* 总闸放行版审批入口：交给 agent 工具层的统一形态 */
+  /* Approval entry under the master switch: the unified form handed to the agent tool layer */
   const approveOrBypass = (title: string, reason: string, command?: string) =>
     noApproval ? Promise.resolve(true) : requestApproval(title, reason, command);
 
-  /*
-   * 停止键句柄：一次 send 一个 controller，对比模式的所有列共用——停就全停。
-   * 停止时连带把未决审批按拒绝结算，卡片不悬空（拒绝文案回喂，模型换路收尾）。
-   * stopping 标记「已点停止、流还没真正结束」——abort 生效有延迟（正在执行的
-   * 工具任其跑完），按钮在这期间转圈，流结束由 effect 复位。
-   */
+  /* Stop button handle: one controller per send, shared by all compare-mode columns, so stopping stops everything. Stopping also settles pending approvals as rejected so no card is left dangling (the rejection text is fed back and the model wraps up differently). The stopping flag means 'stop clicked, stream not yet finished': abort takes effect with a delay (a running tool completes), so the button spins meanwhile and an effect resets it when the stream ends */
   const [stopping, setStopping] = useState(false);
   useEffect(() => {
     if (!streaming) setStopping(false);
   }, [streaming]);
-  /*
-   * 停止键：中止在跑列的页面回合（引擎侧 abort；唤醒回合不受页面控制）。
-   * 连带把未决审批按拒绝结算，卡片不悬空。
-   */
+  /* Stop button: aborts the page turns of running columns (engine-side abort; wakeup turns are not page-controlled). Pending approvals are settled as rejected so no card is left dangling */
   const stop = () => {
     if (!streaming || !activeConv) return;
     setStopping(true);
@@ -1340,44 +1132,29 @@ export function ChatPage() {
     settleApproval(false);
   };
 
-  /*
-   * 发送：给每个目标列追加 user 消息（文字 + 图片附件）并各自流式拉回复。
-   * preset 是 Research 唤醒通道的合成消息——文字与目标列固定（会话绑定的
-   * 研究模型），不吃输入框的草稿与附件；返回是否真的发出（唤醒侧据此判定
-   * 事件是否已交付，没发出就留在 pending 下一拍重试）。
-   */
+  /* Send: append the user message (text + image attachments) to each target column and stream a reply for each. preset is a synthesized message from the Research wakeup channel: text and target columns are fixed (the conversation's bound research model) and ignore the composer draft and attachments. Returns whether anything was actually sent (the wakeup side uses it to decide whether the event was delivered; otherwise it stays pending and retries next tick) */
   const send = async (preset?: { text: string; modelId?: string }): Promise<boolean> => {
-    /*
-     * hero 态（还没开始任何会话）空输入点发送 = 直接把默认提示语当第一条
-     * 消息发出——placeholder 本体保持原生形态（浅色、不可编辑、输入即消失），
-     * 只在发送这一刻取它的文案。会话已开始后空输入仍然无动作（防误触）。
-     */
+    /* In hero state (no conversation yet), sending with empty input sends the default prompt as the first message: the placeholder stays native (muted, non-editable, disappears on input) and its text is read only at send time. Once a conversation has started, empty input does nothing (prevents accidental sends) */
     const text = preset ? preset.text : draft.trim() || (!started ? t(DEFAULT_PROMPT_KEY) : '');
-    /* 纯图消息合法：文字可以空，但至少得有一张图或一句话 */
+    /* Image-only messages are valid: text may be empty, but there must be at least one image or some text */
     if ((!text && !attachments.length) || streaming || sending.current) return false;
     const targets = preset?.modelId ? [preset.modelId] : compare ? models : [single];
     if (!targets.length) {
       toast.error(compare ? t('chat.errCompareModels') : t('chat.errPickModel'));
       return false;
     }
-    /* 默认模型走会话 token 鉴权：没登录就没有可用凭据（双模式同规则） */
+    /* Default models authenticate with the session token: without login there are no usable credentials (same rule in both modes) */
     if (!token && targets.some((x) => msModelIds.has(x))) {
       toast.error(t('chat.errLoginDefault'));
       return false;
     }
     sending.current = true;
-    /* 目标列含 MS 登录默认模型时带会话 token（引擎代理侧鉴权与页面同规则） */
+    /* Send the session token when the target columns include an MS login default model (same auth rule as page-side at the engine proxy) */
     const apiKey = targets.some((x) => msModelIds.has(x)) ? token : undefined;
-    /* 无会话（hero 首发 / 刚点「新对话」）时建档，标题取首句；续聊只刷新时间 */
+    /* With no conversation (hero first send / right after 'New chat') create one titled from the first sentence; continuing only refreshes the time */
     const conv = activeConv || `c${Date.now().toString(36)}`;
     if (!activeConv) setActiveConv(conv);
-    /*
-     * 发送侧维护「URL ↔ 当前会话」恒同步：URL 落后于 activeConv 就补写
-     * （replace，只补地址不进历史栈）。SSE 订阅与 convParam 恢复链都以
-     * URL 为开关，落后则回合无人观看——turn 在 server 照常跑完落盘，页面
-     * 却收不到任何增量（按钮态靠订阅后的 sync 事件恢复）。convParam effect
-     * 的 if 分支与这里的 setActiveConv/setStarted 同值幂等，不会重置发送态。
-     */
+    /* The send side keeps 'URL <-> current conversation' in sync: if the URL lags behind activeConv it is rewritten (replace: address only, no history entry). SSE subscription and the convParam restore chain are both keyed on the URL, so a stale URL leaves the turn unwatched: it still runs and persists on the server while the page receives no increments (button state is restored by the sync event after subscribing). The convParam effect's if branch is idempotent with the setActiveConv/setStarted here, so send state is not reset */
     if (convParam !== conv) setSearchParams({ conv }, { replace: true });
     const title = text
       ? text.length > 16
@@ -1386,15 +1163,12 @@ export function ChatPage() {
       : t('chat.imageTitle', { n: attachments.length });
     pushChat(conv, title);
     setStarted(true);
-    /* 合成消息不清用户的草稿与附件（它们还在输入框里等下一次正常发送） */
+    /* Synthesized messages do not clear the user's draft and attachments (they stay in the composer for the next normal send) */
     if (!preset) {
       setDraft('');
       setAttachments([]);
     }
-    /*
-     * 会话入侧栏「最近」：以会话为去重键，续聊只上浮不占新位。path 带 conv
-     * 参数——点击直达这段对话（本页监听 ?conv= 切换会话），不再是无效的同路由跳转。
-     */
+    /* Add the conversation to the sidebar 'Recent' list: deduplicated by conversation, so continuing only moves it up. The path carries the conv param so clicking opens that conversation directly (this page listens for ?conv=) instead of a no-op same-route jump */
     pushRecent({
       id: `chat:${conv}`,
       label: title,
@@ -1406,34 +1180,18 @@ export function ChatPage() {
       content: text,
       ...(!preset && attachments.length ? { images: [...attachments] } : {}),
     };
-    /*
-     * 单写者架构：页面只提交回合与本地上屏 user 消息——执行体（压缩历史、
-     * 模型流、工具循环、落盘）在 server 回合引擎，刷新/关闭页面不影响回合
-     * 跑完；增量经 SSE 订阅进视图（见下方订阅 effect），引擎落盘的消息是
-     * 唯一真相，页面 state 只是渲染缓存。
-     */
+    /* Single-writer architecture: the page only submits turns and locally displays user messages. Execution (history compression, model streaming, tool loop, persistence) lives in the server turn engine, so refreshing or closing the page does not affect a running turn. Increments reach the view via SSE subscription (see the subscription effect below); engine-persisted messages are the single source of truth and page state is only a render cache */
     setTurns((prev) => {
       const buckets = { ...(prev[conv] ?? {}) };
       for (const x of targets) buckets[x] = [...(buckets[x] ?? []), userMsg];
       return { ...prev, [conv]: buckets };
     });
 
-    /*
-     * 基础 system 从全局设置的提示词库解出（机器侧持久、改完即生效）：默认
-     * 形态注入「对话基础」prompt，点「研究」胶囊即切换为研究模式 prompt——
-     * 对话页的两个作用（测训练效果 / Research 协助）就差在这一条 system
-     * 上。被清空 = 不注入（人格留白）。研究模式另附行为引导（文档优先、少翻
-     * 本地文件）——代码级注入，不随用户设置里的旧预设文案漂移。
-     */
+    /* The base system prompt is resolved from the global settings prompt library (machine-side, persisted, effective immediately after edits): the default form injects the 'chat base' prompt, and the 'Research' capsule switches to the research-mode prompt, which is the only difference between the chat page's two roles (testing training results / Research assistance). An empty value injects nothing (blank persona). Research mode additionally gets behavior guidance (docs first, few local file reads), injected in code so it does not drift with old preset text in user settings */
     const { base: basePrompt, research: researchPrompt } = resolvePersona(settings.systemPrompts);
     const persona = (code ? researchPrompt : basePrompt).trim();
 
-    /*
-     * 踩坑教训常驻注入（研究/代码模式）：workspace/EXPERIMENTS.md 头部 60 行
-     * （条目约定 prepend 在文件头，最新在前）。跨会话的失败根因不靠模型记忆、
-     * 也不靠对话摘要——摘要有损，而 system 注入每轮原样在场（compressHistory
-     * 只压对话本体）。文件不存在则静默跳过：第一次踩坑后由指引教模型建它。
-     */
+    /* Lessons learned are always injected (research/code modes): the first 60 lines of workspace/EXPERIMENTS.md (entries are prepended, newest first). Cross-session failure root causes rely on neither model memory nor conversation summaries: summaries are lossy, while system injection is present verbatim every turn (compressHistory only compresses the dialogue itself). A missing file is skipped silently; the guide teaches the model to create it after the first mistake */
     let lessonsSystem = '';
     if (code || research) {
       try {
@@ -1441,28 +1199,24 @@ export function ChatPage() {
         const c = (r.content ?? '').trim();
         if (c) lessonsSystem = `## 过往实验与踩坑记录（workspace/EXPERIMENTS.md 头部，最新在前；更早的条目用 read_file 读全文件）\n${c}`;
       } catch {
-        /* 文件不存在或不可读：没有教训可注入 */
+        /* File missing or unreadable: no lessons to inject */
       }
     }
 
-    /*
-     * system 块与工具名清单交给引擎组装执行（引擎按名构建工具，工具执行体
-     * 经 apiBase() 自调用本机 HTTP，与浏览器同一执行面）。工具名注册表见
-     * server/turnEngine.ts 的 buildTools。
-     */
+    /* The system block and tool name list are handed to the engine for assembly and execution (the engine builds tools by name; tool executions call the local HTTP API via apiBase(), the same execution surface as the browser). Tool name registry: buildTools in server/turnEngine.ts */
     const systemBlocks = [
-      /* 回复语言跟随界面语言：指令放最前，后续中文/英文混注块不改变它 */
+      /* Replies follow the UI language: the instruction comes first and later mixed Chinese/English blocks do not change it */
       replyLanguageSystem(settings.locale),
       ...(persona ? [persona] : []),
       ...(web ? [WEB_SEARCH_SYSTEM] : []),
       ...(code ? [RESEARCH_GUIDANCE] : []),
-      /* Research 指引：研究模式（访谈阶段）或会话已绑定研究会话（循环阶段）时常驻 */
+      /* Research guide: always present in research mode (interview stage) or when the conversation is bound to a research session (loop stage) */
       ...((code || research) ? [RESEARCH_GUIDE] : []),
       ...(lessonsSystem ? [lessonsSystem] : []),
       HOME_SYSTEM,
-      /* 工作台行动指引：swift 用法/数据集入口/模型选型/算力分片的正确路标 */
+      /* Workbench action guide: the right pointers for swift usage / dataset entry points / model choice / compute sharding */
       WORKBENCH_GUIDE,
-      /* 技能文档随首页常驻注入（与任务工具同定位：工作台的固有上下文） */
+      /* Skill docs are always injected on the home page (same role as task tools: inherent workbench context) */
       ...(skillsSystem ? [skillsSystem] : []),
     ];
     const toolNames = [
@@ -1470,9 +1224,7 @@ export function ChatPage() {
       'list_catalog',
       'env_info',
       'read_swift_source',
-      /* 研究会话绑定的对话挂 workspace 工具：循环里的数据准备（自写预处理
-       * 脚本、跑 Challenger 组件、继承改写）靠 write_file/run_script，不能
-       * 依赖用户记得开「研究」胶囊——事件唤醒时胶囊可能关着。 */
+      /* Conversations bound to a research session get the workspace tools: data preparation in the loop (writing preprocessing scripts, running Challenger components, inheriting and rewriting) relies on write_file/run_script and must not depend on the user remembering to turn on the 'Research' capsule, which may be off during an event wakeup */
       ...((code || research) ? ['workspace', 'research'] : []),
       ...(web ? ['web'] : []),
       'home',
@@ -1486,10 +1238,10 @@ export function ChatPage() {
         ...(!preset && attachments.length ? { images: [...attachments] } : {}),
         system: systemBlocks,
         tools: toolNames,
-        /* 新会话把标题交给引擎建档（server 侧 chats 注册表与本机 pushChat 同步） */
+        /* New conversations are registered by the engine with this title (the server-side chats registry stays in sync with the local pushChat) */
         ...(activeConv ? {} : { title }),
         ...(apiKey ? { apiKey } : {}),
-        /* 免审总闸：引擎侧对该回合的一切审批直接放行（原 approveOrBypass 的引擎等价物） */
+        /* Master switch: the engine approves every approval in this turn directly (the engine-side equivalent of the former approveOrBypass) */
         ...(noApproval ? { noApproval: true } : {}),
         sampling: { temperature, topP, maxTokens },
       });
@@ -1497,13 +1249,9 @@ export function ChatPage() {
         toast.error(t('chat.errSubmit'));
         return false;
       }
-      /* 乐观置忙（SSE 的 turn-done 负责清除；刷新后 sync 事件恢复） */
+      /* Optimistically busy (cleared by the SSE turn-done event; restored by the sync event after refresh) */
       setBusyList((prev) => [...new Set([...prev, ...targets])]);
-      /*
-       * 本轮提交后补一次绑定发现：create_research 在往返内落盘，这里刷新
-       * 才能让事件唤醒立即接上（否则要等下次会话切换）。返回 true = 消息
-       * 确已发出。
-       */
+      /* Re-run binding discovery after this submission: create_research is persisted within the round trip, so refreshing here lets event wakeups connect immediately (otherwise it would wait for the next conversation switch). Returns true = the message was actually sent */
       refreshResearchBinding(conv);
       return true;
     } finally {
@@ -1511,27 +1259,18 @@ export function ChatPage() {
     }
   };
 
-  /*
-   * 回合增量订阅（SSE）：单写者架构的观看面。事件直接 patch turns state
-   * （渲染缓存）；引擎落盘的消息是唯一真相，turn-done 时拉单会话桶对账
-   * 兜底（SSE 丢帧/刷新重连后以此补齐）。busyList 同源维护——页面刷新后
-   * 首连 sync 事件恢复按钮态。事件唤醒（研究/脚本）的回合由 server 的
-   * turnTick 消费起跑，页面在这里实时看到合成消息与续轮增量。
-   */
+  /* Turn increment subscription (SSE): the viewing side of the single-writer architecture. Events patch the turns state (render cache) directly; engine-persisted messages remain the single source of truth, and on turn-done the single-conversation bucket is fetched as a reconciliation fallback (fills gaps after dropped SSE frames or a refresh reconnect). busyList is maintained from the same source: the first sync event after a refresh restores button state. Turns from event wakeups (research/scripts) are started by the server's turnTick, and the synthesized message and subsequent increments are seen here live */
   useEffect(() => {
     if (!convParam) {
       setBusyList([]);
       return;
     }
     const conv = convParam;
-    /*
-     * 挂起恢复：重连（刷新/切回会话）时重放挂起中的 create_link 跳转意图
-     * （按钮回来，用户仍可点；按 callId 去重保证幂等）。
-     */
+    /* Suspend restore: on reconnect (refresh / switching back to a conversation) replay pending create_link navigation intents (the button returns and stays clickable; deduplicated by callId for idempotency) */
     void fetchPendingPageTools(conv).then((calls) => {
       for (const c of calls) {
         if (c.name !== 'create_link') continue;
-        /* executor = 挂起回合的真实执行模型（首页分桶下即列名） */
+        /* executor = the model actually executing the suspended turn (the column name under home-page bucketing) */
         const m = c.executor;
         if (!m) continue;
         try {
@@ -1542,7 +1281,7 @@ export function ChatPage() {
             return { ...prev, [`${conv}::${m}`]: [...bucket, { link, callId: c.id }] };
           });
         } catch {
-          /* 坏载荷跳过：按钮不重放，挂起靠停止/换代结算 */
+          /* Skip a bad payload: the button doesn't replay; the pending turn is settled by stop/generation bump */
         }
       }
     });
@@ -1562,7 +1301,7 @@ export function ChatPage() {
           setBusyList((prev) => (prev.includes(ev.model) ? prev : [...prev, ev.model]));
           return;
         case 'user': {
-          /* 唤醒回合的合成消息：页面本地未 append 过才补（角色+内容去重） */
+          /* Synthesized wakeup message: appended locally only if not already present (deduplicated by role + content) */
           const incoming = ev.message;
           if (!incoming) return;
           setTurns((prev) => {
@@ -1574,11 +1313,7 @@ export function ChatPage() {
           return;
         }
         case 'page-tool': {
-          /*
-           * create_* 的挂起上抛（引擎在等用户决定）：渲染「前往查看」按钮 +
-           * 「稍后再说」。其余页面工具（set_form_fields 等）属于各页 AI 面板
-           * 的执行面，首页不消费。
-           */
+          /* Suspended create_* intents (the engine is waiting for the user's decision): render a 'View' button and a 'Later' button. Other page tools (set_form_fields etc.) belong to each page's AI panel and are not consumed here */
           const call = ev.call;
           if (!call || call.name !== 'create_link') return;
           try {
@@ -1589,7 +1324,7 @@ export function ChatPage() {
               [`${conv}::${ev.model}`]: [...(prev[`${conv}::${ev.model}`] ?? []), { link, callId: call.id }],
             }));
           } catch {
-            /* 坏载荷丢弃：回合按挂起等待或停止结算 */
+            /* Drop a bad payload: the turn is settled as pending-wait or stopped */
           }
           return;
         }
@@ -1599,7 +1334,7 @@ export function ChatPage() {
         case 'delta':
           patchColumn(ev.model, (msgs) => {
             const last = msgs[msgs.length - 1];
-            if (!last || last.role !== 'assistant') return msgs; /* 乱序保护 */
+            if (!last || last.role !== 'assistant') return msgs; /* Out-of-order guard */
             return [
               ...msgs.slice(0, -1),
               {
@@ -1614,7 +1349,7 @@ export function ChatPage() {
         case 'assistant':
         case 'tool':
         case 'error': {
-          /* 引擎落盘的完整消息：尾部对齐（delta 已拼则等价替换，丢帧则补齐） */
+          /* Full engine-persisted message: aligned at the tail (an equivalent replacement when deltas are already concatenated, a fill-in for dropped frames) */
           if (!ev.message) return;
           const incoming = ev.message;
           patchColumn(ev.model, (msgs) => {
@@ -1628,7 +1363,7 @@ export function ChatPage() {
         }
         case 'turn-done': {
           setBusyList((prev) => prev.filter((m) => m !== ev.model));
-          /* 对账兜底：单会话桶轻量拉回，页面短于 server 时采用 server 版 */
+          /* Reconciliation fallback: lightweight fetch of the single-conversation bucket; the server version is adopted when the page is shorter */
           void fetchConvBuckets(conv).then((buckets) => {
             setTurns((prev) => {
               const cur = prev[conv] ?? {};
@@ -1642,8 +1377,7 @@ export function ChatPage() {
               }
               return changed ? { ...prev, [conv]: merged } : prev;
             });
-            /* 显示层翻译：新回合的 assistant 回复按当前界面语言展示；缓存
-             * 命中零调用，未命中的历史段按批补翻 */
+            /* Display-layer translation: assistant replies of new turns are shown in the current UI language; cache hits cost zero calls, and uncached history segments are translated in batches */
             void translateAndPatchRef.current(conv, buckets);
           });
           return;
@@ -1653,11 +1387,7 @@ export function ChatPage() {
     return close;
   }, [convParam]);
 
-  /*
-   * 研究状态轻量轮询（原事件泵剥离后仅剩状态面）：会话绑定的研究会话
-   * status 变化（deciding→training 等）进徽标；事件唤醒与续轮由 server 的
-   * turnTick 起跑、增量走上面的 SSE 订阅，这里只刷状态。
-   */
+  /* Lightweight research status polling (status only, after the event pump was split out): status changes of the bound research session (e.g. deciding -> training) update the badge; event wakeups and resumed turns are started by the server's turnTick and their increments arrive through the SSE subscription above */
   useEffect(() => {
     const id = research?.id;
     if (!id) return;
@@ -1670,18 +1400,14 @@ export function ChatPage() {
           return summary;
         });
       } catch {
-        /* 研究面暂不可用：保留上一帧 */
+        /* Research endpoint temporarily unavailable: keep the previous frame */
       }
     };
     const timer = setInterval(() => void tick(), 2000);
     return () => clearInterval(timer);
   }, [research?.id]);
 
-  /*
-   * 后台脚本存在性提示：模型回合随脚本转入后台而自然结束（发送按钮恢复），
-   * 「还有任务在跑」这件事必须在界面上可见。2s 轮询 /api/scripts 按 conv
-   * 过滤 running 态；完成通知由事件泵负责，这里只做执行中状态条。
-   */
+  /* Background script presence indicator: a model turn ends naturally when a script moves to the background (the send button is restored), so 'tasks are still running' must stay visible. Polls /api/scripts every 2s filtered by conv for the running state; completion notifications are handled by the event pump, this only renders the running status bar */
   const [bgScripts, setBgScripts] = useState<{ id: string; script: string }[]>([]);
   useEffect(() => {
     if (!activeConv) {
@@ -1704,7 +1430,7 @@ export function ChatPage() {
             : running,
         );
       } catch {
-        /* 状态面暂不可用：保留上一帧 */
+        /* Status endpoint temporarily unavailable: keep the previous frame */
       }
     };
     void tick();
@@ -1712,10 +1438,7 @@ export function ChatPage() {
     return () => clearInterval(timer);
   }, [activeConv]);
 
-  /*
-   * 研究面板详情：面板展开时 2s 拉全量会话（含 eventLog）——研究记录与
-   * 事件流在对话内即可见，不必跳研究页；收起即停拉。
-   */
+  /* Research panel details: while the panel is open, fetch the full session (including eventLog) every 2s so the research record and event stream are visible inside the conversation without visiting the research page; fetching stops when collapsed */
   useEffect(() => {
     const id = research?.id;
     if (!id || !researchPanelOpen) {
@@ -1739,8 +1462,8 @@ export function ChatPage() {
     };
   }, [research?.id, researchPanelOpen]);
 
-  // composer 共享状态（胶囊开关持久化：刷新后不丢——对话历史还带着工具使用记录，
-  // 胶囊意外回默认关闭会让模型继续调工具而全部报「未知工具」，体验即「工具坏了」）
+  // Composer shared state. Capsule toggles persist across refresh: the history still contains tool-use records,
+  // so resetting them to off would make the model keep calling tools that all fail as 'unknown tool' (feels like broken tools)
   const [draft, setDraft] = useState('');
   const [web, setWeb] = useState(() => localStorage.getItem('chat:web') !== '0');
   const [code, setCode] = useState(() => localStorage.getItem('chat:code') === '1');
@@ -1753,10 +1476,7 @@ export function ChatPage() {
   const [topP, setTopP] = useState(0.8);
   const [maxTokens, setMaxTokens] = useState<number | undefined>(8192);
   const [attachments, setAttachments] = useState<string[]>([]);
-  /*
-   * 默认采样来自全局设置（偏好页可配）：设置是异步加载的，加载完成后做
-   * 一次性同步；此后用户在滑杆上的手调不再被覆盖（synced 只翻一次）。
-   */
+  /* Default sampling comes from global settings (configurable on the preferences page): settings load asynchronously, so a one-time sync runs once loaded; later manual slider changes are not overwritten (synced flips once) */
   const samplingSynced = useRef(false);
   useEffect(() => {
     if (!settingsLoaded || samplingSynced.current) return;
@@ -1767,11 +1487,7 @@ export function ChatPage() {
     setTopP(d.topP);
     setMaxTokens(d.maxTokens);
   }, [settingsLoaded, settings.chatDefaults]);
-  /*
-   * 附件逐张异步规范化（canvas 压缩），完成一张进一张；解码头失败只报
-   * 那一张，不拖垮同批其他图。非图片项静默跳过（input 的 accept 已挡，
-   * 这里兜拖拽等旁路）。
-   */
+  /* Attachments are normalized asynchronously one by one (canvas compression), each added as it completes; a decode failure is reported only for that image and does not affect the rest of the batch. Non-image items are skipped silently (the input's accept attribute already filters; this covers drag-and-drop and other bypasses) */
   const addImages = (files: File[]) => {
     for (const f of files) {
       if (!f.type.startsWith('image/')) continue;
@@ -1783,12 +1499,7 @@ export function ChatPage() {
   const removeAttachment = (i: number) =>
     setAttachments((prev) => prev.filter((_, j) => j !== i));
 
-  /*
-   * 切换模型 = 会话不换、消息流跟着模型走：把当前桶（连同压缩摘要）整体搬到
-   * 新模型桶，右侧继续显示完整历史，后续消息发给新模型。目标桶已有消息时不搬
-   * （那是该会话在新模型下的既有流，覆盖会丢数据），直接切过去显示。流式进行
-   * 中禁止切换——后台循环仍在写旧桶，搬走会造成同一会话分裂成两条流。
-   */
+  /* Switching the model keeps the conversation and moves the message stream with it: the current bucket (including the compressed summary) is moved wholesale into the new model's bucket, so the right side keeps showing the full history and later messages go to the new model. If the target bucket already has messages (the conversation's existing stream under that model), nothing is moved since overwriting would lose data; it is simply selected. Switching is forbidden while streaming: the background loop is still writing the old bucket, and moving it would split the conversation into two streams */
   const switchModel = (v: string) => {
     if (v === single) return;
     if (streaming) {
@@ -1833,9 +1544,7 @@ export function ChatPage() {
     attachments,
     addImages,
     removeAttachment,
-    /* send 自身只有 finally 没有 catch：throw（建连失败/上游拒绝）在这里兜住
-     * 并可见化——裸 void 会把 rejection 吞成 unhandled，表现为「消息入列但
-     * 毫无反馈、按钮秒回空闲」，排障时无从分辨是发了没响还是根本没发。 */
+    /* send has only finally, no catch: throws (connection failure / upstream rejection) are caught and surfaced here. A bare void would swallow the rejection as unhandled, appearing as 'message listed but no feedback, button instantly idle', making it impossible to tell whether a request got no response or was never sent */
     onSend: () => void send().catch((e) => toast.error(String(e))),
     streaming,
     stopping,
@@ -1844,13 +1553,7 @@ export function ChatPage() {
     setNoApproval,
   };
 
-  /*
-   * 回首页：清 conv 参数并退出会话态。URL 本就无 query 时（经「历史对话」按钮
-   * 进入的会话态）setSearchParams 不触发变化，靠手动收状态兜底。对比开关一并
-   * 复位——hero 态只有一个大输入框，没有任何模式指示，残留的 compare 会让首发
-   * 静默走多列（用户以为在跟单个模型对话，实则进了对比页）。要对比再点开关，
-   * 开关在会话态页头始终可见可切。
-   */
+  /* Back to home: clear the conv param and leave conversation state. When the URL has no query (conversation state entered via the 'History' button), setSearchParams triggers no change, so the state is reset manually. The compare switch is reset too: hero state has a single large input with no mode indicator, and a leftover compare flag would silently send the first message to multiple columns (the user thinks they are chatting with one model but lands in compare mode). Compare can be re-enabled via the switch, which is always visible and toggleable in the conversation-state header */
   const goHome = () => {
     setSearchParams({});
     setActiveConv('');
@@ -1858,8 +1561,7 @@ export function ChatPage() {
     setCompare(false);
   };
 
-  /* 删除一段对话（确认弹窗在列表组件里）：注册表、「最近」、消息本体（含摘要）三处同步清理；
-     删的是当前会话则切到最近的另一段会话（留在对话页） */
+  /* Delete a conversation (the confirmation dialog is in the list component): the registry, 'Recent' and the messages (including summaries) are cleaned up together; if it is the current conversation, switch to the most recent other one (staying on the chat page) */
   const removeChat = (id: string) => {
     deleteChat(id);
     removeRecent(`chat:${id}`);
@@ -1871,33 +1573,30 @@ export function ChatPage() {
       return next;
     });
     if (id === activeConv) {
-      /* 删的是当前会话：切到列表里最近的另一段会话（留在对话页），没有别的才回新对话态 */
+      /* Deleting the current conversation: switch to the most recent other one in the list (staying on the chat page); only return to the new-chat state when none is left */
       const rest = chats.filter((c) => c.id !== id);
       if (rest.length) setSearchParams({ conv: rest[0].id });
       else goHome();
     }
   };
 
-  // 未开始：整屏居中的大对话框；输入框上方靠右给一个历史对话入口
+  // Not started: a full-screen centered composer, with a history entry at the top right of the input
   if (!started) {
     return (
       <div
-        /* 整组视觉重心略高于几何中心：底部多留白，让 logo 与输入框整体上移约 36px */
+        /* Visual center sits slightly above the geometric one: extra bottom padding lifts the logo and input by about 36px */
         className="flex flex-col items-center justify-center gap-6 p-6 pb-24"
         style={{ height: contentHeight() }}
       >
         <div className="flex flex-col items-center gap-4">
-          {/* 品牌行：翼形 logo + 字标（public/trainbench.png，Exo2 Italic wght 700 位图，logo 同色纯色 #4a5588 透明底，305px 高 4x 超采样渲染） */}
+          {/* Brand row: wing logo + wordmark (public/trainbench.png, Exo2 Italic wght 700 bitmap, solid #4a5588 matching the logo on a transparent background, rendered 305px tall with 4x supersampling) */}
           <div className="flex items-center gap-3">
             <img src="/logo.png" alt="" className="h-15 w-15 translate-y-1" />
             <img src="/trainbench.png" alt="TrainBench" className="h-15 w-auto" />
           </div>
           <div className="text-foreground text-[26px] font-semibold">{t('chat.heroTitle')}</div>
         </div>
-        {/*
-          历史对话入口贴着输入框上方右侧（间距取外层节奏的一半，聚成一组），
-          与输入框同宽对齐。没有历史时不占位——首页保持一张干净的大输入框。
-        */}
+        {/* The history entry sits above the input on the right (half the outer rhythm as spacing to group them), aligned to the input width. No placeholder without history; the home page stays a single clean input. */}
         <div className="flex w-full max-w-[720px] flex-col items-center gap-3">
           {chats.length > 0 && (
             <div className="flex w-full justify-end">
@@ -1912,14 +1611,14 @@ export function ChatPage() {
             </div>
           )}
           <Composer big placeholder={t(DEFAULT_PROMPT_KEY)} state={composer} />
-          {/* 技术声明：与输入框同宽居中，紧跟其下 */}
+          {/* Technical notice: centered at the input's width right below it */}
           <HeroTechNote />
         </div>
       </div>
     );
   }
 
-  // 会话进行中：左会话列表 + 右对话区
+  // In conversation: left session list + right conversation area
   return (
     <>
       <PageHeader
@@ -1928,7 +1627,7 @@ export function ChatPage() {
         title={t(mod.label)}
         desc={t(mod.desc)}
         back={
-          /* 与新建训练等表单页的返回键同款（ConfigFormShell 形态）：低调小字链接感 */
+          /* Same back link as form pages such as new training (ConfigFormShell form): a subdued small-text link */
           <button
             type="button"
             onClick={goHome}
@@ -1958,19 +1657,14 @@ export function ChatPage() {
         }
       />
 
-      {/*
-        74px 是上面那截页头。整页收进与页头同一条 wide Column：「对话」标题与
-        左侧会话列表、右侧对话区的左缘严格对齐，页头组合的位置也与「新建训练」
-        等表单页一致——页头与正文同列是全站规则（ConfigFormShell 同款）。
-      */}
+      {/* 74px is the header strip above. The whole page fits into the same wide Column as the header so the 'Chat' title, the session list on the left and the chat area on the right align strictly on the left; the header block position matches form pages like 'New Training'. Header and body sharing one column is a site-wide rule (same as ConfigFormShell). */}
       <Column wide>
       <div className="flex" style={{ height: contentHeight(74) }}>
         <ConversationList
           chats={chats}
           activeConv={activeConv}
           onOpen={(id) => {
-            /* 点当前会话无操作（主流聊天语义——toggle 回首页被实测用户当 bug 报）；
-             * 回首页走侧栏「新建对话」导航或页头返回键 */
+            /* Clicking the current session is a no-op (standard chat semantics); return home via the sidebar 'New chat' nav or the header back link */
             if (id === activeConv) return;
             setStarted(true);
             setSearchParams({ conv: id });
@@ -1983,11 +1677,7 @@ export function ChatPage() {
             {compare ? (
               <div className="flex flex-wrap items-center gap-x-4 gap-y-2">
                 <span className="text-muted-foreground text-[13px]">{t('chat.compareModels')}</span>
-                {/*
-                  原来是 mode="multiple" 的下拉 + maxCount。摊开成多选框的理由和表单页一样：
-                  只有 5 个选项，勾选比「点开、勾、点空白收起」少两步。max=3 是布局上限，
-                  再多一列每列就窄到读不下一句完整的回答了。
-                */}
+                {/* Previously a mode="multiple" dropdown + maxCount. Flattened into checkboxes for the same reason as form pages: with only 5 options, ticking is two steps fewer than open, tick, click outside to close. max=3 is a layout limit; any more columns and each is too narrow to read a full answer. */}
                 <CheckboxGroup value={models} onChange={setModels} options={modelOptions} max={3} />
                 <Tooltip>
                   <TooltipTrigger asChild>
@@ -2001,7 +1691,7 @@ export function ChatPage() {
             ) : (
               <div className="flex items-center gap-2">
                 <SelectInput value={single} onChange={switchModel} options={modelOptions} className="w-80" />
-                {/* 研究状态徽标兼面板开关：点开在对话区内嵌研究记录+事件流 */}
+                {/* Research status badge doubling as panel toggle: opens an inline research record + event stream inside the chat area */}
                 {research && (
                   <Tooltip>
                     <TooltipTrigger asChild>
@@ -2070,11 +1760,7 @@ export function ChatPage() {
             )}
           </div>
 
-          {/*
-           * 研究面板（内嵌研究记录）：绑定会话的研究状态在对话内直接看——记录表
-           * + 事件流 + 评测计划 + 停止。与研究页共用同一套面板组件；这里不
-           * 承担跨会话清单，那还在研究页。高度封顶滚动，不挤压聊天区。
-           */}
+          {/* Research panel (inline research record): view the bound session's research state right in the chat: record table + event stream + eval plan + stop. Shares the same panel component with the research page; cross-session listing stays there. Height is capped with scrolling so the chat area isn't squeezed. */}
           {research && researchPanelOpen && (
             <div className="border-border bg-card mb-3 max-h-[55vh] overflow-auto rounded-xl border p-3.5">
               <div className="mb-2.5 flex flex-wrap items-center gap-2">
@@ -2113,7 +1799,7 @@ export function ChatPage() {
                 </div>
               </div>
               {(() => {
-                /* 详情未到（首拉在路上）：用绑定摘要拼个等价形态先渲染 */
+                /* Details not yet loaded (first fetch in flight): render an equivalent shape built from the binding summary */
                 const view: ResearchSession = researchDetail ?? { ...research, events: [], eventLog: [] };
                 const m = view.evalPlan.metric;
                 return (
@@ -2130,8 +1816,7 @@ export function ChatPage() {
                         : null}
                     />
                     <div className="h-3" />
-                    {/* 事件文本翻译上下文用当前选中模型（与该页回合提交同口径）；
-                     * 无模型时 null，面板保持原文 */}
+                    {/* Event text translation context uses the currently selected model (same as this page's turn submission); null without a model, the panel keeps raw text */}
                     <EventLogPanel
                       s={view}
                       trCtx={single
@@ -2144,10 +1829,7 @@ export function ChatPage() {
             </div>
           )}
 
-          {/*
-           * 后台脚本执行中状态条：脚本还在跑时让人看见「任务未结束」；
-           * 全部终态即消失。完成通知走事件泵的唤醒卡片，与这里互不重叠。
-           */}
+          {/* Background script running status bar: makes 'the task isn't finished' visible while scripts are still running; disappears once all reach a terminal state. Completion notifications go through the event pump's wake card and don't overlap with this. */}
           {!!bgScripts.length && (
             <div className="border-border/60 bg-muted/40 mb-3 flex items-center gap-2 rounded-xl border px-3.5 py-2 text-xs">
               <Loader2 size={13} className="text-primary animate-spin flex-none" />
@@ -2158,14 +1840,7 @@ export function ChatPage() {
             </div>
           )}
 
-          {/*
-           * shell 审批卡片：危险命令在这里等用户点头。放在输入框正上方——
-           * 对话进行中视线聚焦的位置，不弹浮层盖住刚生成的工具调用块。
-           * 拒绝不是终点：拒绝文案会作为工具结果回喂，模型可以换路走。
-           * command 存在 = shell 审批，多给一个「会话内总是允许此类命令」
-           * 勾选：勾上并允许后，同名命令直接执行不再弹卡（任务停止/提交类
-           * 审批没有 command，每次都由人点头）。
-           */}
+          {/* Shell approval card: dangerous commands wait for the user's OK here. Placed right above the input, the focus during a conversation, rather than an overlay covering the just-generated tool call block. Rejection isn't the end: the rejection text is fed back as the tool result so the model can try another path. A present command = shell approval, which gets an extra 'always allow this command in this session' checkbox: once checked and allowed, the same command runs directly without a card (task stop/submit approvals have no command and always need a human). */}
           {approval && (
             <div className="border-state-failed/50 bg-card mb-3 rounded-xl border p-3.5">
               <div className="text-foreground flex items-center gap-1.5 text-[13px] font-medium">
@@ -2175,7 +1850,7 @@ export function ChatPage() {
               <pre className="bg-muted mt-2 max-h-32 overflow-auto rounded-lg p-2.5 font-mono text-xs whitespace-pre-wrap break-all">
                 {approval.title}
               </pre>
-              {/* pre-line：批量启动审批的 reason 是多行实验清单，保留换行 */}
+              {/* pre-line: batch launch approval reasons are multi-line experiment lists; keep the line breaks */}
               <div className="text-muted-foreground mt-1.5 text-xs whitespace-pre-line">{approval.reason}</div>
               {approval.command && (
                 <label className="text-muted-foreground mt-2 flex w-fit cursor-pointer items-center gap-1.5 text-xs">
@@ -2194,10 +1869,7 @@ export function ChatPage() {
             </div>
           )}
 
-          {/*
-           * headless 挂起审批：浏览器关闭期间 server 侧研究回合等的就是它——
-           * 决定后 server 回合恢复，研究继续自动迭代。样式与本地审批卡同构。
-           */}
+          {/* Headless pending approval: what the server-side research turn waits on while the browser is closed; once decided, the server turn resumes and research continues iterating. Styled like the local approval card. */}
           {headlessApprovals.map((a) => (
             <div key={a.id} className="border-state-failed/50 bg-card mb-3 rounded-xl border p-3.5">
               <div className="text-foreground flex items-center gap-1.5 text-[13px] font-medium">

@@ -1,3 +1,5 @@
+// Copyright (c) ModelScope Contributors. All rights reserved.
+
 import { useCallback, useEffect, useRef, useState } from 'react';
 import { ExternalLink, Lightbulb, RotateCw, X } from 'lucide-react';
 import { TIPS } from '@/config/tips';
@@ -6,36 +8,18 @@ import { useT } from '@/i18n';
 import { ChromeIconButton } from './ChromeIconButton';
 import { TIPSBAR_H } from './metrics';
 
-/** 轮换间隔（毫秒）：原「轮换间隔」设置项删除后固定 */
+/** Rotation interval (ms); fixed since the rotation-interval setting was removed */
 const ROTATE_MS = 12_000;
 
-/**
- * 底部 tips 条。
- *
- * 放在窗口最下面一条 26px 的深色带里，跟标题栏呼应，把浅色内容区夹在中间。
- * 文案每隔一段时间换一条，淡入淡出。
- *
- * 带 url 的 tip 整条文字是链接（新开标签页跳 ms-swift 文档站对应页面，en 语种用 enUrl），末尾一枚外链图标
- * 提示可点；不带 url 的保持纯文本。图标放在链接外面：嵌在 <a> 里的话
- * truncate 环境下 hover 区域和文字混在一起，点击目标含糊。
- *
- * 两个退出口分开设计：
- *  - 叉掉 = 这次别烦我，刷新后还会回来
- *  - 设置里关掉 = 以后都别出现
- * 所以叉的 tooltip 里要写清楚「去设置里可以永久关闭」，否则用户会反复叉。
- *
- * 原来那句提示里嵌了一个跳设置页的 <Link>。换到 Radix 的 Tooltip 之后不能这么写：
- * 气泡不是 hoverable 的，鼠标从按钮移向链接的路上气泡就关了，链接根本点不到。
- * 所以改成纯文字指路，去设置页走侧栏。
- */
+/** Bottom tips bar: a 26px dark strip at the very bottom of the window, echoing the titlebar, with copy rotating on a timer with fade in/out. A tip with a url is one link opening the matching ms-swift docs page in a new tab (enUrl for en) with a trailing external-link icon; the icon sits outside the <a> because inside it the hover zone would overlap the text under truncate. Tips without a url stay plain text. Two exits by design: dismiss = not now, comes back after refresh; off in settings = never again, so the dismiss tooltip must say that settings offer a permanent off. The Radix Tooltip bubble is not hoverable, so a <Link> to settings inside it would be unreachable; the tooltip points to settings in plain text instead. */
 export function TipsBar() {
   const { dismissTips } = useSettings();
   const { t, locale } = useT();
   const pool = TIPS;
 
-  /* 每次进来从随机一条开始，否则每次打开都是同一句 */
+  /* Start from a random tip on each mount, otherwise every open shows the same line */
   const [idx, setIdx] = useState(() => Math.floor(Math.random() * Math.max(1, pool.length)));
-  /* 切换时先淡出再换字，避免文字直接跳变 */
+  /* Fade out before swapping the text to avoid an abrupt jump */
   const [visible, setVisible] = useState(true);
 
   const transitionTimer = useRef<number | null>(null);
@@ -56,7 +40,7 @@ export function TipsBar() {
   }, [clearTransition, pool.length]);
 
   useEffect(() => {
-    /* 挂载起轮换定时器，进 effect 恢复可见；卸载清掉，不留旧回调 */
+    /* Start the rotation timer on mount, restore it when visible again, clear on unmount so no stale callback remains */
     setVisible(true);
     const timer = window.setInterval(next, ROTATE_MS);
     return () => {
@@ -65,7 +49,7 @@ export function TipsBar() {
     };
   }, [next, clearTransition]);
 
-  /* 池子变小后当前下标可能越界；文案与链接都按语种取，en 缺翻回落中文与 zh 链接 */
+  /* The current index may go out of range once the pool shrinks; copy and links are taken per locale, en falls back to zh and the zh link */
   const tip = pool[idx % Math.max(1, pool.length)];
   if (!tip) return null;
   const tipText = locale === 'en' ? (tip.en ?? tip.text) : tip.text;
@@ -102,7 +86,7 @@ export function TipsBar() {
         )}
       </div>
 
-      {/* side=top：这一排贴着视口底边，气泡往下弹会被裁掉 */}
+      {/* side=top: this row hugs the viewport bottom, a bubble opening downward would be clipped */}
       <ChromeIconButton
         icon={<RotateCw size={10} />}
         label={t('tipsbar.next')}

@@ -1,3 +1,5 @@
+// Copyright (c) ModelScope Contributors. All rights reserved.
+
 "use client"
 
 import * as React from "react"
@@ -31,8 +33,7 @@ function DialogClose({
   return <DialogPrimitive.Close data-slot="dialog-close" {...props} />
 }
 
-/* Radix 的 Portal/Present 会向 Overlay 传 ref（焦点管理与退出动画）；
- * React 18 下函数组件收不到 ref，须 forwardRef 转发到原生节点 */
+/* Radix's Portal/Present pass a ref to Overlay (focus management and exit animation); under React 18 function components cannot receive it, so forwardRef to the native node */
 const DialogOverlay = React.forwardRef<
   React.ElementRef<typeof DialogPrimitive.Overlay>,
   React.ComponentPropsWithoutRef<typeof DialogPrimitive.Overlay>

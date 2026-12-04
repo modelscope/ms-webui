@@ -1,67 +1,37 @@
+// Copyright (c) ModelScope Contributors. All rights reserved.
+
 import type { ReactNode } from 'react';
 import { REGISTRY_NODE_TYPES, UNKNOWN_NODE_DEF } from './registryNodes';
 import registryData from './registry.json';
 import type { MessageKey } from '@/i18n';
 
-/**
- * 节点类型注册表：编排画布上「有哪些组件」的唯一定义源。
- *
- * 粒度上刻意不做「SFT 训练」这种一体节点——训练循环里真正要调的是
- * 损失、优势估计、奖励、指标这几块，包成一个节点就没得配了。
- * 所以训练被拆成：采样 → 奖励 → 优势 → 损失 → 训练循环，各自独立成节点。
- *
- * 加一种节点 = 在这里加一项，左侧组件面板、画布、YAML 生成都会自动跟随。
- */
+/** Node type registry: the single definition source for which components exist on the workflow canvas. Deliberately no monolithic "SFT training" node—the training loop really tunes loss, advantage estimation, reward and metrics, which a single node leaves unconfigurable. Training is split into: sample → reward → advantage → loss → train loop, each its own node. Adding a node type = one entry here; the component panel, canvas and YAML generation follow automatically */
 
-/**
- * 端口数据类型。连线两端类型必须一致，画布会挡掉不匹配的连接；
- * 端口圆点和连线颜色都取自类型，扫一眼就知道这根线在传什么。
- */
-/* 通道语义表（kind -> schema）。20 个 kind 的全集，PORT_TYPES 据此派生。 */
+/** Port data types. Both ends of an edge must share a type and the canvas blocks mismatches; port dots and edge colors come from the type, so a glance tells what a wire carries */
+/* Channel semantics (kind -> schema). Full set of 20 kinds; PORT_TYPES derives from this */
 const registryChannels: Record<string, unknown> = registryData.channels as Record<string, unknown>;
 
-/**
- * 通道的展示层（颜色 + 文案键）。语义真相源是 registry.json 的 channels
- * （20 个 kind）；本表只管长相，两者在下方的派生循环里合成 PORT_TYPES。
- * channels 里出现而本表没配的 kind 走兜底色，不再崩溃；本表里有而
- * channels 已除名的 kind（如旧图的 REWARD/ADV/SIGNAL）保留条目，
- * 旧画布数据在升级前仍可渲染。
- */
+/** Display layer of channels (color + label key). The semantic source of truth is registry.json's channels (20 kinds); this table only handles looks, both merged into PORT_TYPES in the derivation loop below. Kinds in channels but not configured here fall back to the default color instead of crashing; kinds configured here but removed from channels (e.g. REWARD/ADV/SIGNAL in old graphs) keep their entries so old canvas data still renders */
 const PORT_DISPLAY: Record<string, { label: MessageKey; color: string }> = {
   MODEL: { label: 'wf.portModel', color: '#3B82F6' },
   DATA: { label: 'wf.portData', color: '#A855F7' },
   SAMPLER: { label: 'wf.portSampler', color: '#0EA5E9' },
-  /**
-   * 轨迹。一根 TRAJ 线传的是一批轨迹（batch × num_generations 条），
-   * 每条轨迹自带 input_ids / labels / logprobs / turns；评分列与训练目标
-   * （advantages/returns/old_*）都是轨迹的字段，不单独拉线。
-   */
+  /** Trajectories. One TRAJ wire carries a batch of trajectories (batch × num_generations), each with input_ids / labels / logprobs / turns; score columns and training targets (advantages/returns/old_*) are trajectory fields, not separate wires */
   TRAJ: { label: 'wf.portTraj', color: '#22D3EE' },
-  /**
-   * 前向结果（ModelOutput）。logps/values/logits/embeddings 是它的字段
-   * profile，不是独立连线类型；参考/教师/旧策略/critic 的前向角色由
-   * 消费口（ref_out/teacher_out/old_out/value_out）表达。
-   */
+  /** Forward output (ModelOutput). logps/values/logits/embeddings are its profile fields, not separate wire types; the forward role (reference/teacher/old policy/critic) is expressed by the consuming port (ref_out/teacher_out/old_out/value_out) */
   MODEL_OUTPUT: { label: 'wf.portModelOutput', color: '#34D399' },
-  /** 环境池。一根 ENV 线代表一批 env slot，与轨迹按下标一一对应 */
+  /** Environment pool. One ENV wire is a batch of env slots, index-aligned with trajectories */
   ENV: { label: 'wf.portEnv', color: '#84CC16' },
   TOOL: { label: 'wf.portTool', color: '#D946EF' },
   REWARD: { label: 'wf.portReward', color: '#EAB308' },
   ADV: { label: 'wf.portAdv', color: '#F97316' },
   METRIC: { label: 'wf.portMetric', color: '#14B8A6' },
   ENDPOINT: { label: 'wf.portEndpoint', color: '#10B981' },
-  /**
-   * 空 token（先后顺序）。组件即 lambda：数据边本身已蕴含 happens-before，
-   * 只有没有数据依赖可依附的先后关系才用 CTRL 线——如训练完发布、发布完回生成。
-   */
+  /** Empty token (ordering). Components are lambdas: data edges already imply happens-before, so CTRL wires are only for ordering with no data dependency to attach to, e.g. publish after training, generate after publish */
   CTRL: { label: 'wf.portCtrl', color: '#64748B' },
-  /**
-   * 来源句柄（registry 的 reference 口）。消费该口不触发 take——loader→driver
-   * 的提示流、批次确认、循环游标都走它。channels 20 kind 里它曾漏配展示层，
-   * 落进灰色兜底后在图例渲染成「灰块 + 无字」的孤儿项（GRPO/PPO preset 必现）。
-   */
+  /** Source handle (registry reference port). Consuming it does not trigger take—the loader→driver prompt flow, batch acks and loop cursors go through it. It once lacked a display entry among the 20 channel kinds and fell into the gray fallback, rendering as a labelless orphan in the legend (always visible in GRPO/PPO presets) */
   SOURCE: { label: 'wf.portSource', color: '#D8B4FE' },
-  /* --- 资源通道（scope 类） --- */
+  /* --- Resource channels (scope kinds) --- */
   DATASET: { label: 'wf.portDataset', color: '#9333EA' },
   ROLLOUT: { label: 'wf.portRollout', color: '#06B6D4' },
   GROUP_RULE: { label: 'wf.portGroupRule', color: '#DB2777' },
@@ -72,9 +42,7 @@ const PORT_DISPLAY: Record<string, { label: MessageKey; color: string }> = {
   PUBLISH: { label: 'wf.portPublish', color: '#2563EB' },
   SYNC: { label: 'wf.portSync', color: '#0D9488' },
   ARTIFACT: { label: 'wf.portArtifact', color: '#F59E0B' },
-  /* 旧图数据里的已除名通道：保渲染，不参与新图生成（v5 契约除名：
-     REWARD/ADV/SIGNAL 包装降为轨迹字段或 MODEL_OUTPUT；模板/损失/优化器
-     /评分均降为参数，不再有对应连线） */
+  /* Channels removed from the contract but kept in old graph data: render only, never generated in new graphs (v5 contract removal: REWARD/ADV/SIGNAL wrappers demoted to trajectory fields or MODEL_OUTPUT; templates/loss/optimizers/scoring demoted to params, no corresponding wires) */
   TEMPLATE: { label: 'wf.portTemplate', color: '#8B5CF6' },
   SCORER: { label: 'wf.portScorer', color: '#E11D48' },
   OPTIMIZER: { label: 'wf.portOptimizer', color: '#DC2626' },
@@ -84,7 +52,7 @@ const PORT_DISPLAY: Record<string, { label: MessageKey; color: string }> = {
   TRAINER: { label: 'wf.portTrainer', color: '#475569' },
 };
 
-/* channels 是全集真相源；本表已配的旧名也并入，保证旧图可渲染 */
+/* channels is the full truth; legacy names configured here are merged in so old graphs still render */
 export const PORT_TYPES: Record<string, { label: MessageKey; color: string }> = {};
 for (const kind of Object.keys(PORT_DISPLAY)) {
   PORT_TYPES[kind] = PORT_DISPLAY[kind];
@@ -97,19 +65,15 @@ for (const kind of Object.keys(registryChannels)) {
 
 export type PortTypeKey = keyof typeof PORT_TYPES;
 
-/** 翻译函数的最小形状（纯函数注入用），与 useT 的 t 同构 */
+/** Minimal shape of a translate function (for pure-function injection), isomorphic to useT's t */
 export type TFn = (key: MessageKey, vars?: Record<string, string | number>) => string;
 
-/** 节点类型的展示名：有翻译 key 走 key，否则回落 registry 原文；def 缺失时空串 */
+/** Display name of a node type: translation key if present, otherwise the registry label; '' when def is missing */
 export function nodeLabel(def: NodeTypeDef | undefined, t: TFn): string {
   return def ? (def.labelKey ? t(def.labelKey) : def.label) : '';
 }
 
-/**
- * 节点实例的显示名：自定义名（node.name）优先，缺省回落类型名。
- * 画布节点标题、检查面板头部都走这里——只影响长相，不进生成物
- * （YAML/代码的 step 名仍由 stepNames 按 type 派生）。
- */
+/** Display name of a node instance: custom name (node.name) wins, falls back to the type name. Used by canvas node titles and the inspector header—display only, never enters generated output (YAML/code step names still derive from type via stepNames) */
 export function nodeDisplayName(node: GraphNode, def: NodeTypeDef | undefined, t: TFn): string {
   return node.name?.trim() || nodeLabel(def, t);
 }
@@ -118,104 +82,62 @@ export interface PortDef {
   key: string;
   label: string;
   type: PortTypeKey;
-  /**
-   * 多输入口（many）：同一口接多条边，每条边带 slot（消费端参数名）。
-   * 连线层据此放行多路（普通口重连即替换）；序列化层据此要求 slot。
-   */
+  /** Many-input port: one port takes multiple edges, each with a slot (consumer-side param name). The edge layer allows multiple connections (normal ports replace on reconnect); the serializer requires slot */
   many?: boolean;
-  /**
-   * 口的身份（registry PortSpec.role）：同一个 MODEL 出口是策略视图还是底座视图、
-   * 一个 MODEL 入口要的是 KL 锚还是教师——类型系统只能保证「都叫 MODEL」，
-   * role 说明这根线在算法里扮演什么。连线引导时显示在兼容口旁。
-   */
+  /** Port identity (registry PortSpec.role): whether a MODEL output is the policy or base view, whether a MODEL input wants a KL anchor or a teacher—the type system only guarantees "both are MODEL"; role says what the wire plays in the algorithm. Shown next to compatible ports when connecting */
   role?: string;
-  /**
-   * 消费者口额外接受的异构通道（后端 PortSpec.accepts 的导出，如 train_step.batch
-   * 声明 ['DATA','BATCH']）：源口类型等于本口类型、或命中该表，连线即合法——
-   * 与后端图校验同一套规则，否则 preset 里的合法边用户手工重连时会被拒。
-   */
+  /** Extra heterogeneous channels a consumer port accepts (export of backend PortSpec.accepts, e.g. train_step.batch declares ['DATA','BATCH']): an edge is valid if the source type equals this port's type or hits this table—same rules as backend graph validation, otherwise legal preset edges would be rejected when reconnected by hand */
   acceptedKinds?: string[];
 }
 
 export interface NodeParam {
   label: string;
   value: string;
-  /**
-   * registry 声明的参数类型（str/int/float/bool/list/dict）。展示层不读它；
-   * 序列化层据此把面板的字符串值转回真实 JSON 类型——v3 契约要类型化参数，
-   * 面板输入恒为文本是 UI 现实，转换发生在提交边界而不是各组件。
-   */
+  /** Param type declared by the registry (str/int/float/bool/list/dict). Not read by the display layer; the serializer uses it to convert panel string values back to real JSON types—the v3 contract requires typed params, panel input is always text, and conversion happens at the submit boundary rather than in each component */
   ptype?: string;
-  /** registry 声明的枚举取值；非空时面板渲染为下拉而不是自由文本 */
+  /** Enum values declared by the registry; when non-empty the panel renders a dropdown instead of free text */
   options?: string[];
-  /**
-   * 参数分区。带 group 的连续参数在检查面板里聚成一节、共用一个小标题——
-   * 训练单元这种参数多但明显分几类的节点，靠它把「主链 / 旋钮 / 观察」分开，
-   * 免得十几行平铺谁也找不到自己要改的那个。不写就归入无名区，照旧平铺。
-   */
+  /** Param sections. Consecutive params with the same group cluster into one section with a small heading—nodes with many clearly categorized params (training cells) use it to separate "main chain / knobs / observation" so a dozen flat rows stay findable. Unset params go to the unnamed section, flat as before */
   group?: MessageKey;
 }
 
 export interface NodeTypeDef {
   key: string;
-  /** 原始展示名（registry.json 的中文 label，AI 上下文等原文场景用） */
+  /** Raw display label (registry.json's Chinese label, for verbatim contexts like AI context) */
   label: string;
-  /** 展示名的翻译 key；UI 渲染优先于 label */
+  /** Translation key of the display label; takes precedence over label in UI rendering */
   labelKey?: MessageKey;
-  /** 组件面板里的分组 */
+  /** Component panel group */
   category: MessageKey;
-  /** 节点主色（按分组走），标题栏用它 */
+  /** Node accent color (by group), used by the title bar */
   color: string;
   icon: ReactNode;
   inputs: PortDef[];
   outputs: PortDef[];
-  /** 节点体里显示的参数摘要 */
+  /** Param summary shown in the node body */
   params: NodeParam[];
-  /**
-   * 生命周期与副作用（registry 声明，序列化 frame 时判定成员角色用）：
-   * Resource 不进循环框；Iterator 是 frame 的 sources；带 effects 的成员
-   * 必须被 consumers 覆盖。展示层不读它们，序列化层读。
-   */
+  /** Lifecycle and effects (declared by the registry, used to determine member roles when serializing frames): Resource never enters a loop frame; Iterator becomes frame sources; members with effects must be covered by consumers. Not read by the display layer, read by the serializer */
   lifecycle?: string;
   effects?: string[];
-  /** 能否单独运行。纯声明节点（数据、模型、优化器）没有运行的概念 */
+  /** Whether it can run standalone. Pure declaration nodes (data, model, optimizer) have no notion of running */
   runnable?: boolean;
-  /** 面板 tooltip 里的一句话说明 */
+  /** One-line tooltip for the component panel */
   hint?: MessageKey;
-  /**
-   * 代码节点：节点体里显示可编辑的 Python 片段，而不是参数表。
-   * 承载 action_mapper 这类没法参数化的自由逻辑。
-   */
+  /** Code node: the node body shows an editable Python snippet instead of a param table. Hosts free-form logic that can't be parameterized, e.g. action_mapper */
   code?: string;
-  /**
-   * 端口锁定。true 表示这个节点的连线不允许用户改动。
-   *
-   * 只用在轨迹过滤上：它的三路数据（轨迹、logprobs、优势）必须同进同出，
-   * 且优势必须在过滤的上游算好。这两条一旦被改，训练结果会错但不报错——
-   * 端口类型全都匹配，校验器查不出来。等图级校验器能表达跨节点约束再放开。
-   */
+  /** Port locking. true means the user may not change this node's connections. Used only on the trajectory filter: its three data streams (trajectories, logprobs, advantages) must enter and leave together, and advantages must be computed upstream of the filter. Changing either gives wrong training results without errors—port types all match, so validators can't catch it. Lift once a graph-level validator can express cross-node constraints */
   lockedPorts?: boolean;
 }
 
-/**
- * 画布节点类型全集 = 后端注册表（唯一真相源）。
- * 语义（口、参数、类别）来自 registry.json；图标/配色/提示等纯展示在 registryNodes 的
- * UI_EXTRAS 表。加一种组件 = registry.py 加 descriptor + 重跑 export + UI_EXTRAS 加一行。
- */
-/*
- * 缺键兜底（Proxy）：v4 存量图携带的已删除节点类型（policy_endpoint / reduce /
- * reward_shape 等）读注册表拿不到 def，任何 NODE_TYPES[type] 直接解引用都会当场崩。
- * 缺键一律兑 UNKNOWN_NODE_DEF 灰卡占位（零口零参、不可连线不可运行），旧图加载、
- * 升级副本预览、YAML/代码导出渲染占位而不是整页卸载。面板/类型列表不受影响
- * （Object.values/in 均不经 get 陷阱，仍只枚举注册表内类型）。
- */
+/** Full set of canvas node types = backend registry (single source of truth). Semantics (ports, params, categories) come from registry.json; icons/colors/hints are pure display in the registryNodes UI_EXTRAS table. Adding a component = add a descriptor in registry.py + rerun export + add a UI_EXTRAS row */
+/* Missing-key fallback (Proxy): node types removed but present in v4 graphs (policy_endpoint / reduce / reward_shape etc.) have no def in the registry, and any direct NODE_TYPES[type] dereference would crash. Missing keys resolve to the UNKNOWN_NODE_DEF gray placeholder (no ports or params, not connectable or runnable), so old graph loading, upgrade-copy preview and YAML/code export render a placeholder instead of unmounting the page. Panels/type lists are unaffected (Object.values/in bypass the get trap and enumerate only registered types) */
 export const NODE_TYPES: Record<string, NodeTypeDef> = new Proxy(REGISTRY_NODE_TYPES, {
   get: (types, type: string) => types[type] ?? UNKNOWN_NODE_DEF,
 });
 
 
 
-/** 组件面板的分组顺序，按训练循环的数据流从上到下排 */
+/** Component panel group order, top to bottom along the training loop's data flow */
 export const CATEGORY_ORDER: MessageKey[] = [
   'wf.catInput',
   'wf.catSampler',
@@ -229,35 +151,27 @@ export const CATEGORY_ORDER: MessageKey[] = [
 
 export const NODE_TYPE_LIST = Object.values(NODE_TYPES);
 
-/** 节点运行状态。单个节点可以独立跑，所以状态挂在节点上而非整图 */
+/** Node run state. Individual nodes can run standalone, so state hangs on the node rather than the graph */
 export type NodeStatus = 'idle' | 'running' | 'done' | 'failed';
 
-/**
- * 图上的一个节点。这是编排的「作者格式」：presets.ts 手排坐标、YAML/代码生成、
- * AI 上下文、输出模拟全都读它。画布内部会把它转成 React Flow 的节点结构，
- * 转换只发生在 NodeCanvas 一个地方。
- */
+/** A node on the graph. This is the authoring format of the workflow: presets.ts hand-placed coordinates, YAML/code generation, AI context and output simulation all read it. The canvas converts it to React Flow's node structure, and the conversion happens only in NodeCanvas */
 export interface GraphNode {
   id: string;
   type: string;
   x: number;
   y: number;
   status: NodeStatus;
-  /** 自定义组件名：画布与检查面板优先显示它，留空/缺省回落类型名；不进 YAML/代码生成物 */
+  /** Custom component name: shown first on canvas and inspector, falls back to the type name when empty/unset; never enters YAML/code output */
   name?: string;
-  /** 允许逐节点覆盖默认参数 */
+  /** Per-node override of default params */
   params?: NodeParam[];
-  /** 代码节点的当前内容，覆盖类型里的默认片段 */
+  /** Current content of a code node, overriding the type's default snippet */
   code?: string;
-  /**
-   * 顺序口（CTRL）的左右侧覆盖：按口 key 写 'left' | 'right'。
-   * 数据口固定输入左、输出右；只有空 token 口可翻——回环线贴着布局走就不交叉。
-   * 点节点上顺序口的名字切换。
-   */
+  /** Side override for ordering ports (CTRL): port key → 'left' | 'right'. Data ports are fixed (inputs left, outputs right); only empty-token ports can flip—loop-back wires then follow the layout without crossing. Click the port name on the node to toggle */
   portSides?: Record<string, 'left' | 'right'>;
 }
 
-/** 面板值恒为字符串，v3 契约要类型化参数：按 registry 声明的类型在提交边界转换。 */
+/** Panel values are always strings, the v3 contract wants typed params: converted at the submit boundary per the registry-declared type */
 export function serializeNodeParams(node: GraphNode): Record<string, unknown> {
   return Object.fromEntries(paramsOf(node).map((p) => {
     if (!p.ptype || p.ptype === 'str') return [p.label, p.value];
@@ -269,14 +183,7 @@ export function serializeNodeParams(node: GraphNode): Record<string, unknown> {
   }));
 }
 
-/**
- * 循环容器。画在节点下面一层的半透明框，标出“这一块每步重跑”。
- *
- * 两种用法：给了 memberIds 就是真归属——框位按成员当前坐标自动计算，
- * 拖节点框跟着走、永不脱框；没给成员就是纯视觉分区（手排坐标，拖走会漂）。
- * 迭代器组件（driver 这类产出流的组件）用它框住自己和消费者，
- * 把「这两个节点在迭代」和一次性流水线区分开。
- */
+/** Loop container. A translucent frame drawn one layer below the nodes, marking "this block reruns every step". Two uses: with memberIds it's real ownership—frame position is computed from member coordinates and follows dragged nodes, never leaving the frame; without members it's a purely visual partition (hand-placed, drifts when dragged). Iterator components (stream producers like driver) use it to frame themselves and their consumers, distinguishing "these nodes iterate" from one-shot pipelines */
 export interface GraphFrame {
   id: string;
   label: MessageKey;
@@ -284,10 +191,10 @@ export interface GraphFrame {
   y: number;
   w: number;
   h: number;
-  /** 框右上角的一行注，写循环条件 */
+  /** Note in the frame's top-right corner, stating the loop condition */
   note?: MessageKey;
   color?: string;
-  /** 成员节点 id：给了就按成员 bbox 自动包裣（拖动跟随） */
+  /** Member node ids: when given, the frame wraps the member bbox automatically (follows dragging) */
   memberIds?: string[];
 }
 
@@ -297,29 +204,14 @@ export interface GraphEdge {
   fromPort: string;
   to: string;
   toPort: string;
-  /**
-   * 多输入口（many）的槽位名。v3 协议里 many 口的每条边都带 slot，
-   * slot 就是消费端参数的真实名字（如 train_step.arguments 的 loss 参数名）
-   * ——它不是装饰：后端按 (slot, value)
-   * 配对消费，缺 slot 的 many 边在执行期无名义可落。
-   */
+  /** Slot name of a many-input port. In the v3 protocol every edge of a many port carries a slot, the real consumer-side param name (e.g. the loss param of train_step.arguments)—not decoration: the backend pairs by (slot, value), and a many edge without a slot has nowhere to land at runtime */
   slot?: string;
 }
 
-/**
- * 节点宽度。
- *
- * 原来这里还有 HEADER_H / PORT_TOP / PORT_GAP / portY() / nodeHeight() 五个东西，
- * 用来手算每个端口圆点的绝对坐标、以及手算「适应视图」要缩到多少。
- * 换成 React Flow 之后这些全都不需要了：端口是 <Handle>，位置由它自己排；
- * 节点高度由内容撑开、由布局引擎量；fitView 是库自带的。
- *
- * 只剩宽度还留着，因为它是设计约束（一列放得下几个节点）而不是推导值，
- * 而且点组件面板往画布中央加节点时要拿它算居中偏移。
- */
+/** Node width. Only width remains from the former hand-computed layout constants (HEADER_H / PORT_TOP / PORT_GAP / portY() / nodeHeight()): ports are React Flow <Handle>s, node height is driven by content, fitView is built in. Width stays because it's a design constraint (how many nodes fit in a column) and is needed to compute the centering offset when adding a node from the component panel */
 export const NODE_W = 208;
 
-/** 查端口定义，连线的颜色和类型校验都用它 */
+/** Look up a port definition; used for edge colors and type validation */
 export function findPort(
   typeKey: string,
   portKey: string,
@@ -330,13 +222,7 @@ export function findPort(
   return (dir === 'in' ? def.inputs : def.outputs).find((p) => p.key === portKey);
 }
 
-/** 取节点当前生效的参数：注册表全量为底，节点覆盖值按 label 顺序消费。
- *
- * node.params 是「覆盖子集」——preset 只列它要改的几项（如 advantage 只列
- * estimator/num_generations）。若直接返回子集，注册表里其余参数（如 kwargs）
- * 就在面板上消失、set_node_param 也按名字找不到。故以默认全量为底叠加覆盖，
- * 未覆盖的保留默认；注册表没有的覆盖项追加在后。重复 label（traj_filter 两个
- * drop_if）按出现顺序逐个消费，不错位。面板/画布/YAML/提交/应用提议统一走这里。 */
+/** Effective params of a node: registry defaults as the base, node overrides consumed in label order. node.params is an override subset—presets list only the items they change (e.g. advantage lists estimator/num_generations only). Returning the subset alone would hide the remaining registry params (e.g. kwargs) from the panel and from set_node_param, so defaults form the base with overrides on top; overrides missing from the registry are appended. Duplicate labels (traj_filter's two drop_if) are consumed in order without misalignment. Panel/canvas/YAML/submit/apply-proposal all go through here */
 export function paramsOf(node: GraphNode): NodeParam[] {
   const defaults = NODE_TYPES[node.type].params;
   if (!node.params) return defaults;
@@ -350,12 +236,7 @@ export function paramsOf(node: GraphNode): NodeParam[] {
   return [...merged, ...pending];
 }
 
-/**
- * 节点级类型定义：内置类型直接取注册表形态；代码组件的端口与生命周期
- * 活在节点自己的 params 里（实例级声明，类型级 def 是空壳），在这里合成。
- * 画布渲染、连线校验、检查器统一走这一个入口——动态端口才能画出口圆点、
- * 边才有 handle 可挂，否则代码组件节点在画布上是连不了线的孤岛。
- */
+/** Node-level type definition: built-in types take the registry shape directly; code components declare ports and lifecycle in their own params (instance-level, the type-level def is an empty shell), synthesized here. Canvas rendering, edge validation and the inspector share this single entry—otherwise dynamic ports would have no dots, edges no handle to attach, and code nodes would be unreachable islands on the canvas */
 export function nodeDefOf(node: GraphNode): NodeTypeDef | undefined {
   const def = NODE_TYPES[node.type];
   if (!def || node.type !== 'code_component') return def;
@@ -376,7 +257,7 @@ export function nodeDefOf(node: GraphNode): NodeTypeDef | undefined {
           many: p.many === true,
         }));
     } catch {
-      /* 声明 JSON 写坏时端口按未声明处理：节点渲染不炸，连线校验自然拒绝 */
+      /* Malformed declaration JSON is treated as no ports: node rendering doesn't crash and edge validation rejects naturally */
       return [];
     }
   };
@@ -384,7 +265,7 @@ export function nodeDefOf(node: GraphNode): NodeTypeDef | undefined {
   return { ...def, inputs: ports('ports_in'), outputs: ports('ports_out'), lifecycle };
 }
 
-/** 按节点查端口：动态端口的连线校验入口（等价 findPort 但吃节点实例） */
+/** Look up ports by node: edge validation entry for dynamic ports (like findPort but takes a node instance) */
 export function findPortOf(
   node: GraphNode | undefined,
   portKey: string,

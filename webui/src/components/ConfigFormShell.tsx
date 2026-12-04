@@ -1,3 +1,5 @@
+// Copyright (c) ModelScope Contributors. All rights reserved.
+
 import type { ReactNode } from 'react';
 import { useEffect, useState } from 'react';
 import { useNavigate } from 'react-router-dom';
@@ -12,17 +14,7 @@ import { useSettings } from '@/settings/SettingsContext';
 import { useT } from '@/i18n';
 import type { ModuleMeta } from '@/theme/modules';
 
-/**
- * 新建任务页的外壳：左边表单分区，右边贴一个「即将执行什么」的预览。
- * 预览区展示的就是最终会落到任务目录里的 run.sh，让用户在提交前看清要跑什么，
- * 也顺便解释了任务与文件目录的对应关系。
- *
- * 分区用的是详情页那个 Panel，不另造一种卡片：同一个应用里「一块内容」
- * 只应该有一种长相，否则新建页和详情页看着像两个产品。
- *
- * AI 助手也接在这里，而不是四个新建页各写一遍：四个页面的差异只在「有哪些字段」，
- * 开抽屉、接偏好设置、把提议写回表单这三件事是一模一样的，各写一遍就是四份要同步改的代码。
- */
+/** Shell of the create-task pages: form sections on the left, a preview of what will run on the right. The preview shows the exact run.sh that lands in the task directory. Sections reuse the detail page's Panel so one content block has one look across the app. The AI assistant is wired here once rather than in each of the four create pages - they differ only in which fields they expose, while opening the drawer, preferences and writing proposals back are identical. */
 export function ConfigFormShell({
   module,
   title,
@@ -48,29 +40,22 @@ export function ConfigFormShell({
   preview: string;
   side?: ReactNode;
   warning?: string;
-  /** 页面自己的提交区（提交按钮 + 校验态）；每个新建页都有真实提交动作 */
+  /** The page's own submit area (submit button + validation state); every create page has a real submit action */
   actions: ReactNode;
-  /**
-   * 交给 AI 助手的字段。每个字段自带 setter，所以这里不用再接一个 onApply。
-   * 必填（可以为空数组）：新增一个新建页时得明确表态它的字段给不给 AI 看，
-   * 而不是忘了传就默默少了一个功能。
-   */
+  /** Fields exposed to the AI assistant. Each field carries its own setter, so no onApply is needed. Required (may be an empty array): a new create page must state explicitly whether its fields are visible to the AI. */
   fields: ConfigField[];
-  /** 「将要执行」直写的附加参数（表单没暴露的 CLI 参数写在这里）；不传则不渲染输入框 */
+  /** Extra args written directly under 'will run' (CLI flags not exposed by the form); the input is not rendered when omitted */
   extraArgs?: string;
   onExtraArgsChange?: (v: string) => void;
-  /**
-   * 携带对话上下文的预填（首页 AI 创建工具跳转而来）时自动打开助手：
-   * 开场白用 assistantIntro（需求复述 + 已填参数概览）替代默认的配置体检。
-   */
+  /** When prefilled with conversation context (navigated from the home page AI create tool), the assistant opens automatically: the opening message uses assistantIntro (restated request + overview of filled params) instead of the default config check. */
   assistantAutoOpen?: boolean;
-  /** 助手开场白覆盖（配合 assistantAutoOpen 使用） */
+  /** Assistant opening message override (used with assistantAutoOpen) */
   assistantIntro?: string;
-  /** 发起创建的首页会话 id：助手直接续聊那段对话（配合 assistantAutoOpen 使用） */
+  /** Id of the home-page conversation that initiated creation: the assistant continues that conversation (used with assistantAutoOpen) */
   assistantConv?: string;
-  /** 发起创建的模型 id：续聊加载该模型的 turns 桶 */
+  /** Model id that initiated creation: the continued conversation loads that model's turns bucket */
   assistantModel?: string;
-  /** 真实提交动作：提供时助手获得 submit_form 工具（heavy 审批后触发）。返回 string = 失败原因（回喂模型）；null/undefined = 成功 */
+  /** Real submit action: when provided, the assistant gets the submit_form tool (triggered after heavy approval). A returned string is the failure reason (fed back to the model); null/undefined = success */
   onSubmit?: () => string | null | undefined | Promise<string | null | undefined>;
 }) {
   const navigate = useNavigate();
@@ -78,7 +63,7 @@ export function ConfigFormShell({
   const { t } = useT();
   const [assistantOpen, setAssistantOpen] = useState(false);
 
-  /* AI 预填跳转而来：mount 即打开助手（尊重字段可用性） */
+  /* Arrived via AI prefill: open the assistant on mount (respecting field availability) */
   useEffect(() => {
     if (assistantAutoOpen && fields.length > 0) setAssistantOpen(true);
     // eslint-disable-next-line react-hooks/exhaustive-deps
@@ -102,7 +87,7 @@ export function ConfigFormShell({
         }
         extra={
           <>
-            {/* 助手摆在两个提交按钮前面：它是提交之前的事，而且得比「提交运行」低一级 */}
+            {/* The assistant sits before the two submit buttons: it is a pre-submit step and ranks below 'Submit run' */}
             {fields.length > 0 && (
               <Hint title={t('shell.askConfig')}>
                 <Button
@@ -118,8 +103,7 @@ export function ConfigFormShell({
         }
       />
 
-      {/* 正文与页头同一条 Column（wide 1240 + px-8）：标题、警告条、分区卡片
-          的左缘严格对齐——差 1px 都看得出来，宽度规则只有 Column 一个出处 */}
+      {/* Body and header share one Column (wide 1240 + px-8) so the title, alert bar and section cards align strictly on the left; the width rule has a single source, the Column */}
       <Column wide className="pt-1 pb-8">
         <div className="flex items-start gap-5">
           <div className="flex min-w-0 flex-1 flex-col gap-4">
@@ -136,27 +120,20 @@ export function ConfigFormShell({
             ))}
           </div>
 
-          {/* 只有带 side 的页面才改成"右栏内部滚动"；其余新建页保持原布局。 */}
+          {/* Only pages with a side panel switch to 'inner scroll on the right column'; other new pages keep the original layout */}
           <div className={side
             ? 'sticky top-4 flex max-h-[calc(100vh-2rem)] w-[420px] flex-none flex-col gap-4 overflow-y-auto'
             : 'sticky top-4 w-[420px] flex-none'}>
             <div className="flex-none">
               <Panel title={t('shell.willRun')}>
-              {/*
-                这里 whitespace-pre-wrap 而不是横向滚动：预览是「读」的，
-                命令太长时折行看得见全部内容比拖横条更有用；要复制的是任务目录里
-                那份真的 run.sh，不是这段预览。
-              */}
+              {/* whitespace-pre-wrap instead of horizontal scrolling: the preview is for reading, so when the command is long, wrapping shows the whole content. What gets copied is the real run.sh in the task directory, not this preview. */}
               <div className="bg-muted/60 text-foreground max-h-[420px] overflow-auto rounded-md p-3 font-mono text-xs leading-[19px] break-all whitespace-pre-wrap">
                 {preview}
               </div>
               {extraArgs !== undefined && onExtraArgsChange && (
                 <div className="mt-3 border-t pt-3">
                   <div className="text-foreground mb-1.5 text-[13px] font-medium">{t('shell.extraArgs')}</div>
-                  {/*
-                    表单没暴露的 CLI 参数直接写在这里，提交时原样追加到命令行。
-                    用 textarea：参数值常带空格，一行放不下时折行可见。
-                  */}
+                  {/* CLI args not exposed by the form go here and are appended verbatim to the command line on submit. Textarea because values often contain spaces and wrap visibly. */}
                   <textarea
                     value={extraArgs}
                     rows={2}

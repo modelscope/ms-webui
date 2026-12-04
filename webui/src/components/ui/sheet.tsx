@@ -1,3 +1,5 @@
+// Copyright (c) ModelScope Contributors. All rights reserved.
+
 "use client"
 
 import * as React from "react"
@@ -43,14 +45,7 @@ function SheetOverlay({
   )
 }
 
-/**
- * 这里对 shadcn 原始代码动了一处：多了个 showOverlay。
- *
- * 原版把遮罩层写死在里面，而编排页的流程助手需要「开着面板还能盯着画布跑」：
- * 它会提议「先暂停一下」，而用户得能看到暂停后节点真的停了。盖一层暗膜就没这回事了。
- * 配合用法是 <Sheet modal={false}>，两者缺一个都不算真的可以穿透。
- * `npx shadcn add sheet` 覆盖之后要补回来。
- */
+/** One change from shadcn's original: an extra showOverlay. The original hardcodes the backdrop; the orchestration page's flow assistant needs to watch the canvas while the sheet is open (it proposes 'pause' and the user must see the node actually stop). Use together with <Sheet modal={false}> - either alone is not truly click-through. Re-add after `npx shadcn add sheet` overwrites it. */
 function SheetContent({
   className,
   children,

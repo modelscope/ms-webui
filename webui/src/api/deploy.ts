@@ -1,20 +1,15 @@
-/**
- * 部署任务的 TrainBench 后端客户端。
- *
- * 后端是 vite dev server 的任务执行器（见 vite.config.ts）：每个部署是一个
- * attached 的 `swift deploy` 子进程（不用 --detach），停止即 SIGTERM 优雅关停。
- * 就绪后部署的 endpoint 会自动登记进模型配置（~/.trainbench/models.json），
- * 对话页与模型管理页直接可见。
- */
+// Copyright (c) ModelScope Contributors. All rights reserved.
+
+/** TrainBench backend client for deploy tasks. The backend is the task executor of the vite dev server (see vite.config.ts): each deploy is an attached `swift deploy` child process (no --detach); stopping sends SIGTERM for a graceful shutdown. Once ready, the endpoint is auto-registered in the model config (~/.trainbench/models.json) and visible on the chat and model management pages. */
 
 import { apiBase } from './base';
 import { tStatic } from '../i18n/static';
 
-/** 部署任务的公开形态（后端 publicTask 的镜像） */
+/** Public shape of a deploy task (mirror of the backend publicTask) */
 export interface DeployTaskInfo {
   id: string;
   servedName: string;
-  /** 用户改的显示名；不设时列表用 servedName */
+  /** User-edited display name; the list uses servedName when unset */
   name?: string;
   model: string;
   engine: string;
@@ -22,31 +17,31 @@ export interface DeployTaskInfo {
   status: 'starting' | 'running' | 'failed' | 'stopped';
   pid?: number;
   startedAt: string;
-  /** 最近活动时间（日志/状态转换/重命名刷新）；缺省 = 从未有活动，列表排序兜底 startedAt */
+  /** Last activity time (log/status change/rename refresh); absent = never active, list sorting falls back to startedAt */
   updatedAt?: string;
-  /** 指定使用的 GPU 卡号（本机模式，CUDA_VISIBLE_DEVICES）；undefined = 不限制 */
+  /** GPU indices to use (local mode, CUDA_VISIBLE_DEVICES); undefined = unrestricted */
   gpus?: number[];
-  /** 集群模式的卡数（远端资源只声明数量）；与 gpus 互斥 */
+  /** Number of cards in cluster mode (remote resources only declare a count); mutually exclusive with gpus */
   gpuCount?: number;
-  /** Ray 集群地址（--ray_address）：空 = 任务内独立集群 */
+  /** Ray cluster address (--ray_address); empty = dedicated cluster inside the task */
   rayAddress?: string;
-  /** 张量并行（>1 生效）：spawn 按引擎映射 --vllm_tensor_parallel_size / --sglang_tp_size */
+  /** Tensor parallelism (effective when >1): spawn maps it to --vllm_tensor_parallel_size / --sglang_tp_size */
   tp?: number;
-  /** 流水并行（>1 生效）：--vllm_pipeline_parallel_size / --sglang_pp_size */
+  /** Pipeline parallelism (effective when >1): --vllm_pipeline_parallel_size / --sglang_pp_size */
   pp?: number;
-  /** 专家并行（MoE）：--vllm_enable_expert_parallel / --sglang_enable_ep_moe */
+  /** Expert parallelism (MoE): --vllm_enable_expert_parallel / --sglang_enable_ep_moe */
   ep?: boolean;
-  /** 插件来源（--external_plugins），登记于 plugins.json */
+  /** Plugin sources (--external_plugins), registered in plugins.json */
   plugins?: string[];
-  /** LoRA adapter（--adapters）：训练产出的 checkpoint 目录，支持 name=path 形态 */
+  /** LoRA adapters (--adapters): checkpoint directories produced by training; supports name=path */
   adapters?: string[];
-  /** 合并单个 LoRA 进权重后部署（--merge_lora true）：启动时现场合并，请求免 adapter 路由 */
+  /** Deploy after merging a single LoRA into the weights (--merge_lora true): merged at startup, requests need no adapter routing */
   mergeLora?: boolean;
-  /** 「将要执行」直写的附加参数原文（spawn 时 tokenize 追加） */
+  /** Raw extra arguments typed into "will run" (tokenized and appended at spawn) */
   extraArgs?: string;
 }
 
-/** 一张 GPU 的实时形态（nvidia-smi 探测，显存单位 MiB） */
+/** Live shape of one GPU (probed by nvidia-smi, memory in MiB) */
 export interface GpuInfo {
   index: number;
   name: string;
@@ -54,7 +49,7 @@ export interface GpuInfo {
   total: number;
 }
 
-/** GPU 清单。无驱动或无卡的机器返回空数组 */
+/** GPU list. Machines without a driver or cards return [] */
 export async function listGpus(): Promise<GpuInfo[]> {
   const res = await fetch(apiBase() + '/api/gpus');
   if (!res.ok) throw new Error(tStatic('api.readGpusFailed', { status: res.status }));
@@ -72,25 +67,25 @@ export async function startDeploy(input: {
   servedName?: string;
   engine?: string;
   port?: number;
-  /** 本机模式：选中的 GPU 卡号进 CUDA_VISIBLE_DEVICES；多张同时设 vLLM 张量并行 */
+  /** Local mode: selected GPU indices go into CUDA_VISIBLE_DEVICES; several cards also set vLLM tensor parallelism */
   gpus?: number[];
-  /** 集群模式：只声明卡数（远端资源由集群调度），不设 CUDA_VISIBLE_DEVICES */
+  /** Cluster mode: declares only a card count (remote resources are scheduled by the cluster); CUDA_VISIBLE_DEVICES is not set */
   gpuCount?: number;
-  /** Ray 集群地址（--ray_address）：留空 = 任务内独立集群 */
+  /** Ray cluster address (--ray_address): empty = dedicated cluster inside the task */
   rayAddress?: string;
-  /** 张量并行度（>1 生效，按引擎映射旗标） */
+  /** Tensor parallel degree (effective when >1, mapped to engine flags) */
   tp?: number;
-  /** 流水并行度（>1 生效，按引擎映射旗标） */
+  /** Pipeline parallel degree (effective when >1, mapped to engine flags) */
   pp?: number;
-  /** 专家并行开关（MoE，按引擎映射旗标） */
+  /** Expert parallel switch (MoE, mapped to engine flags) */
   ep?: boolean;
-  /** 插件来源（--external_plugins） */
+  /** Plugin sources (--external_plugins) */
   plugins?: string[];
-  /** LoRA adapter（--adapters）：训练产出的 checkpoint 目录，支持 name=path 形 态，多个即多 adapter */
+  /** LoRA adapters (--adapters): checkpoint directories produced by training; supports name=path, several = multiple adapters */
   adapters?: string[];
-  /** 合并单个 LoRA 进权重后部署（--merge_lora true）；与 adapters 直挂二选一 */
+  /** Deploy after merging a single LoRA into the weights (--merge_lora true); mutually exclusive with direct adapters */
   mergeLora?: boolean;
-  /** 「将要执行」直写的附加参数原文（按空白切分追加，引号包裹保留空格） */
+  /** Raw extra arguments typed into "will run" (split on whitespace and appended; quoting preserves spaces) */
   extraArgs?: string;
 }): Promise<string> {
   const res = await fetch(apiBase() + '/api/deploy', {
@@ -107,7 +102,7 @@ export async function stopDeploy(id: string): Promise<void> {
   if (!res.ok) throw new Error(tStatic('api.stopFailed', { status: res.status }));
 }
 
-/** 重命名：只改 TrainBench 里的显示名，不触碰任务本体与模型登记 */
+/** Rename: only changes the display name in TrainBench; the task itself and the model registration are untouched */
 export async function renameDeploy(id: string, name: string): Promise<void> {
   const res = await fetch(`${apiBase()}/api/deploy/${encodeURIComponent(id)}`, {
     method: 'PATCH',
@@ -123,8 +118,7 @@ export async function getDeployLog(id: string): Promise<string[]> {
   return (await res.json()).lines;
 }
 
-/** 并行度抽象字段 → 当前引擎的真实 CLI 旗标（与 vite.config.ts spawnArgs 的映射同源）。
- * TP/PP 为 1、EP 关闭时不输出任何旗标；命令预览直接消费返回的「旗标 值」串 */
+/** Abstract parallelism fields -> real CLI flags of the current engine (same mapping as spawnArgs in vite.config.ts). No flags when TP/PP are 1 and EP is off; the command preview consumes the returned "flag value" strings directly. */
 export function parallelFlags(engine: string, v: { tp?: number; pp?: number; ep?: boolean }): string[] {
   const m =
     engine === 'vllm'

@@ -1,3 +1,5 @@
+// Copyright (c) ModelScope Contributors. All rights reserved.
+
 import { createContext, memo, useCallback, useContext, useEffect, useMemo, useRef, useState } from 'react';
 import type { CSSProperties } from 'react';
 import {
@@ -48,31 +50,24 @@ import type { TFn } from './nodeTypes';
 import { ROLE_HINTS } from './registryNodes';
 import type { GraphEdge, GraphFrame, GraphNode, PortDef } from './nodeTypes';
 
-/** 框与成员之间的留白。两边各留这些，框不至于贴着节点 */
+/** Padding between a frame and its members, so the frame does not hug the nodes */
 const FRAME_PAD = 40;
 
-/**
- * 节点名义高度：头部 + 端口行 + 参数行的粗估。框是背景标注不是精确容器，
- * 宁可框大不可框不全，估高一点无妨。预设布局（presets.ts 的 cardH）与契约测试用同一公式，
- * 三处必须同值。系数按真实卡片量过：头部 30 + 端口行 20/个 + 参数行 19/个，再留 20 余量。
- */
+/** Nominal node height: rough estimate of header + port rows + param rows. Frames are background annotations, not exact containers, so err on the large side. Preset layout (cardH in presets.ts) and the contract test must use the same formula. Coefficients measured on real cards: header 30 + 20 per port row + 19 per param row, plus 20 margin. */
 function nominalHeight(node: GraphNode): number {
   const def = nodeDefOf(node);
   if (!def) return 220;
   return 72 + Math.max(def.inputs.length, def.outputs.length) * 20 + paramsOf(node).length * 19;
 }
 
-/** 口身份的展示文案：有映射的 role 翻译，没映射的原样显示 */
+/** Display label of a port role: translated when a mapping exists, shown raw otherwise */
 function roleText(role: string | undefined, t: TFn): string | undefined {
   if (!role) return undefined;
   const key = ROLE_HINTS[role];
   return key ? t(key) : role;
 }
 
-/**
- * 框的位置：有成员就按成员 bbox 自动包裹（每次渲染重算，拖节点框跟着走），
- * 没成员用手排坐标。手排坐标在两种情况下仍是后备：成员全部被删、或没声明成员。
- */
+/** Frame position: with members, wraps their bbox (recomputed each render, follows dragged nodes); without, falls back to manual coordinates, used when all members are deleted or none are declared. */
 function frameBox(f: GraphFrame, nodes: GraphNode[]) {
   const members = f.memberIds?.length ? nodes.filter((n) => f.memberIds!.includes(n.id)) : [];
   if (!members.length) return { x: f.x, y: f.y, w: f.w, h: f.h };
@@ -83,57 +78,41 @@ function frameBox(f: GraphFrame, nodes: GraphNode[]) {
   return { x, y, w, h };
 }
 
-/**
- * 节点画布。深底 + 点阵网格，节点是厚边框的卡片，连线是粗贝塞尔曲线。
- *
- * 平移、缩放、拖节点、拉连线、框选、适应视图这些全部交给 React Flow，
- * 这个文件只负责两件事：把编排的「作者格式」翻译成 React Flow 的结构，
- * 以及画节点长什么样。
- *
- * 翻译只发生在这里一处 —— 示例图、YAML/代码生成、AI 上下文、输出模拟
- * 读到的都还是 GraphNode / GraphEdge，它们不认识 React Flow。
- */
+/** Node canvas. Translates the author-format graph into React Flow structure and renders nodes; pan, zoom, drag, connect, select and fit are delegated to React Flow. This is the only place the translation happens — everything else reads GraphNode / GraphEdge. */
 
-/** 节点里塞的就是原始的作者格式，画节点时直接拿出来用 */
+/** Node data is the raw author-format node, used directly when rendering */
 type SwiftNodeData = { node: GraphNode };
 type FrameNodeData = { frame: GraphFrame };
 
-/**
- * 单节点上的操作走 context 而不是塞进 node.data。
- *
- * 塞进 data 的话，父组件每次重渲染这几个回调的引用都变，
- * 于是每个节点的 data 都成了新对象，整张图跟着重建。
- */
+/** Per-node actions go through context instead of node.data: callbacks in data change identity on every parent re-render, making every node a new object and rebuilding the whole graph. */
 interface NodeActions {
   onRunNode: (id: string) => void;
   onOpenOutput?: (id: string) => void;
   onAskAi?: (id: string) => void;
   onDuplicate: (id: string) => void;
   onDelete: (id: string) => void;
-  /** 翻转整对顺序口的朝向（after左/then右 ↔ then左/after右），让环闭合 */
+  /** Flip the orientation of a sequential port pair (after-left/then-right <-> then-left/after-right) so the loop closes */
   onFlipNode: (id: string) => void;
-  /** 就地改自定义组件名（画布标题双击触发；空串=清除，回落类型名） */
+  /** Rename custom component name in place (double-click on canvas title; empty string = clear, fall back to type name) */
   onRenameNode: (id: string, name: string) => void;
 }
 const ActionsCtx = createContext<NodeActions | null>(null);
 
-/** 提交等待中的目标节点（'' = 整图，null = 无提交）：会话启动期间 HTTP 还没回，
- * 节点灯（轮询驱动）还没开始——被点的节点先转圈，不让它看起来没点上。
- * 独立 context 不进 node.data：提交态变化不触发整图节点对象重建。 */
+/** Pending submit target node ('' = whole graph, null = none): while the session is starting, HTTP has not returned and node lights (polling-driven) have not started, so the clicked node spins immediately. Kept in a separate context so submit changes do not rebuild node objects. */
 const SubmitTargetCtx = createContext<string | null>(null);
 
-/** 切示例后的复位视角：留出边距但不缩太小，从数据流起点开始看 */
+/** Reset view after switching examples: leave margins without zooming too far out, starting from the data-flow origin */
 const FIT_ON_LOAD: FitViewOptions = { padding: 0.1, minZoom: 0.72, maxZoom: 1 };
-/** 手点「适应」时才真缩到装下全图——GRPO 那张图展开有两千多像素宽 */
+/** Only fit the whole graph on manual 'fit' — the GRPO example is over two thousand pixels wide when expanded */
 const FIT_ALL: FitViewOptions = { padding: 0.08, minZoom: 0.3, maxZoom: 1 };
 
 export interface NodeCanvasProps {
   nodes: GraphNode[];
   edges: GraphEdge[];
-  /** 本次执行的边范围；null 表示尚无执行记录，不由节点历史状态推断。 */
+  /** Edge scope of the current run; null means no run record yet, never inferred from node history. */
   activeEdges: string[] | null;
   usedEdges: string[];
-  /** 循环容器。画在最底层，只标出“这一块每步重跑”，不参与交互 */
+  /** Loop frame. Drawn at the bottom layer, only marks 'this block reruns each step', not interactive */
   frames?: GraphFrame[];
   selected: string | null;
   onSelect: (id: string | null) => void;
@@ -141,27 +120,27 @@ export interface NodeCanvasProps {
   onAddNode: (typeKey: string, x: number, y: number) => void;
   onConnect: (from: string, fromPort: string, to: string, toPort: string) => void;
   onRunNode: (id: string) => void;
-  /** 提交等待中的目标节点：被点的节点立即转圈（不等轮询点亮运行灯） */
+  /** Pending submit target node: the clicked node spins immediately (without waiting for polling to light the running indicator) */
   submitTarget?: string | null;
-  /** 打开这个节点的输出（跳到检查面板的输出 tab） */
+  /** Open this node's output (jump to the inspector's output tab) */
   onOpenOutput?: (id: string) => void;
-  /** 就这个节点问 AI */
+  /** Ask AI about this node */
   onAskAi?: (id: string) => void;
   onDuplicate: (id: string) => void;
   onDelete: (id: string) => void;
-  /** 把顺序口（after/then）整对左右对调，让环闭合 */
+  /** Swap a sequential port pair (after/then) left/right so the loop closes */
   onFlipNode: (id: string) => void;
-  /** 就地改自定义组件名（画布标题双击触发；空串=清除） */
+  /** Rename custom component name in place (double-click on canvas title; empty string = clear) */
   onRenameNode: (id: string, name: string) => void;
-  /** 删连线。选中一根线按 Del 就走这里 */
+  /** Delete an edge. Selecting an edge and pressing Del goes here */
   onDeleteEdges?: (ids: string[]) => void;
-  /** 值变化时自动缩放到刚好装下整张图，切换示例后用它复位视角 */
+  /** Fit the whole graph on value change; used to reset the view after switching examples */
   fitSignal?: number;
-  /** 画布把当前视口中心（图坐标）写进来，点组件面板时把节点加在看得见的地方 */
+  /** The canvas writes the current viewport center (graph coordinates) here so palette clicks add nodes in view */
   viewCenterRef?: React.MutableRefObject<{ x: number; y: number }>;
 }
 
-/** React Flow 的 hook 都要在 Provider 里面用，所以画布本体包一层 */
+/** React Flow hooks must be used inside the Provider, so the canvas body is wrapped */
 export function NodeCanvas(props: NodeCanvasProps) {
   return (
     <ReactFlowProvider>
@@ -200,30 +179,13 @@ function Canvas({
 
   const byId = useMemo(() => new Map(nodes.map((n) => [n.id, n])), [nodes]);
 
-  /*
-   * 节点对象引用复用：没变的节点沿用上一轮的对象引用。
-   *
-   * React Flow 受控模式下，传入新对象会触发 re-adopt；若这一拍 ResizeObserver
-   * 没派发（预览面板不可见、窗口失焦），节点会永久停在 visibility:hidden。
-   * 引用不变则 RF 跳过该节点的 re-adopt，测量结果天然保留。
-   *
-   * 引用必然变化的对象（被拖的那个，拖动逐帧回写坐标）用另一道保险：构造时
-   * 直接从 RF store 的 nodeLookup 读出上一帧的 measured 带上——adopt 源码里
-   * measured 从受控对象上读，带了就不重置，handleBounds 也从旧内部节点解析保留。
-   * 不能事后用 effect 读回：effect 在 render 之后才跑，而 re-adopt 在 render 时
-   * 已经发生，第一帧读到的永远是空。
-   */
+  /* Reuse node object identities: unchanged nodes keep the previous reference. In controlled mode a new object triggers re-adopt; if ResizeObserver does not fire that frame (preview hidden, window unfocused), the node is stuck at visibility:hidden. With an unchanged reference RF skips re-adopt and the measurement is kept. Nodes whose reference necessarily changes (the dragged one, written back every frame) get the previous frame's measured read from the RF store's nodeLookup at construction time — adopt reads measured from the controlled object and keeps it when present, and handleBounds are preserved from the old internal node. An effect cannot be used: it runs after render while re-adopt happens during render, so the first read is always empty. */
   const lastFlow = useRef<Node[]>([]);
   const flowNodes = useMemo<Node[]>(
     () => {
       const prev = new Map(lastFlow.current.map((n) => [n.id, n]));
       const built: Node[] = [];
-      /*
-       * 循环框做成压在最底下的节点（zIndex -1 会落到连线层下面），
-       * 这样它跟着平移缩放走，不用自己算坐标。
-       *
-       * 有成员的框按成员 bbox 自动包裹（拖动跟随），没成员的用手排坐标。
-       */
+      /* The loop frame is a node at the bottom layer (zIndex -1 would drop it below the edge layer) so it follows pan/zoom without computing coordinates itself. With members it wraps their bbox (follows dragging); without, it uses manual coordinates. */
       built.push(
         ...frames.map((f): Node => {
           const box = frameBox(f, nodes);
@@ -250,7 +212,7 @@ function Canvas({
             draggable: false,
             deletable: false,
             focusable: false,
-            /* 事件全部放过去，点框里的空白仍然是在拖画布 */
+            /* Pass all events through: clicking blank space inside the frame still drags the canvas */
             style: { pointerEvents: 'none' as const },
           };
         }),
@@ -274,7 +236,7 @@ function Canvas({
             data: { node: n },
             selected: n.id === selected,
             measured: store.getState().nodeLookup.get(n.id)?.measured,
-            /* 只能拖标题栏移动节点，body 里有可点的东西 */
+            /* Only the title bar drags the node; the body has clickable content */
             dragHandle: '.swift-node-header',
             style: { width: NODE_W },
           };
@@ -290,16 +252,15 @@ function Canvas({
 
   const flowEdges = useMemo<Edge[]>(
     () => {
-      /* 本次范围内，真实运行者的出线流动；下游等待不影响上游指示。
-       * 已使用的边常亮静止；范围外和未使用的边压暗，不借用历史节点状态。 */
+      /* Edge flow of the actual runner within the current scope; a waiting downstream does not affect the upstream indicator. Used edges are steady-lit; out-of-scope and unused edges are dimmed, never borrowing historical node state. */
       const active = new Set(activeEdges ?? []);
       const used = new Set(usedEdges);
       return edges.map((ed) => {
         const src = byId.get(ed.from);
         const p = findPortOf(src, ed.fromPort, 'out');
-        /* 连线颜色取端口数据类型，不取节点色——一眼看出这根线在传什么 */
+        /* Edge color follows the port data type, not the node color — one glance tells what the wire carries */
         const color = p ? PORT_TYPES[p.type].color : '#6B7280';
-        /* 空 token 线只表先后不传数据：细一档、虚线，和数据线一眼分开 */
+        /* Empty-token edges only express ordering, not data: one step thinner and dashed to stand apart from data edges */
         const isCtrl = p?.type === 'CTRL';
         const flowing = active.has(ed.id) && src?.status === 'running';
         const dim = activeEdges !== null && !(flowing || (active.has(ed.id) && used.has(ed.id)));
@@ -309,17 +270,14 @@ function Canvas({
           sourceHandle: ed.fromPort,
           target: ed.to,
           targetHandle: ed.toPort,
-          /* 源节点实际运行时，其本次出线向前流动（animated 是 RF 自带的）。 */
+          /* When the source node is actually running, its outgoing edges in this run flow (animated is built into RF). */
           animated: flowing,
           style: {
-            /*
-             * 设 --xy-edge-stroke 而不是直接写 stroke：直接写是内联样式，
-             * 会压掉 RF 那条「选中时换色」的规则，选中就看不出来了。
-             */
+            /* Set --xy-edge-stroke rather than stroke directly: an inline style would override RF's selected-color rule and selection would be invisible. */
             '--xy-edge-stroke': color,
             strokeWidth: isCtrl ? 2 : 3.5,
             strokeDasharray: isCtrl ? '6 5' : undefined,
-            /* 深底点阵上连线要有厚度，原来靠垫一条更粗的暗线，一个投影就够 */
+            /* Edges need thickness on the dark dotted background; a single drop shadow suffices */
             filter: 'drop-shadow(0 0 2px rgba(0,0,0,0.85))',
             opacity: dim ? 0.3 : 1,
           } as CSSProperties,
@@ -329,11 +287,7 @@ function Canvas({
     [edges, byId, activeEdges, usedEdges],
   );
 
-  /**
-   * 连线合法性。三道校验的原因文案是有信息量的，所以不用 isValidConnection——
-   * 那个只会静默不让连，用户只看到线弹回去，不知道为什么。
-   * 这里放它连上、在 onConnect 里拦下来并把原因说出来。
-   */
+  /** Edge validity. The reason messages of the three checks are informative, so isValidConnection is not used (it only silently blocks). Let it connect, intercept in onConnect and show the reason. */
   const check = useCallback(
     (from: string, fromPort: string, to: string, toPort: string) => {
       if (from === to) return t('wf.errSelf');
@@ -346,11 +300,7 @@ function Canvas({
       if (pa.type !== pb.type && !(pb.acceptedKinds ?? []).includes(pa.type)) {
         return t('wf.errTypeMismatch', { a: t(PORT_TYPES[pa.type].label), b: t(PORT_TYPES[pb.type].label) });
       }
-      /*
-       * 锁定节点拒收任何手拉的连线。轨迹过滤就是这种：它的两路数据必须
-       * 同进同出、且优势必须在它上游算好。这两条被改了训练会错但不报错——
-       * 类型全匹配，上面那两道检查都拦不住。
-       */
+      /* Locked nodes reject any hand-drawn edge. Trajectory filtering is one such case: its two data paths must enter and exit together and the advantage must be computed upstream. Breaking these fails training silently — types all match, so the checks above cannot catch it. */
       if (NODE_TYPES[b.type]?.lockedPorts) {
         return t('wf.errLockedTarget', { label: nodeLabel(NODE_TYPES[b.type], t) });
       }
@@ -372,14 +322,7 @@ function Canvas({
     [check, onConnect],
   );
 
-  /*
-   * 尺寸变化由 RF 自己在内部记着；选中态是受控的（flowNodes 里按 selected 写死），
-   * 所以这里只需要把拖动后的坐标写回去。
-   *
-   * 受控模式下拖动中必须逐帧回写：RF 不做乐观位置更新，位置跟随完全靠
-   * 外部 state 驱动（试过只往松开那帧写，结果拖动中节点钉在原地、松开才跳过去）。
-   * 逐帧 re-adopt 的测量丢失由 measured 保险兑住。
-   */
+  /* Size changes are tracked by RF internally; selection is controlled (written into flowNodes by selected), so only post-drag coordinates need writing back. In controlled mode, coordinates must be written back every frame during drag: RF does no optimistic position update (writing only on release left the node stuck until the mouse was let go). Measurement loss from per-frame re-adopt is covered by the measured fallback. */
   const handleNodesChange = useCallback<OnNodesChange>(
     (changes) => {
       for (const c of changes) {
@@ -391,7 +334,7 @@ function Canvas({
     [onMoveNode],
   );
 
-  /** 把视口中心同步给外面，点组件面板新增节点时要用 */
+  /** Sync the viewport center outward; used when the palette adds a node */
   const syncCenter = useCallback(() => {
     const r = wrapRef.current?.getBoundingClientRect();
     if (!viewCenterRef || !r) return;
@@ -401,7 +344,7 @@ function Canvas({
 
   const firstFit = useRef(true);
   useEffect(() => {
-    /* 首次复位交给 <ReactFlow fitView>：这会儿节点还没量出尺寸，这里算不准 */
+    /* The first fit is left to <ReactFlow fitView>: nodes are not measured yet, so computing it here is inaccurate */
     if (firstFit.current) {
       firstFit.current = false;
       return;
@@ -410,7 +353,7 @@ function Canvas({
     syncCenter();
   }, [fitSignal, fitView, syncCenter]);
 
-  /* Del 删除由 RF 的 deleteKeyCode 管，⌘D 复制它不管，自己留一个 */
+  /* RF's deleteKeyCode handles Del but not Cmd+D; keep a handler for the latter */
   useEffect(() => {
     const onKey = (e: KeyboardEvent) => {
       if (!selected || !(e.metaKey || e.ctrlKey) || e.key.toLowerCase() !== 'd') return;
@@ -434,7 +377,7 @@ function Canvas({
     [onRunNode, onOpenOutput, onAskAi, onDuplicate, onDelete, onFlipNode, onRenameNode],
   );
 
-  /** 当前图里出现过的数据类型，给图例用 */
+  /** Data types present in the current graph, for the legend */
   const legendTypes = useMemo(() => {
     const seen = new Set<string>();
     for (const ed of edges) {
@@ -459,18 +402,7 @@ function Canvas({
           onConnect={handleConnect}
           onNodesDelete={(deleted) => deleted.forEach((n) => onDelete(n.id))}
           onEdgesDelete={(deleted) => onDeleteEdges?.(deleted.map((e) => e.id))}
-          /*
-           * 用「用户点了什么」驱动选中，而不是 onSelectionChange。
-           *
-           * onSelectionChange 反映的是 RF store 的状态，而 selected 又被我们写回
-           * flowNodes——于是我们自己的每一次同步都会把这个回调再触发一遍，
-           * 形成一个环。RF 在同步 prop 的间隙会瞬时清空选中，回调就带着 null 进来，
-           * 右侧面板被这个回弹反复开关（看起来就是一直闪），
-           * 顺便还会把 openInspector 刚指定的 tab 顶回参数页。
-           *
-           * onNodeClick / onPaneClick 只在真实点击时触发，不会被我们自己的同步引发。
-           * 这里不加 id !== selected 的判断：重复点同一个节点要能把关掉的面板重新叫出来。
-           */
+          /* Selection is driven by user clicks, not onSelectionChange. onSelectionChange reflects RF store state, and selected is written back into flowNodes, so each of our syncs re-triggers it in a loop; RF briefly clears selection between prop syncs, the callback fires with null, the right panel flickers, and the tab just set by openInspector gets bounced back to params. onNodeClick / onPaneClick only fire on real clicks. No id !== selected check: re-clicking the same node should reopen a closed panel. */
           onNodeClick={(_, n) => {
             if (n.type === 'swift') onSelect(n.id);
           }}
@@ -485,7 +417,7 @@ function Canvas({
             if (!key) return;
             e.preventDefault();
             const p = screenToFlowPosition({ x: e.clientX, y: e.clientY });
-            /* 让指针落在标题栏中间，看起来就是「拖到哪放到哪」 */
+            /* Put the pointer in the middle of the title bar so it looks like drag-to-place */
             onAddNode(key, Math.round(p.x - NODE_W / 2), Math.round(p.y - 15));
           }}
           onInit={syncCenter}
@@ -495,17 +427,17 @@ function Canvas({
           deleteKeyCode={['Delete', 'Backspace']}
           minZoom={0.3}
           maxZoom={1.6}
-          /* 画布跟侧栏一样永远是深色壳，跟 app 的明暗主题无关 */
+          /* The canvas is always a dark shell like the sidebar, independent of the app theme */
           colorMode="dark"
-          /* 拉线时不给它上色：颜色每帧都变会把整张图重渲染一遍，兼容的输入口已经在亮了 */
+          /* No coloring while dragging a wire: per-frame color changes re-render the whole graph, and compatible inputs are already highlighted */
           connectionLineStyle={{ strokeWidth: 3.5, stroke: 'rgba(255,255,255,0.8)', strokeDasharray: '7 6' }}
           attributionPosition="top-right"
         >
-          {/* 点阵网格：两层不同疏密的点，跟原来的双层 radial-gradient 一样 */}
+          {/* Dot grid: two layers of dots at different densities, like the previous two-layer radial-gradient */}
           <Background id="fine" variant={BackgroundVariant.Dots} gap={28} size={1.2} color="rgba(255,255,255,0.14)" />
           <Background id="coarse" variant={BackgroundVariant.Dots} gap={140} size={2.4} color="rgba(255,255,255,0.10)" />
 
-          {/* 图例：只列当前图里真用到的数据类型，十五种颜色堆在那里反而没人看 */}
+          {/* Legend: only the data types actually used in the current graph; fifteen colors would go unread */}
           {legendTypes.length > 0 && (
             <Panel position="bottom-left">
               <div className="border-sidebar-border flex max-w-85 flex-wrap gap-x-3 gap-y-1 rounded-[10px] border bg-black/55 px-2.5 py-1.5 backdrop-blur-sm">
@@ -525,7 +457,7 @@ function Canvas({
             </Panel>
           )}
 
-          {/* 三个按钮自己写而不是用 Controls 自带的：自带的提示文案是英文的 */}
+          {/* The three buttons are custom rather than Controls' built-ins: the built-in tooltips are English-only */}
           <Controls showZoom={false} showFitView={false} showInteractive={false}>
             <ControlButton onClick={() => zoomOut()} title={t('wf.zoomOut')}>
               <Minus />
@@ -544,16 +476,11 @@ function Canvas({
   );
 }
 
-/**
- * 正在拉的线是什么类型、从哪个节点出发，用来给兼容的输入口亮一下。
- *
- * 返回一个字符串而不是对象：指针每动一下这个选择器都会重算，
- * 返回对象的话引用每次都变，图上所有节点都会跟着重渲染。
- */
+/** Type and source node of the wire being dragged, used to highlight compatible input ports. Returns a string instead of an object: this selector recomputes on every pointer move, and a new object reference would re-render every node. */
 function linkSelector(c: ConnectionState) {
   if (!c.inProgress || !c.fromHandle?.id) return '';
   const g = (c.fromNode.data as SwiftNodeData).node;
-  /* 拖线可以从输出口出发，也可以从输入口倒着找源——两个方向都要引导 */
+  /* A wire can start from an output port or search backward from an input port — guide both directions */
   const dir = c.fromHandle.type === 'source' ? 'out' : 'in';
   const p = findPortOf(g, c.fromHandle.id, dir);
   return p ? `${dir}|${p.type}|${g.id}` : '';
@@ -562,9 +489,9 @@ function linkSelector(c: ConnectionState) {
 const HEADER_BTN =
   'inline-flex size-[18px] cursor-pointer items-center justify-center rounded text-white/85 transition-colors hover:bg-black/25 hover:text-white [&>svg]:size-3';
 
-/** 单个节点。厚边框 + 饱和色标题栏 + 端口圆点 */
+/** A single node: thick border + saturated title bar + port dots */
 const SwiftNodeView = memo(function SwiftNodeView({ id, data, selected }: NodeProps) {
-  /* nodeTypes 那边只认 NodeProps 这一种签名，泛型在这个边界上丢了，转回来 */
+  /* nodeTypes only accepts the NodeProps signature; the generic is lost at this boundary, cast it back */
   const { node } = data as SwiftNodeData;
   const def = nodeDefOf(node) ?? NODE_TYPES[node.type];
   const act = useContext(ActionsCtx);
@@ -573,8 +500,7 @@ const SwiftNodeView = memo(function SwiftNodeView({ id, data, selected }: NodePr
   const { t } = useT();
   const [linkDir, linkType, linkFrom] = link.split('|');
 
-  /* 双击标题就地改名：Enter/失焦提交，Esc 取消。ref 守卫拦住 Esc 之后
-   * unmount 触发的 blur——不然取消会被当成提交，空串还顺带把名字清了。 */
+  /* Double-click the title to rename in place: Enter/blur commits, Esc cancels. A ref guard blocks the blur from unmount after Esc — otherwise cancel becomes commit and the empty string clears the name. */
   const [renaming, setRenaming] = useState(false);
   const [draft, setDraft] = useState('');
   const renamingRef = useRef(false);
@@ -594,22 +520,19 @@ const SwiftNodeView = memo(function SwiftNodeView({ id, data, selected }: NodePr
     setRenaming(false);
   };
 
-  /* 与检查面板同一份生效参数视图：preset 覆盖子集不遮蔽注册表默认项 */
+  /* Same effective-params view as the inspector: the preset override subset does not hide registry defaults */
   const params = paramsOf(node);
   const code = node.code ?? def.code;
   const running = node.status === 'running';
-  /** 提交等待中（会话启动/图更新还没回执）：与运行中同样转圈 */
+  /** Submit pending (session start / graph update not acknowledged): spins like running */
   const pending = submitTarget === id;
   const hasOutput = node.status === 'done' || node.status === 'failed';
-  /** 连线锁定：输出口拖不出来，标题栏挂个锁把原因说在提示里 */
+  /** Connections locked: no dragging from output ports; the title bar shows a lock with the reason in the tooltip */
   const locked = !!def.lockedPorts;
-  /** 有顺序口才有朝向可翻：正向 after左/then右，反向 then左/after右 */
+  /** Only nodes with sequential ports have an orientation to flip: forward after-left/then-right, reversed then-left/after-right */
   const hasCtrl = [...def.inputs, ...def.outputs].some((p) => p.type === 'CTRL');
 
-  /*
-   * 端口分侧：数据口按惯例（输入左、输出右）；顺序口（CTRL）整对读朝向——
-   * 反向时 after 到右列、then 到左列，环下方那一段就顺了。
-   */
+  /* Port sides: data ports by convention (inputs left, outputs right); sequential ports (CTRL) read the pair orientation — reversed puts after in the right column and then in the left, so the segment under the loop lines up. */
   const sideOf = (p: PortDef, dir: 'in' | 'out') =>
     p.type === 'CTRL' && node.portSides?.[p.key]
       ? node.portSides[p.key]
@@ -624,7 +547,7 @@ const SwiftNodeView = memo(function SwiftNodeView({ id, data, selected }: NodePr
   const rightPorts = allPorts.filter((x) => sideOf(x.p, x.dir) === 'right');
 
   return (
-    /* 不裁剪：端口 Handle 圆心悬在节点边界外 7px，overflow-hidden 会把外侧半圆吃掉 */
+    /* No clipping: port Handle centers sit 7px outside the node boundary, overflow-hidden would cut the outer half-circle */
     <div
       className={cn(
         'bg-sidebar w-full rounded-xl border-2 select-none',
@@ -636,15 +559,14 @@ const SwiftNodeView = memo(function SwiftNodeView({ id, data, selected }: NodePr
           : undefined
       }
     >
-      {/* 标题栏：拖这里移动节点；顶部内圆角 = 外圆角 12px - 边框 2px，根容器不再裁剪后由它自己保住圆角外观 */}
+      {/* Title bar: drag to move the node; top inner radius = outer 12px - 2px border, it keeps the rounded look itself now that the root container no longer clips */}
       <div
         className="swift-node-header flex h-[30px] cursor-grab items-center gap-[7px] rounded-t-[10px] px-2"
         style={{ background: def.color }}
       >
         <span className="inline-flex text-white/95 [&>svg]:size-3.5">{def.icon}</span>
         {renaming ? (
-          /* 就地改名框：nodrag/nopan 防 RF 把这里当拖把手，stopPropagation
-           * 拦住按键冒泡——Delete/Backspace 不拦会被 RF 当删节点。 */
+          /* Inline rename box: nodrag/nopan keep RF from treating it as a drag handle; stopPropagation blocks key bubbling — Delete/Backspace would otherwise be taken by RF as node deletion. */
           <input
             className="nodrag nopan min-w-0 flex-1 rounded bg-black/30 px-1.5 py-0.5 text-[12px] font-semibold text-white outline-none ring-1 ring-white/50"
             value={draft}
@@ -681,14 +603,7 @@ const SwiftNodeView = memo(function SwiftNodeView({ id, data, selected }: NodePr
           </Hint>
         )}
 
-        {/*
-          单节点操作。
-          nodrag 让 RF 别把这里当拖动把手；停掉冒泡是为了别顺手把节点选中——
-          「看输出」本来要把面板开到输出页，被选中一挤就跳回参数页了。
-
-          复制/删除藏到鼠标移上来才出现：标题栏只有 208px 宽，
-          五个图标一起排完，节点名字就只剩一个字了。
-        */}
+        {/* Single-node actions. nodrag keeps RF from treating this as a drag handle; propagation is stopped so the node isn't selected by accident: 'view output' opens the panel on the output tab, and selection would bump it back to the params tab. Copy/delete appear on hover: the title bar is only 208px wide, with all five icons the node name is down to a single character. */}
         <div
           className="nodrag group/act flex shrink-0 gap-px"
           onClick={(e) => e.stopPropagation()}
@@ -745,10 +660,7 @@ const SwiftNodeView = memo(function SwiftNodeView({ id, data, selected }: NodePr
         </div>
       </div>
 
-      {/*
-        端口区。左右两列各排一路，数据口的第 i 个输入和第 i 个输出自然对齐；
-        翻了侧的顺序口会跨到另一列尾上——列内按口在类型里声明的顺序。
-      */}
+      {/* Port area. One column per side; the i-th data input and i-th data output align naturally. A flipped-side ordered port crosses to the tail of the other column; within a column, ports follow the order declared in the type. */}
       <div className="grid min-h-5.5 grid-cols-2 gap-x-2 pt-1.5">
         <div className="flex flex-col gap-[7px]">
           {leftPorts.map(({ p, dir }) => (
@@ -778,7 +690,7 @@ const SwiftNodeView = memo(function SwiftNodeView({ id, data, selected }: NodePr
         </div>
       </div>
 
-      {/* 代码节点显代码，其余显参数摘要 */}
+      {/* Code nodes show code, others show a param summary */}
       {code ? (
         <pre className="bg-titlebar mx-2 mt-1.5 mb-2.5 overflow-hidden rounded-lg border border-white/8 px-2 py-1.5 font-mono text-[11px] leading-[14px] text-[#C3C7D1]">
           {code}
@@ -810,11 +722,11 @@ function PortRow({
 }: {
   port: PortDef;
   dir: 'in' | 'out';
-  /** 口在哪一侧：翻转过的顺序口会跨到另一侧，Handle 跟着贴那条边 */
+  /** Which side the port is on: a flipped sequential port crosses to the other side, and the Handle sticks to that edge */
   side: 'left' | 'right';
-  /** 正在拉的线类型对得上，圆点放大并发光 */
+  /** The dragged wire type matches: dot enlarges and glows */
   highlight?: boolean;
-  /** 口身份的中文说明：接线引导时亮出来，回答「这根线在算法里扮演什么」 */
+  /** Human-readable description of the port role: shown while wiring to answer 'what this wire does in the algorithm' */
   roleHint?: string;
   connectable?: boolean;
 }) {
@@ -851,7 +763,7 @@ function PortRow({
           minWidth: 0,
           minHeight: 0,
           background: color,
-          /* 描边用画布底色，圆点看起来是嵌在节点边上的 */
+          /* Stroke uses the canvas background color so the dot looks embedded in the node edge */
           border: '2.5px solid var(--titlebar)',
           borderRadius: '50%',
           cursor: dir === 'out' && !connectable ? 'not-allowed' : undefined,
@@ -920,5 +832,5 @@ function FrameNodeView({ data }: NodeProps) {
   );
 }
 
-/** 必须是模块级常量：每次渲染换一个新对象，RF 会把所有节点重新挂载一遍 */
+/** Must be a module-level constant: a new object per render makes RF remount every node */
 const NODE_VIEWS = { swift: SwiftNodeView, frame: FrameNodeView };

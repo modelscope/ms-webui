@@ -1,3 +1,5 @@
+// Copyright (c) ModelScope Contributors. All rights reserved.
+
 import { useCallback, useEffect, useState } from 'react';
 import { ChevronLeft, ChevronRight, Maximize2, RefreshCw } from 'lucide-react';
 import { cn } from 'cn';
@@ -12,31 +14,16 @@ import {
   Dialog, DialogContent, DialogHeader, DialogTitle,
 } from '@/components/ui/dialog';
 
-/**
- * 节点输出的有界预览：preview 命令是会话里唯一物化重载荷引用的地方
- * （点击才 lazy-collect），所以这里就是「查看输出」的真相源——run_end
- * 回执刻意零 outputs，重型数据从不跟着事件流走。
- *
- * 三层钻取对应 preview 的三档回执：节点 → lane 清单（total + 头部样本）
- * → 单 lane 的分页页（offset/limit）。分页页和标量值都带拷贝按钮。
- * 带 history 数组的 lane（train_step 的 metric、score 的 reward）先画
- * 折线图再给原始 JSON——曲线是训练监控的第一形态，JSON 是核对用的。
- *
- * lane 按钮直接显示输出端口的中文 role：「artifact」这类服务端 key 用户
- * 看不懂，不上面板（hover title 保留 key 供对照）。首个 lane 自动展开——
- * 预览每页有界（limit 20 条），点开节点就该看到内容，而不是先看到一排
- * 再点一下的按钮。单通道节点连按钮都省掉：没有可切换的东西，按钮只是
- * 一个点了没反应的占位标签；多通道节点才保留按钮做切换。
- */
+/** Bounded preview of node outputs: the preview command is the only place that materializes heavy payload references in a session (lazy-collect on click), so this is the source of truth for viewing outputs — run_end deliberately carries zero outputs, heavy data never travels with the event stream. Three drill-down levels match the three preview replies: node -> lane list (total + head samples) -> single lane page (offset/limit). Pages and scalars have copy buttons. Lanes with a history array (train_step metrics, score reward) render a line chart before the raw JSON. Lane buttons show the output port role rather than server keys like 'artifact' (hover title keeps the key). The first lane auto-expands since pages are bounded (limit 20). Single-lane nodes drop the buttons; multi-lane nodes keep them for switching. */
 
 const PAGE_LIMIT = 20;
 
-/** 曲线系列颜色：与节点色板同亮度档，四条封顶后循环 */
+/** Line chart series colors: same brightness band as the node palette, cycles after four */
 const SERIES_COLORS = ['#38BDF8', '#F472B6', '#34D399', '#FBBF24'];
 
 type HistoryPoint = Record<string, unknown>;
 
-/** 判断一个 lane 值是否携带可画的 history 序列（每项对象、至少一个数值列） */
+/** Whether a lane value carries a plottable history sequence (object items, at least one numeric column) */
 function curveSeries(value: unknown): { history: HistoryPoint[]; xKey: string; keys: string[] } | null {
   if (!value || typeof value !== 'object' || Array.isArray(value)) return null;
   const history = (value as { history?: unknown }).history;
@@ -50,7 +37,7 @@ function curveSeries(value: unknown): { history: HistoryPoint[]; xKey: string; k
   return { history: points, xKey, keys };
 }
 
-/** 数值序列折线图：history 每项是 {x 轴键, ...数值列}，每列一条线 */
+/** Numeric sequence line chart: each history item is {x-axis key, ...numeric columns}, one line per column */
 function MetricChart({ series }: { series: NonNullable<ReturnType<typeof curveSeries>> }) {
   const { history, xKey, keys } = series;
   const W = 560;
@@ -116,7 +103,7 @@ function MetricChart({ series }: { series: NonNullable<ReturnType<typeof curveSe
   );
 }
 
-/** 一行/一个标量的可读形态：对象走缩进 JSON，标量原样 */
+/** Readable form of a row / scalar: indented JSON for objects, scalars as-is */
 function renderValue(value: unknown): string {
   if (value === null || value === undefined) return 'null';
   if (typeof value === 'object') {
@@ -137,7 +124,7 @@ function LaneBody({
   onOffset: (offset: number) => void;
 }) {
   const { t } = useT();
-  /* 分页 lane：rows 逐行渲染；标量 lane：value 单块。两者都给拷贝。 */
+  /* Paged lane: rows rendered line by line; scalar lane: single value block. Both have copy. */
   if (Array.isArray(reply.rows)) {
     const offset = reply.offset ?? 0;
     const total = reply.total ?? reply.rows.length;
@@ -207,17 +194,15 @@ export function OutputPreview({
 }: {
   sessionId: string;
   nodeId: string;
-  /** 节点本体：lane 按钮用输出端口的 role 解释「artifact」这类 key */
+  /** Preview body: lane buttons use the output port role to explain keys like 'artifact' */
   node: GraphNode;
-  /** 传入时渲染「弹出大窗」按钮而不是内嵌大窗本体 */
+  /** When set, render an 'open large window' button instead of the inline preview body */
   onPopup?: () => void;
 }) {
   const { t } = useT();
   const [overview, setOverview] = useState<PreviewReply | null>(null);
   const [overviewError, setOverviewError] = useState('');
-  /* 服务端错误的结构化原因（no_output = 节点还没跑过）——渲染层据此换
-   * 引导文案，而不是把「m_eval: no recorded output」这类内部节点 id
-   * 原样怼给用户。 */
+  /* Structured cause of server errors (no_output = node has not run yet) — the render layer switches guidance text instead of exposing internal node ids like 'm_eval: no recorded output' to the user. */
   const [overviewReason, setOverviewReason] = useState('');
   const [lane, setLane] = useState('');
   const [page, setPage] = useState<PreviewReply | null>(null);
@@ -245,9 +230,7 @@ export function OutputPreview({
     }
   }, [sessionId, nodeId, t]);
 
-  /* 换节点重新拉 lane 清单；同节点切 lane 时复位页游标。
-   * 清单一到手就自动展开第一个 lane：预览分页有界，直接给内容，
-   * 别让「artifact ×3」先当一排谜语按钮站着。 */
+  /* Re-fetch the lane list on node change; reset the page cursor when switching lanes within a node. Auto-expand the first lane once the list arrives: preview pages are bounded, so show content rather than a row of cryptic 'artifact x3' buttons. */
   useEffect(() => {
     setOverview(null);
     setOverviewError('');
@@ -288,7 +271,7 @@ export function OutputPreview({
     void fetchPage(key, 0);
   };
 
-  /* 重新拉取：曲线随轮次推进，点一下就能看到新一轮的点 */
+  /* Re-fetch: curves advance with rounds, one click shows the new round's points */
   const refresh = useCallback(() => {
     previewWorkflowOutput(sessionId, { nodeId })
       .then((reply) => {
@@ -306,9 +289,7 @@ export function OutputPreview({
   }, [sessionId, nodeId, lane, fetchPage, t]);
 
   if (overviewError) {
-    /* 「没跑过」是引导不是故障：服务端报错里的 m_eval 是画布内部节点
-     * id，用户看不懂——换成节点显示名（评测/批量推理…）加下一步指引；
-     * 其余错误（lane 未声明、网络等）才原样透出。 */
+    /* 'Not run yet' is guidance, not a failure: m_eval in the server error is an internal node id — replace it with the node display name (eval / batch inference, ...) plus next steps; other errors (undeclared lane, network, ...) are shown as-is. */
     const label = nodeDisplayName(node, nodeDefOf(node), t);
     return (
       <div className="text-muted-foreground rounded-[10px] border border-border bg-secondary px-3 py-2.5 text-[12px] leading-[18px]">
@@ -320,9 +301,7 @@ export function OutputPreview({
   }
   if (!overview?.lanes) return null;
   const laneKeys = Object.keys(overview.lanes);
-  /* 单通道节点没有可切换的东西：lane 按钮行和「输出通道」标签整个去掉，
-   * 点开直接看内容（唯一通道已在 effect 里自动展开）。多通道才需要
-   * 按钮做切换。 */
+  /* Single-lane nodes have nothing to switch: the lane button row and 'output channels' label are removed and the content is shown directly (the only lane is auto-expanded in an effect). Multi-lane nodes need buttons for switching. */
   const singleLane = laneKeys.length <= 1;
 
   return (
@@ -350,9 +329,7 @@ export function OutputPreview({
              * null -- show the bare name instead of crashing on .total. */
             const summary = overview.lanes![key];
             const total = typeof summary?.total === 'number' ? summary.total : null;
-            /* lane 按钮直接显示输出端口 role（artifact 这类服务端 key 用户看
-             * 不懂）；key 不再上界面，hover title 里保留供对照。无 role 的
-             * lane 回落显示 key。 */
+            /* Lane buttons show the output port role (server keys like 'artifact' mean nothing to users); the key leaves the UI and stays in the hover title. Lanes without a role fall back to the key. */
             const role = nodeDefOf(node)?.outputs.find((p) => p.key === key)?.role;
             return (
               <button
@@ -387,7 +364,7 @@ export function OutputPreview({
   );
 }
 
-/** 输出预览的大窗形态：同一组件、更大的舞台（分页 + 拷贝都在） */
+/** Large-window form of the output preview: same component, bigger stage (paging + copy included) */
 export function OutputPreviewDialog({
   sessionId,
   nodeId,

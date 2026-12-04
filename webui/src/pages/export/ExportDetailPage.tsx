@@ -1,3 +1,5 @@
+// Copyright (c) ModelScope Contributors. All rights reserved.
+
 import { useCallback, useEffect, useState } from 'react';
 import { useParams } from 'react-router-dom';
 import { useNavigate } from 'react-router-dom';
@@ -12,7 +14,7 @@ import { mapTaskStatus, type TaskItem } from '@/mock/types';
 import { getExportLog, listExports, renameExport, stopExport, type ExportTaskInfo } from '@/api/export';
 import { useT, type MessageKey } from '@/i18n';
 
-/** 字节数 -> 人类可读（B/KB/MB/GB），产物表用 */
+/** bytes -> human readable (B/KB/MB/GB), used by the artifact table */
 function formatSize(size: number): string {
   if (size >= 1024 ** 3) return `${(size / 1024 ** 3).toFixed(2)} GB`;
   if (size >= 1024 ** 2) return `${(size / 1024 ** 2).toFixed(1)} MB`;
@@ -22,7 +24,7 @@ function formatSize(size: number): string {
 
 type TFn = (key: MessageKey, vars?: Record<string, string | number>) => string;
 
-/** 操作摘要：合并 / 量化 / 推送的启用项串成一行；t 由调用方传入 */
+/** Operation summary: enabled merge / quantize / push items joined in one line; t is supplied by the caller */
 function opSummary(task: ExportTaskInfo, t: TFn): string {
   const ops = [
     ...(task.mergeLora ? [t('exp.mergeLora')] : []),
@@ -32,7 +34,7 @@ function opSummary(task: ExportTaskInfo, t: TFn): string {
   return ops.join(' + ') || t('exp.noOp');
 }
 
-/** 后端导出状态 -> 详情页任务状态 */
+/** Backend export status -> detail page task status */
 function toTaskItem(task: ExportTaskInfo, t: TFn): TaskItem {
   const status = mapTaskStatus(task.status);
   return {
@@ -43,10 +45,7 @@ function toTaskItem(task: ExportTaskInfo, t: TFn): TaskItem {
     createdAt: task.startedAt,
     runner: 'local',
     model: task.model,
-    /*
-     * 创建命令：与任务执行器实际 spawn 的参数一致（那里用 python -m
-     * swift.dev.cli.export 等价于 swift export，环境变量钉 v5 路由）。
-     */
+    /* Creation command: matches the arguments actually spawned by the task runner (which runs python -m swift.dev.cli.export, equivalent to swift export, with env vars pinning the v5 route). */
     createCommand: [
       ...(task.gpus?.length ? [`CUDA_VISIBLE_DEVICES=${task.gpus.join(',')}`] : []),
       'USE_SWIFT_V5=1 swift export',
@@ -69,14 +68,11 @@ function toTaskItem(task: ExportTaskInfo, t: TFn): TaskItem {
   };
 }
 
-/**
- * 导出详情。产物 Tab 把导出拆成可见的几步（加载 / 合并 / 量化 / 写出 / 推送）
- * 并列出产物目录的文件清单；日志 Tab 轮询任务执行器的日志缓冲。
- */
+/** Export detail. The Artifacts tab breaks the export into visible steps (load / merge / quantize / write / push) and lists the files in the output directory; the Logs tab polls the task runner's log buffer. */
 export function ExportDetailPage({ tab }: { tab: 'artifact' | 'log' }) {
   const { t } = useT();
   const { id } = useParams();
-  /* 页面 AI 助手：任务管理工具（列出/停止/删除/重命名），入口在页头 Bot 按钮 */
+  /* Page AI assistant: task management tools (list/stop/delete/rename), opened from the Bot button in the page header */
   const [assistantOpen, setAssistantOpen] = useState(false);
   const { settings } = useSettings();
   const navigate = useNavigate();
@@ -120,7 +116,7 @@ export function ExportDetailPage({ tab }: { tab: 'artifact' | 'log' }) {
   const task = info ? toTaskItem(info, t) : undefined;
   const done = info?.status === 'done';
 
-  /* 步骤流水按本任务实际启用的操作渲染；无步骤级进度，未完成统一不勾 */
+  /* Steps are rendered from the operations this task actually enables; there is no per-step progress, so unfinished steps stay unticked */
   const steps = [
     {
       title: t('exp.stepLoad'),

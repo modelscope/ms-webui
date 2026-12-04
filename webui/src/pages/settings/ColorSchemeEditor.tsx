@@ -1,3 +1,5 @@
+// Copyright (c) ModelScope Contributors. All rights reserved.
+
 import { useEffect, useId, useRef, useState } from 'react';
 import { Undo2 } from 'lucide-react';
 import { Button } from '@/components/ui/button';
@@ -6,14 +8,14 @@ import { useT } from '@/i18n';
 import { useSettings } from '@/settings/SettingsContext';
 import { PALETTE_IDS, PALETTES, normalizeHex, type ColorMode, type ColorScheme } from '@/theme/palettes';
 
-/** 当前实际显示模式：theme 直判，system 实时问系统偏好。 */
+/** Current effective mode: theme decides directly, system queries the OS preference live. */
 function activeColorMode(theme: 'light' | 'dark' | 'system'): ColorMode {
   return theme === 'dark' || (theme === 'system' && window.matchMedia('(prefers-color-scheme: dark)').matches)
     ? 'dark'
     : 'light';
 }
 
-/** 两种模式复用同一编辑器；编辑不改变当前显示模式。 */
+/** Both modes share one editor; editing does not change the current effective mode. */
 export function ColorSchemeEditor({ mode }: { mode: ColorMode }) {
   const { settings, update, loaded } = useSettings();
   const { t } = useT();
@@ -26,11 +28,7 @@ export function ColorSchemeEditor({ mode }: { mode: ColorMode }) {
   }));
 
   return (
-    /*
-     * relative 必须留在这层：sr-only 的 legend 是 absolute，若祖先链全 static
-     * 它会以初始包含块（html）定位、逃出 main 的 overflow 裁剪，把文档撑高
-     * 一屏多——滚到底就是一整屏 body 底色（见 index.css 的 html overflow 注释）。
-     */
+    /* relative must stay on this layer: the sr-only legend is absolute, and with an all-static ancestor chain it would position against the initial containing block (html), escaping main's overflow clipping and stretching the document by more than a screen (see the html overflow comment in index.css). */
     <fieldset disabled={!loaded} className="relative min-w-0 border-border/60 border-b px-0.5 py-3.5">
       <legend className="sr-only">{title}</legend>
       <div className="mb-2 flex flex-wrap items-center justify-between gap-2">
@@ -47,7 +45,7 @@ export function ColorSchemeEditor({ mode }: { mode: ColorMode }) {
       <div className="flex flex-wrap gap-2" role="group" aria-label={t('settings.colorPresets')}>
         {PALETTE_IDS.map((id) => {
           const colors = PALETTES[id][mode];
-          /* 选中框只标当前显示模式的那组：另一侧的预设选择仍在，只是不高亮以免误读为全局选中 */
+          /* The selected box marks only the group of the current effective mode: the other side's preset selection persists but is not highlighted, to avoid reading as a global selection */
           const selected = id === scheme.preset && activeColorMode(settings.theme) === mode;
           return (
             <Button
@@ -58,19 +56,17 @@ export function ColorSchemeEditor({ mode }: { mode: ColorMode }) {
               className={selected ? 'border-ring' : ''}
               aria-pressed={selected}
               onClick={() => {
-                /* 预设是色系选择：浅深两组同时落到同一色系（各取自己的浅/深档），
-                 * 右上角切明暗才会停在同色系的另一档；选预设即回到该组预设的
-                 * 纯净形态（清自定义色），两组的自定义颜色仍分别保存 */
+                /* Presets pick a color family: light and dark land on the same family (each with its own light/dark shade), so toggling light/dark top-right stays within the family; choosing a preset restores that group's pristine preset form (custom colors cleared), while custom colors of both groups are still saved separately */
                 update('colorSchemes', (previous) => ({
                   ...previous,
                   light: { ...previous.light, preset: id, primary: null, background: null },
                   dark: { ...previous.dark, preset: id, primary: null, background: null },
                 }));
-                /* 跨模式点选即切模式：当前显示的是另一侧就切过去（点选即退出 system 跟随） */
+                /* Clicking across modes switches mode: if the other side is currently displayed, switch to it (clicking also exits system follow) */
                 if (activeColorMode(settings.theme) !== mode) update('theme', mode);
               }}
             >
-              {/* 双色标志与下方字段排布同序：左半主色、右半背景 */}
+              {/* The two-tone flag follows the same order as the fields below: primary on the left half, background on the right */}
               <span
                 aria-hidden="true"
                 className="flex h-4 w-7 overflow-hidden rounded-sm border border-border"
@@ -103,7 +99,7 @@ export function ColorSchemeEditor({ mode }: { mode: ColorMode }) {
   );
 }
 
-/** HEX 草稿不进入全局设置；提交、取消和外部恢复分别同步有效值。 */
+/** The HEX draft never enters global settings; submit, cancel and external restore each sync the effective value. */
 function ColorField({ label, modeLabel, value, revision, onChange, onReset }: {
   label: string;
   modeLabel: string;

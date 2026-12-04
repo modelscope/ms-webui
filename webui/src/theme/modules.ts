@@ -1,29 +1,21 @@
+// Copyright (c) ModelScope Contributors. All rights reserved.
+
 import type { MessageKey } from '@/i18n';
 
-/**
- * 模块注册表：全站唯一的「有哪些功能模块 / 挂在哪个路由」的定义源。
- *
- * 加一个新模块 = 在这里加一项 + 在 router/routes.tsx 挂上页面，
- * 侧边导航、面包屑会自动跟随，不需要改其它文件。
- *
- * 这里不再有强调色：整站单一强调色，模块不各用一色（学 unsloth 的做法），
- * 于是那个色值就是 --primary 本身，写在 CSS 变量里，不需要每个模块各存一份。
- */
+/** Module registry: the site-wide single source of truth for which feature modules exist and on which routes. Adding a module = adding an entry here + mounting the page in router/routes.tsx; sidebar navigation and breadcrumbs follow automatically, with no other files to change. There are no accent colors here: the site uses a single accent color instead of one per module (as unsloth does), so that color is --primary itself, defined in CSS variables, and need not be stored per module. */
 export type ModuleKey = 'chat' | 'train' | 'eval' | 'export' | 'deploy' | 'workflow' | 'research' | 'scripts' | 'plugins';
 
 export interface ModuleMeta {
   key: ModuleKey;
-  /** 侧边栏与标题上的显示名（i18n key，消费方用 t() 渲染） */
+  /** Display name in the sidebar and title (i18n key, rendered by consumers via t()) */
   label: MessageKey;
-  /** 路由前缀，如 /train */
+  /** Route prefix, e.g. /train */
   path: string;
-  /** 一句话说明，显示在页头（i18n key） */
+  /** One-line description shown in the page header (i18n key) */
   desc: MessageKey;
-  /** 有没有可承接「以此为模板新建」的新建页（路由 /xxx/new）；缺省 false——
-      共壳的任务列表/详情菜单按它隐藏该项，避免跳进兑底路由原地踏步 */
+  /** Whether the module has a 'new from this template' page (route /xxx/new); default false. The shared-shell task list/detail menus hide the item based on it, to avoid landing on a fallback route and going nowhere */
   hasNew?: boolean;
-  /** 侧栏条目可与 label 不同措辞（i18n key）；缺省回落 label——chat 的侧栏
-      入口语义是「新建一段对话」，而页头标题与品牌 tooltip 仍用 label「对话」 */
+  /** Sidebar entry wording, may differ from label (i18n key); falls back to label. chat's sidebar entry means 'start a new chat', while the page header title and brand tooltip keep the label 'Chat' */
   navLabel?: MessageKey;
 }
 
@@ -75,16 +67,14 @@ export const MODULES: Record<ModuleKey, ModuleMeta> = {
     label: 'nav.research',
     path: '/research',
     desc: 'nav.research.desc',
-    /* 没有 hasNew：研究由对话页的自动研究发起，没有可预填的新建表单，
-       列表/详情不显示「以此为模板新建」（路由 /research/new 仅兑底） */
+    /* No hasNew: research is started by auto research from the chat page, there is no prefilled create form, and list/detail hide 'New from template' (route /research/new is a fallback only) */
   },
   scripts: {
     key: 'scripts',
     label: 'nav.scripts',
     path: '/scripts',
     desc: 'nav.scripts.desc',
-    /* 没有 hasNew：脚本列表/详情不显示「以此为模板新建」；重跑入口走
-       /scripts/new?from=<任务id> 预填链，新建页路由与预填逻辑保留 */
+    /* No hasNew: script list/detail hide 'New from template'; the rerun entry goes through the /scripts/new?from=<task id> prefill chain, and the create route and prefill logic are kept */
   },
   plugins: {
     key: 'plugins',
@@ -94,22 +84,17 @@ export const MODULES: Record<ModuleKey, ModuleMeta> = {
   },
 };
 
-/** 侧边导航顺序 */
+/** Sidebar navigation order */
 export const MODULE_ORDER: ModuleKey[] = ['chat', 'train', 'eval', 'export', 'deploy', 'workflow', 'research', 'scripts', 'plugins'];
 
-/*
- * 侧边导航的罗列次序：对话是主入口单独置顶（Sidebar 硬编码，不在此列），
- * 其余九项不分组成一列。历史上按工作流语义分三组（训练 / 交付 / 资源），
- * 组标题已移除，三段嵌套只为保留次序来源与未来恢复分组的余地。
- * 与 MODULE_ORDER 各自独立：本表管「怎么摆」，MODULE_ORDER 供 path 反查。
- */
+/* Order of the sidebar navigation: chat is the main entry and sits separately on top (hardcoded in Sidebar, not listed here); the remaining items form one ungrouped column. Historically they were split into three groups by workflow semantics (train / delivery / resources). The group headings were removed, and the three nested segments remain only to preserve where the order came from and to leave room for restoring grouping later. Independent of MODULE_ORDER: this table governs layout, MODULE_ORDER serves path lookup. */
 export const NAV_GROUPS: ModuleKey[][] = [
   ['train', 'workflow', 'research'],
   ['export', 'deploy', 'eval'],
   ['scripts', 'plugins'],
 ];
 
-/** 根据当前 pathname 反查所属模块，找不到时回落到 chat */
+/** Resolve the owning module from the current pathname, falling back to chat when not found */
 export function moduleOf(pathname: string): ModuleMeta {
   const hit = MODULE_ORDER.map((k) => MODULES[k]).find(
     (m) => pathname === m.path || pathname.startsWith(m.path + '/'),
@@ -117,22 +102,17 @@ export function moduleOf(pathname: string): ModuleMeta {
   return hit ?? MODULES.chat;
 }
 
-/**
- * 任务详情页路径。各模块默认 Tab 不同，统一交给路由里的 Navigate 决定，
- * 这里只给到 /{module}/{id}；编排没有详情页，点进去是编辑器。
- *
- * 列表行、侧栏「最近」都走这个函数，避免各处各拼一份路径拼错。
- */
+/** Task detail page path. Each module has a different default Tab, left to Navigate in the routes; this only yields /{module}/{id}. workflow has no detail page, and clicking opens the editor. List rows and the sidebar 'Recent' both use this function, so paths are not assembled (wrongly) in several places. */
 export function taskDetailPath(task: { type: ModuleKey; id: string }): string {
   if (task.type === 'workflow') return `/workflow/${task.id}/edit`;
-  /* 脚本只有日志一个 Tab，详情直达 log（与 deploy 直达 overview 同一模式） */
+  /* Scripts have only a log Tab, so detail goes straight to log (same pattern as deploy going straight to overview) */
   if (task.type === 'scripts') return `/scripts/${task.id}/log`;
-  /* 研究详情默认看研究记录（事件流是第二 Tab） */
+  /* Research detail defaults to research records (the event stream is the second Tab) */
   if (task.type === 'research') return `/research/${task.id}/iterations`;
   return `${MODULES[task.type].path}/${task.id}`;
 }
 
-/** 有日志 Tab 的模块：列表「日志」入口直达 /log，不再经详情默认 Tab 转向 */
+/** Modules with a log Tab: the list 'Log' entry goes straight to /log instead of via the detail default Tab */
 const LOG_TAB_MODULES: ReadonlySet<ModuleKey> = new Set([
   'train',
   'eval',
@@ -141,17 +121,7 @@ const LOG_TAB_MODULES: ReadonlySet<ModuleKey> = new Set([
   'scripts',
 ]);
 
-/**
- * 任务列表行次入口的直达路径。与 taskDetailPath 的差别：详情默认 Tab 未必是这个
- * 入口（train 默认 metrics、eval 默认 result、deploy 默认 overview），列表行的
- * 图标入口用这里直达；整行点击进详情等场景仍走 taskDetailPath。
- *
- * 各模块语义不同：有日志页的模块直达 /log#log（入口叫「日志」）；研究没有
- * 日志页，直达事件流 /research/:id/events#events（入口叫「事件流」——研究的
- * 日志本来就是结构化的事件账本，TaskListPage 按模块换 label 与图标）。全部
- * 带 #<tab> 锚：锚点滚动已通用化到 TaskDetailShell（面板容器 id={tab.key}
- * 是落点，收到 hash 滚到对应 Tab 区），不落在页面顶部的任务头上。
- */
+/** Direct path for the task list row's secondary entry. Unlike taskDetailPath: the detail default Tab may not be this entry (train defaults to metrics, eval to result, deploy to overview), so the list row's icon entry goes straight via here; clicking the whole row to open the detail still uses taskDetailPath. Semantics differ per module: modules with a log page go to /log#log (entry named 'Log'); research has no log page and goes to the event stream /research/:id/events#events (entry named 'Event stream': research logs are inherently a structured event ledger, and TaskListPage swaps the label and icon by module). All carry a #<tab> anchor: hash scrolling is generalized in TaskDetailShell (the panel container id={tab.key} is the target, and an incoming hash scrolls to that Tab section), so it does not land on the task header at the top of the page. */
 export function taskLogPath(task: { type: ModuleKey; id: string }): string {
   if (task.type === 'research') return `/research/${task.id}/events#events`;
   if (task.type === 'train') return `${MODULES.train.path}/${task.id}/log#log`;

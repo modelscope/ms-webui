@@ -1,3 +1,5 @@
+// Copyright (c) ModelScope Contributors. All rights reserved.
+
 import { useCallback, useEffect, useState } from 'react';
 import { useNavigate, useParams } from 'react-router-dom';
 import { MessageSquare } from 'lucide-react';
@@ -12,10 +14,10 @@ import { mapTaskStatus, type TaskItem } from '@/mock/types';
 import { getDeployLog, listDeploys, renameDeploy, stopDeploy, type DeployTaskInfo } from '@/api/deploy';
 import { useT } from '@/i18n';
 
-/** 后端部署状态 -> 详情页任务状态 */
+/** Backend deployment status -> detail page task status */
 function toTaskItem(t: DeployTaskInfo): TaskItem {
   const status = mapTaskStatus(t.status);
-  /* 卡数：本机模式取卡号数，集群模式取声明的卡数；进 --nproc_per_node */
+  /* GPU count: number of selected cards in local mode, declared count in cluster mode; feeds --nproc_per_node */
   const nproc = t.gpus?.length ?? t.gpuCount ?? 0;
   return {
     id: t.id,
@@ -26,13 +28,7 @@ function toTaskItem(t: DeployTaskInfo): TaskItem {
     runner: 'local',
     model: t.model,
     endpoint: `http://127.0.0.1:${t.port}/v1`,
-    /*
-     * 创建命令：与 vite 任务执行器实际 spawn 的参数一致（那里用
-     * python -m swift.dev.cli.deploy 等价于 swift deploy，环境变量钉 v5 路由），
-     * 用户复制到终端即可复现同一服务。本机模式带 CUDA_VISIBLE_DEVICES 前缀，
-     * 集群模式只给卡数（远端卡由集群调度）；卡数进 --nproc_per_node（Ray
-     * 据此给 sampler 分 N 张卡，张量并行由引擎从可见卡自动推出）。
-     */
+    /* Creation command: matches the arguments actually spawned by the vite task runner (which runs python -m swift.dev.cli.deploy, equivalent to swift deploy, with env vars pinning the v5 route), so the user can paste it into a terminal to reproduce the same service. Local mode is prefixed with CUDA_VISIBLE_DEVICES; cluster mode only passes the card count (remote cards are assigned by the cluster scheduler). The card count feeds --nproc_per_node (Ray gives the sampler N cards; tensor parallelism is derived by the engine from the visible cards) */
     createCommand: [
       ...(t.gpus?.length ? [`CUDA_VISIBLE_DEVICES=${t.gpus.join(',')}`] : []),
       'USE_SWIFT_V5=1 swift deploy',
@@ -50,14 +46,11 @@ function toTaskItem(t: DeployTaskInfo): TaskItem {
   };
 }
 
-/**
- * 部署详情。概览 Tab 给服务地址与开箱即用的调用示例（这是部署完最想拿到的东西），
- * 日志 Tab 轮询任务执行器的日志缓冲。
- */
+/** Deployment detail. The overview tab gives the service address and ready-to-use call examples (the most wanted output right after deployment); the log tab polls the task runner's log buffer */
 export function DeployDetailPage({ tab }: { tab: 'overview' | 'log' }) {
   const { t } = useT();
   const { id } = useParams();
-  /* 页面 AI 助手：任务管理工具（列出/停止/删除/重命名），入口在页头 Bot 按钮 */
+  /* Page AI assistant: task management tools (list/stop/delete/rename), opened from the header Bot button */
   const [assistantOpen, setAssistantOpen] = useState(false);
   const { settings } = useSettings();
   const navigate = useNavigate();
@@ -137,7 +130,7 @@ print(resp.choices[0].message.content)`;
         <StatCell label={t('dp.port')} value={task ? String(base.split(':').pop()) : '—'} />
       </div>
 
-      {/* auto-fit + minmax：宽屏两段示例并排，窗口窄了自动堆成上下，不靠断点 */}
+      {/* auto-fit + minmax: the two example blocks sit side by side on wide screens and stack on narrow ones without breakpoints */}
       <div className="grid gap-3.5 [grid-template-columns:repeat(auto-fit,minmax(380px,1fr))]">
         <Panel title="curl">
           <CodeBlock code={curl} />

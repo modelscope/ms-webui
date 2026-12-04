@@ -1,24 +1,11 @@
-/**
- * 训练表单的共享定义：字段清单（key = CLI flag 名）与代码模式模板。
- *
- * 从 TrainNewPage 抽出——New 页自身与 AI 预填（批二的 create_train 工具）
- * 共用同一份字段定义，保证「AI 工具的参数 schema」与「表单字段 key」单一来源。
- * eval/export/deploy 的同构定义各自一份，出现第二个使用方时再抽。
- *
- * 文案字段（label/hint/group）存 i18n key，渲染处 t() 取值；placeholder 以
- * CLI 默认值示例为主（'0.05'、'bfloat16'）保持原串，说明性文案走
- * placeholderKey。select 候选项的 label 多为 CLI 取值本身（dpo、local），
- * 中英一致的不建 key，需要翻译的补 labelKey。
- */
+// Copyright (c) ModelScope Contributors. All rights reserved.
+
+/** Shared training form definitions: field list (key = CLI flag name) and code-mode templates. Used by TrainNewPage and the AI prefill tool (create_train), so the AI tool's param schema and the form field keys have a single source. Text fields (label/hint/group) store i18n keys resolved via t() at render time; placeholders mostly show CLI default examples ('0.05', 'bfloat16') verbatim, descriptive text uses placeholderKey. Select option labels are mostly the CLI values themselves (dpo, local): no key when identical across languages, labelKey when translation is needed. */
 import type { MessageKey } from '@/i18n';
 
 export type Tuner = 'lora' | 'full' | 'trainable_tokens';
 
-/*
- * v5 训练命令面只有三个命令：sft（监督微调）/ pt（预训练）/ rl（偏好与
- * 强化学习）。dpo、grpo、gkd 等不是独立命令，是 `swift rl --rl_type <t>`
- * 的算法变体——RLConfig.rl_type 的 12 值 Literal，按家族分三组展示。
- */
+/* v5 exposes only three training commands: sft / pt / rl. dpo, grpo, gkd etc. are not standalone commands but algorithm variants of `swift rl --rl_type <t>` — the 12-value RLConfig.rl_type Literal, shown in three family groups. */
 export type TaskType = 'sft' | 'pt' | 'rl';
 
 export const TASK_TYPE_DESC: Record<TaskType, MessageKey> = {
@@ -54,45 +41,28 @@ export const RL_TYPE_OPTIONS: { group: MessageKey; items: { value: string; label
   ] },
 ];
 
-/*
- * 在线 RL 家族：rollout 走独立采样器（actor/sampler 双组配卡）；离线族
- * （dpo/kto/orpo/cpo/simpo/rm）无 sampler，单组即可。与 swift/dev/cli/rl.py
- * 的在线集合保持同步。
- */
+/* Online RL families: rollout runs in a separate sampler group (actor/sampler dual-group GPU assignment); offline families (dpo/kto/orpo/cpo/simpo/rm) have no sampler and need a single group. Keep in sync with the online set in swift/dev/cli/rl.py. */
 export const ONLINE_RL_TYPES = ['grpo', 'ppo', 'rft', 'gkd', 'opsd', 'mopd'];
 
-/**
- * 表单里的一条重要参数：key = CLI flag 名（后端 params 原样转 --key value）。
- * wide = 占整行的长输入（system 提示词、teacher_model 清单）；
- * 其余进三列自适应网格——数值参数占一格，默认值直接以 placeholder 灰字
- * 显示在输入框里，不填即走 CLI 默认。
- * kind 'list' = List[str] 型 flag（teacher_model）：值以空格 join 存进
- * params，后端按空格拆成多个 argv（HfArgumentParser 的 nargs 行为）。
- */
+/** One important form param: key = CLI flag name (backend params turn into --key value verbatim). wide = full-row long input (system prompt, teacher_model list); the rest go into a three-column grid — numeric params take one cell with the CLI default shown as grey placeholder text, empty means CLI default. kind 'list' = List[str] flag (teacher_model): the value is space-joined into params and the backend splits it back into multiple argv (HfArgumentParser nargs behavior). */
 export interface ParamField {
   key: string;
   label: MessageKey;
   hint?: MessageKey;
-  /** 输入框灰字：多为 CLI 默认值示例（'0.05'、'bfloat16'），保持原样 */
+  /** Input placeholder: mostly CLI default examples ('0.05', 'bfloat16'), kept verbatim */
   placeholder?: string;
-  /** placeholder 为说明性文案时的 i18n key（优先于 placeholder） */
+  /** i18n key used when the placeholder is descriptive text (takes precedence over placeholder) */
   placeholderKey?: MessageKey;
   kind: 'number' | 'text' | 'bool' | 'list' | 'select' | 'password';
   wide?: boolean;
-  /** kind='select' 时的候选项；value 即 CLI flag 的取值，labelKey 缺省时 label 原样展示 */
+  /** Options when kind='select'; value is the CLI flag value, label shown verbatim when labelKey is missing */
   options?: { value: string; label: string; labelKey?: MessageKey }[];
 }
 
-/*
- * 展览模式（TRAINBENCH_MODE=expo）下训练锁 remote 时的默认 server 地址。
- * 展览部署的本机不跑训练进程，一律提交到远端 twinkle-server。
- */
+/* Default server address when training is locked to remote in expo mode (TRAINBENCH_MODE=expo): the expo host never runs training itself and always submits to the remote twinkle-server. */
 export const EXPO_SERVER_URL = 'https://www.modelscope.cn/twinkle';
 
-/*
- * 重要参数清单：legacy docs 标 🔥 的训练参数 + examples 高频项（lora_sft.sh /
- * full/train.sh）。分四组展示；不在清单里的参数走「将要执行」的附加参数直写。
- */
+/* Important param list: training params highlighted in legacy docs + high-frequency examples (lora_sft.sh / full/train.sh), shown in four groups. Params not in the list go through the extra args ("will be executed") free-form input. */
 export const TRAIN_PARAMS: { group: MessageKey; fields: ParamField[] }[] = [
   {
     group: 'tf.groupRun',
@@ -109,10 +79,7 @@ export const TRAIN_PARAMS: { group: MessageKey; fields: ParamField[] }[] = [
         ],
         hint: 'tf.modeHint',
       },
-      /*
-       * ray 档的 run 名（twinkle.initialize(name=...)，CLI 层仅 mode=ray 读取）：
-       * 可选，用于在同一 ray 集群上区分多组任务的资源归属；不填走默认名。
-       */
+      /* Run name for the ray tier (twinkle.initialize(name=...), read only when mode=ray at the CLI layer): optional, distinguishes resource ownership of multiple task groups on the same ray cluster; default name when empty. */
       {
         key: 'ray_exp_name',
         label: 'tf.rayExpName',
@@ -177,11 +144,7 @@ export const TRAIN_PARAMS: { group: MessageKey; fields: ParamField[] }[] = [
   },
 ];
 
-/**
- * 常见 LoRA 目标模块名预设（「目标模块」点选候选的底座）：all-linear 是
- * swift 的默认写法（按结构自动选全部线性层）；其余是主流 transformer 的
- * 注意力/FFN 投影名。候选是捷径不是白名单——结构探测结果与手输任意名都兼容。
- */
+/** Common LoRA target-module presets (base candidates for the "target modules" picker): all-linear is swift's default (auto-selects all linear layers by structure); the rest are attention/FFN projection names of mainstream transformers. Presets are shortcuts, not a whitelist — detected structures and arbitrary hand-typed names both work. */
 export const COMMON_TARGET_MODULES = [
   'all-linear',
   'q_proj', 'k_proj', 'v_proj', 'o_proj',
@@ -189,23 +152,14 @@ export const COMMON_TARGET_MODULES = [
   'in_proj', 'out_proj',
 ];
 
-/** LoRA 专有参数（tuner=lora 时展示；tuner 字段名是 dev 侧的 `--tuner`） */
+/** LoRA-specific params (shown when tuner=lora; the tuner field maps to the dev-side `--tuner`) */
 export const LORA_PARAMS: ParamField[] = [
   { key: 'lora_rank', label: 'tf.loraRank', kind: 'number', placeholder: '8' },
   { key: 'lora_alpha', label: 'tf.loraAlpha', kind: 'number', placeholder: '32' },
   { key: 'target_modules', label: 'tf.targetModules', kind: 'text', wide: true, hint: 'tf.targetModulesHint', placeholderKey: 'tf.targetModulesPh' },
 ];
 
-/*
- * 在线 RL（grpo/ppo/rft 族）的奖励通道与采样引擎旋钮：至少一条奖励通道
- * 是 CLI validate 的硬规则（无通道直接 ValueError）；vllm_gpu_memory_
- * utilization 是 colocate 共卡形态下的一等旋钮（默认 0.9 会把训练显存挤
- * 爆）。generation_batch_size 控制一批 rollout 的 prompt 数——框架缺省按
- * 训练批对齐推导（覆盖若干 optimizer step），绝不能回退成整数据集一批
- * （出过：5000 行 ×8 采样进首批，生成数小时零训练日志、形似挂死）。
- * 值是规则名或模型 id 混排（空格分隔的 List）；权重/伴随字段
- * （orm_weights、adapters 族）属长尾，走附加参数直写。
- */
+/* Online RL (grpo/ppo/rft) reward channels and sampling-engine knobs. At least one reward channel is a hard CLI validation rule (ValueError without one). vllm_gpu_memory_utilization is a first-class knob in colocate mode (the default 0.9 starves training memory). generation_batch_size controls the prompt count per rollout batch — the framework derives it from the training batch (spanning several optimizer steps) and it must never fall back to one batch over the whole dataset (seen: 5000 rows x8 samples in the first batch, hours of generation with zero training logs, looking hung). Values mix rule names and model ids (space-separated List); weights/companion fields (orm_weights, adapters) are long-tail and go through extra args. */
 export const ONLINE_RL_PARAMS: ParamField[] = [
   { key: 'orm', label: 'tf.orm', kind: 'list', wide: true, hint: 'tf.ormHint', placeholderKey: 'tf.ormPh' },
   { key: 'prm', label: 'tf.prm', kind: 'list', wide: true, hint: 'tf.prmHint', placeholderKey: 'tf.prmPh' },
@@ -213,13 +167,7 @@ export const ONLINE_RL_PARAMS: ParamField[] = [
   { key: 'generation_batch_size', label: 'tf.genBatch', kind: 'number', hint: 'tf.genBatchHint', placeholderKey: 'tf.genBatchPh' },
 ];
 
-/*
- * 各 RL 算法的专有参数（RLConfig 分段镜像，key = flag 名）。只收各段的
- * 头部几个「调了就会明显改变行为」的旋钮；长尾（CHORD、f-divergence、
- * 重要性采样层等）走「将要执行」附加参数直写。注意两个结构事实：
- * opsd 是自蒸馏（教师 = 策略自身的特权 prompt 视图），没有 teacher_model
- * 且拒绝 beta；teacher_model 只有 gkd（恰一个）与 mopd（多个）才有。
- */
+/* Per-algorithm RL params (RLConfig section mirror, key = flag name). Only the top knobs of each section that visibly change behavior; long-tail (CHORD, f-divergence, importance-sampling layers, etc.) goes through the extra args ("will be executed"). Two structural facts: opsd is self-distillation (teacher = the policy's own privileged prompt view), has no teacher_model and rejects beta; teacher_model exists only for gkd (exactly one) and mopd (multiple). */
 export const RL_PARAMS: Record<string, ParamField[]> = {
   dpo: [
     { key: 'beta', label: 'tf.beta', kind: 'number', hint: 'tf.betaHint', placeholder: '0.1' },
@@ -294,12 +242,7 @@ export const RL_PARAMS: Record<string, ParamField[]> = {
 
 export const ALL_PARAMS = [...TRAIN_PARAMS.flatMap((g) => g.fields), ...LORA_PARAMS, ...Object.values(RL_PARAMS).flat(), ...ONLINE_RL_PARAMS];
 
-/*
- * 当前形态下生效的 ParamField 全集（与页面参数区的渲染条件同源）：
- * task_type=rl 才带算法专有段、在线族才带奖励通道段、tuner=lora 才带
- * LoRA 段。AI 提议的生效校验与命令拼装的终态过滤都以它为准——「生效」
- * 与「页面可见可改」是同一个概念，两处判断不允许各写一份。
- */
+/* Full set of ParamFields active in the current shape (same source as the page's param-section render conditions): task_type=rl adds the algorithm section, online families add the reward-channel section, tuner=lora adds the LoRA section. AI-proposal validation and final command-assembly filtering both rely on it — "active" and "visible/editable on the page" are the same concept and must not be judged in two places. */
 export function paramFieldsFor(taskType: TaskType, rlType: string, tuner: Tuner): ParamField[] {
   const online = taskType === 'rl' && ONLINE_RL_TYPES.includes(rlType);
   return [
@@ -310,24 +253,14 @@ export function paramFieldsFor(taskType: TaskType, rlType: string, tuner: Tuner)
   ];
 }
 
-/*
- * 条件生效字段的键全集（RL 各算法 ∪ 在线族 ∪ LoRA）：params KV 会跨
- * 形态残留（页面切走字段时不回清值），命令拼装时这集合里「不属于当前
- * 生效面」的键一律丢弃——否则残留 flag 会进命令行，被 CLI 拒绝或静默
- * 失义。
- */
+/* Keys of all conditionally active fields (RL algorithms ∪ online families ∪ LoRA): params KV persists across shape switches (values are not cleared when fields disappear), so at command assembly keys in this set that are not in the active set are dropped — otherwise stale flags reach the command line and get rejected by the CLI or silently lose their meaning. */
 export const SCOPED_PARAM_KEYS: ReadonlySet<string> = new Set([
   ...Object.values(RL_PARAMS).flat().map((f) => f.key),
   ...ONLINE_RL_PARAMS.map((f) => f.key),
   ...LORA_PARAMS.map((f) => f.key),
 ]);
 
-/*
- * 全部 RL 算法专有字段的并集（跨算法按 key 去重，同名键的持有算法
- * 合并）：AI 可写字段面用恒全集，模型任何回合都看得到全部键；每个键
- * 的生效判据按持有算法集合判定（beta 属 dpo/kto/orpo/cpo，
- * num_generations 只有 grpo）。
- */
+/* Union of all RL algorithm-specific fields (deduped by key across algorithms, holders of same-named keys merged): the AI-writable field set is always the full union so the model sees every key in any turn; each key's activation is decided by its holder set (beta belongs to dpo/kto/orpo/cpo, num_generations only to grpo). */
 export const RL_PARAM_UNION: { field: ParamField; algos: string[] }[] = (() => {
   const byKey = new Map<string, { field: ParamField; algos: Set<string> }>();
   for (const [algo, list] of Object.entries(RL_PARAMS)) {

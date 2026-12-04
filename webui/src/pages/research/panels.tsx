@@ -1,3 +1,5 @@
+// Copyright (c) ModelScope Contributors. All rights reserved.
+
 import { useEffect, useState } from 'react';
 import { Link } from 'react-router-dom';
 import { toast } from 'sonner';
@@ -13,26 +15,20 @@ import type { PanelTrCtx } from '@/api/translate';
 import { useTrMap } from '@/hooks/useTrCtx';
 import type { ResearchIteration, ResearchSession } from '@/api/research';
 
-/*
- * 面板数据文本的显示层翻译上下文：与对话历史同一翻译通道（translate.ts，
- * 译文缓存键=语种+原文哈希，跨面板共享命中）。研究页无模型选择器，由
- * 页面层供给执行模型（全局 AI 模型记忆优先）；null = 无可用模型，面板
- * 显示原文。
- */
+/* Display-layer translation context for panel texts: same channel as conversation history (translate.ts; cache key = language + hash of the original, shared across panels). Research pages have no model selector, so the page layer supplies the execution model (global AI model memory first); null = no model available, panels show original text. */
 export type { PanelTrCtx } from '@/api/translate';
 
-/** 评测时机的展示文案（研究页元信息与对话页研究面板共用）：i18n key，渲染处 t() */
+/** Display text of the eval timing (shared by the research meta bar and the chat page's research panel): i18n key, t() at the render site */
 export const EVAL_MODE_LABELS: Record<ResearchSession['evalPlan']['mode'], MessageKey> = {
   during: 'evm.during',
   checkpoint: 'evm.checkpoint',
   parallel: 'evm.parallel',
 };
 
-/** 研究记录：轮次 / 数据版本 / 训练任务 / 评分 / Δ / 注记。Δ 相对上一个有分数的迭代 */
+/** Research records: round / data version / train task / score / delta / note. Delta is relative to the previous iteration that has a score */
 export function IterationsPanel({ s, trCtx }: { s: ResearchSession; trCtx: PanelTrCtx | null }) {
   const { t } = useT();
-  /* 注记列显示层翻译：与概括列/事件文本同一批量协议与全站缓存；trCtx 空
-   * 则保持原文 */
+  /* Display-layer translation of the note column: same batch protocol and site-wide cache as the summary column/event texts; original kept when trCtx is empty */
   const noteTr = useTrMap(
     s.iterations.map((it) => it.note).filter((v): v is string => !!v && !!v.trim()),
     trCtx,
@@ -95,7 +91,7 @@ export function IterationsPanel({ s, trCtx }: { s: ResearchSession; trCtx: Panel
   );
 }
 
-/** 指标：带分数的迭代画收敛趋势线（x=轮次，阈值虚线入图）。纯派生无轮询——session 由详情页 2s 轮询供给 */
+/** Metrics: convergence trend line over iterations with scores (x = round, threshold as a dashed line). Pure derivation, no polling - session is fed by the detail page's 2s polling */
 export function ScorePanel({ s }: { s: ResearchSession }) {
   const { t } = useT();
   const scored = s.iterations
@@ -129,13 +125,7 @@ export function ScorePanel({ s }: { s: ResearchSession }) {
   );
 }
 
-/*
- * 脚本清单：研究绑定的会话里 run_script 启动的后台脚本（server 按 conv 反查
- * researchId 关联），按发起时间倒序罗列——这个研究产生/使用了什么脚本一眼
- * 可见。行内唯一操作是保存开关：勾选 = 进侧栏脚本列表并持久化，概括列是
- * 勾不勾的参考；停止与日志在脚本详情页，脚本名/名字即入口链接。2s 轮询与
- * 列表页同节奏，只在 Tab 激活时挂载（Shell 只渲染当前 Tab 内容）。
- */
+/* Script list: background scripts started with run_script in the research's bound conversation (server maps conv -> researchId), newest first, so which scripts this research produced/used is visible at a glance. The only row action is the save toggle: checked = listed in the sidebar script list and persisted; the summary column helps decide. Stop and logs are on the script detail page; the script name is the entry link. Polls every 2s like the list page, mounted only while the tab is active (Shell renders only the current tab). */
 export function ScriptsPanel({ s, trCtx }: { s: ResearchSession; trCtx: PanelTrCtx | null }) {
   const { t, locale } = useT();
   const [scripts, setScripts] = useState<ScriptTaskInfo[]>([]);
@@ -147,7 +137,7 @@ export function ScriptsPanel({ s, trCtx }: { s: ResearchSession; trCtx: PanelTrC
         const all = await listScripts();
         if (alive) setScripts(all.filter((x) => x.researchId === s.id));
       } catch {
-        /* 后端暂不可达：保留上一帧 */
+        /* Backend unreachable: keep the previous frame */
       }
     };
     void tick();
@@ -158,13 +148,13 @@ export function ScriptsPanel({ s, trCtx }: { s: ResearchSession; trCtx: PanelTrC
     };
   }, [s.id]);
 
-  /* 概括列显示层翻译：经同一批量协议翻，复用全站译文缓存；trCtx 空则保持原文 */
+  /* Display-layer translation of the summary column: translated through the same batch protocol, reusing the site-wide cache; original kept when trCtx is empty */
   const summaryTr = useTrMap(
     scripts.map((x) => x.summary).filter((v): v is string => !!v && !!v.trim()),
     trCtx,
   );
 
-  /* 保存开关：乐观落勾（轮询下一帧带 server 真值），写盘失败回滚并报错 */
+  /* Save toggle: optimistic check (the next poll frame brings the server truth); rolls back and reports an error on write failure */
   const toggleSave = (x: ScriptTaskInfo, saved: boolean) => {
     setScripts((prev) => prev.map((s) => (s.id === x.id ? { ...s, saved } : s)));
     setScriptSaved(x.id, saved).catch((e) => {
@@ -203,7 +193,7 @@ export function ScriptsPanel({ s, trCtx }: { s: ResearchSession; trCtx: PanelTrC
                 <tr key={x.id} className="align-top">
                   <td><StatusTag status={mapTaskStatus(x.status)} /></td>
                   <td>
-                    {/* 用户显式名优先（研究关联任务的语义名），缺省裸文件名；即入口链接 */}
+                    {/* Explicit user name wins (the semantic name of the research-linked task), bare file name by default; serves as the entry link */}
                     <Link
                       to={`/scripts/${x.id}/log`}
                       className="text-primary underline-offset-2 hover:underline"
@@ -211,14 +201,13 @@ export function ScriptsPanel({ s, trCtx }: { s: ResearchSession; trCtx: PanelTrC
                       {x.name ?? fileName}
                     </Link>
                   </td>
-                  {/* 概括 = 脚本头注释（后端提取），保存与否的参考；无注释回落参数清单。
-                   * 显示层翻译：按当前界面语言换译文（trCtx 空保持原文） */}
+                  {/* Summary = the script's header comment (extracted by the backend), a reference for whether to save; falls back to the param list without one. Translated at display time per the current UI language (raw text when trCtx is null) */}
                   <td className="text-muted-foreground">{x.summary ? (summaryTr.get(x.summary) ?? x.summary) : '—'}</td>
                   <td className="font-mono text-[12.5px] break-all">{x.script}</td>
                   <td className="font-mono text-[12.5px] break-all">{x.args.length ? x.args.join(' ') : '—'}</td>
                   <td className="text-muted-foreground tabular">{x.startedAt}</td>
                   <td>
-                    {/* shell 命令脚本不进保存体系：不提供勾选（后端 PATCH 同步拒绝） */}
+                    {/* Shell command scripts are not part of the save system: no checkbox (the backend PATCH rejects them too) */}
                     {/\.(sh|bash)$/i.test(x.script) ? (
                       <span className="text-muted-foreground">—</span>
                     ) : (
@@ -239,16 +228,16 @@ export function ScriptsPanel({ s, trCtx }: { s: ResearchSession; trCtx: PanelTrC
   );
 }
 
-/* 事件类别徽标跟界面语言：未知 kind 回落原枚举（server 端新增类别时前端不炸） */
+/* Event kind badges follow the UI language; unknown kinds fall back to the raw enum (the frontend does not break when the server adds kinds) */
 const KIND_LABEL: Record<string, MessageKey> = {
   status: 'rs.evKindStatus',
   record: 'rs.evKindRecord',
 };
 
-/** 事件流：只增历史（对话页消费唤醒队列不删它），最新在上 */
+/** Event stream: append-only history (the chat page consumes the wakeup queue without deleting it), newest on top */
 export function EventLogPanel({ s, trCtx }: { s: ResearchSession; trCtx: PanelTrCtx | null }) {
   const { t } = useT();
-  /* 事件流文本显示层翻译：与注记/概括列同一批量协议与全站缓存；trCtx 空则保持原文 */
+  /* Display-layer translation of event stream texts: same batch protocol and site-wide cache as the note/summary columns; original kept when trCtx is empty */
   const eventTr = useTrMap(s.eventLog.map((e) => e.text).filter((v) => !!v.trim()), trCtx);
   if (!s.eventLog.length) {
     return (

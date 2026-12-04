@@ -1,10 +1,12 @@
 #!/usr/bin/env node
+// Copyright (c) ModelScope Contributors. All rights reserved.
+
 // Bundle skills into public/skills/ before build/publish:
 //   public/skills/swift/        <- the swift repo's skills/ folder (the swift-usage skill)
 //   public/skills/modelscope/   <- the skills/ folders of github.com/modelscope/modelscope-skills
 //   public/skills/huggingface/  <- github.com/huggingface/skills (the hub toggle's hf-side source)
 //
-// Sources: when running inside the swift checkout (web-ui-v5/webui with ../../skills present)
+// Sources: when running inside the swift checkout (trainbench/webui with ../../skills present)
 // the local folder is copied directly — instant and reflects uncommitted edits. Otherwise the
 // swift repo is cloned (shallow, at SWIFT_SKILLS_REF when given) and its skills/ copied; that
 // is the publish path for the standalone TrainBench repo. modelscope-skills and huggingface skills
@@ -56,7 +58,12 @@ function fetchSwiftSkills() {
   }
   const ref = process.env.SWIFT_SKILLS_REF;
   console.log(`[fetch-skills] swift skills: cloning ${SWIFT_REPO_URL}${ref ? `@${ref}` : ''}`);
-  const checkout = shallowClone(SWIFT_REPO_URL, 'swift', ref);
+  let checkout = shallowClone(SWIFT_REPO_URL, 'swift', ref);
+  // Default is main; while main is pre-5.0 it has no skills/, so fall back to dev-swift-v5.
+  if (!ref && !existsSync(join(checkout, 'skills'))) {
+    console.log('[fetch-skills] swift main has no skills/ yet; falling back to dev-swift-v5');
+    checkout = shallowClone(SWIFT_REPO_URL, 'swift', 'dev-swift-v5');
+  }
   if (!existsSync(join(checkout, 'skills'))) {
     console.error('[fetch-skills] cloned swift repo has no skills/ directory');
     process.exit(1);
@@ -82,9 +89,8 @@ function fetchHuggingfaceSkills() {
   const ref = process.env.HF_SKILLS_REF;
   console.log(`[fetch-skills] huggingface skills: cloning ${HF_SKILLS_URL}${ref ? `@${ref}` : ''}`);
   const checkout = shallowClone(HF_SKILLS_URL, 'hf-skills', ref);
-  // HF 官方仓的技能可能摆在顶层（每目录一份 SKILL.md）或收在 skills/ 子目录：
-  // 有子目录用之，否则整仓拷——scanSkills 只认含 SKILL.md 的一级子目录，
-  // README/LICENSE/.github 等散件与目录不会混进技能清单。
+  // HF skills may sit at the repo top level or under skills/; prefer the subdirectory.
+  // scanSkills only picks first-level dirs containing SKILL.md, so loose files are ignored.
   const src = join(checkout, 'skills');
   copyTree(existsSync(src) ? src : checkout, dst);
 }

@@ -1,25 +1,13 @@
+// Copyright (c) ModelScope Contributors. All rights reserved.
+
 import type { ToolCall } from '../api/models';
 
-/**
- * agent 工具的统一范式：一条工具 = OpenAI function schema + 执行器。
- *
- * 首页的文件/shell/联网搜索、批二的任务创建/删除、批三的表单填写，全部
- * 以这个形态注册——模型对页面的任何操作都走同一条 tool-calling 管线，
- * 没有旁路。执行器把结果整成回喂模型的文本；错误也作为结果回喂（模型可自救）。
- */
+/** Uniform tool paradigm: a tool = OpenAI function schema + executor. Every page action (home file/shell/web search, task create/delete, form filling) registers this way and goes through the same tool-calling pipeline, with no side path. The executor returns results as text fed back to the model; errors are fed back too so the model can recover. */
 
 export interface ToolContext {
-  /**
-   * 立即执行类操作的审批入口：弹卡片等用户点头，返回 true = 同意。
-   * 填参类工具（跳转+预填）不需要它——提交动作由人在目标页面上完成。
-   * 第三个参数是命令名（shell 审批卡「会话内总是允许」的粒度），非 shell
-   * 审批不传。
-   */
+  /** Approval entry for immediate-execution actions: shows a card and resolves true = approved. Form-prefill tools (navigate + prefill) do not use it; the human submits on the target page. The third arg is the command name (granularity of the shell card's "always allow in this session"); omitted for non-shell approvals. */
   requestApproval: (title: string, reason: string, command?: string) => Promise<boolean>;
-  /**
-   * 会话级 shell 允许集：用户在某次审批卡勾过「总是允许」的命令名集合，
-   * 后续同名命令直接执行不再弹卡。由使用方创建并维护，不传则每次都审批。
-   */
+  /** Session-level shell allowlist: command names the user ticked "always allow" on an approval card; later runs of the same command skip the card. Created and owned by the caller; omitted = approve every time. */
   allowedCommands?: Set<string>;
 }
 
@@ -41,12 +29,12 @@ export function defineTool(schema: ToolSchema, execute: AgentTool['execute']): A
   return { schema, execute };
 }
 
-/** 发请求时带给模型的 tools 数组 */
+/** tools array sent to the model with each request */
 export function toolSchemas(tools: AgentTool[]): ToolSchema[] {
   return tools.map((t) => t.schema);
 }
 
-/** 执行一次工具调用：JSON 解析、分发、错误回喂，三个页面共用 */
+/** Run one tool call: JSON parse, dispatch, error feedback; shared by three pages */
 export async function executeToolCall(
   tools: AgentTool[],
   call: ToolCall,
@@ -56,11 +44,7 @@ export async function executeToolCall(
   try {
     args = JSON.parse(call.arguments || '{}') as Record<string, unknown>;
   } catch {
-    /*
-     * 最常见成因是回复长度（max_tokens）不足：长内容写一半被截断，JSON 自然
-     * 不完整。把成因与出路写进回喂，模型不用猜——分次写短内容或提示用户调大
-     * 回复长度；附参数尾巴而非全文（全文回喂只会再烧一遍 token）。
-     */
+    /* Most common cause is insufficient max_tokens: long content is cut mid-write, leaving invalid JSON. Feed the cause and the way out back to the model: write in shorter chunks or ask the user to raise the reply length; attach the argument tail, not the full text (feeding the full text only burns tokens again). */
     const tail = (call.arguments ?? '').slice(-120);
     return [
       '参数不是合法 JSON（常见成因：回复长度（max_tokens）不够，参数写一半被截断）。',
@@ -69,11 +53,7 @@ export async function executeToolCall(
     ].join('\n');
   }
   const tool = tools.find((t) => t.schema.function.name === call.name);
-  /*
-   * 点名成因 + 列出本轮真实工具面：模型能立刻分辨「名字笔误/文档示例」与
-   * 「确实没挂载」。胶囊指引只对页面会话成立——服务端研究回合本就挂全套，
-   * 混着说会让模型引导用户去开一个不存在的开关。
-   */
+  /* Name the cause and list the real tool surface of this turn so the model can tell a typo/doc example from a genuinely unmounted tool. The capsule hint only applies to page sessions; server research turns already mount the full set. */
   if (!tool)
     return [
       `未知工具: ${call.name}（本轮没有挂载它）。`,

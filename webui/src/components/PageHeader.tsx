@@ -1,15 +1,10 @@
+// Copyright (c) ModelScope Contributors. All rights reserved.
+
 import type { ReactNode } from 'react';
 import type { ModuleMeta } from '@/theme/modules';
 import { Column } from './Column';
 
-/**
- * 页头。操作区不排成工具栏，而是浮到内容区右上角——「非线性」的关键：
- * 主操作单独占一个角，不与标题挤在同一条基线上。
- *
- * 字号比之前压了一档（30/25 → 24/19）。原来那套「很大很轻的标题 + 大留白」
- * 是 Codex 的路子，跟这套皮肤不是一回事：这里靠细边框和紧凑间距立层级，
- * 标题一大就散，撑不住下面密集的列表和曲线。
- */
+/** Page header. The action area is not a toolbar but floats to the top-right of the content area - the key to the 'non-linear' look: the primary action owns a corner instead of sharing the title baseline. Font sizes are one notch smaller (24/19): this skin builds hierarchy with thin borders and tight spacing, so a large title would fall apart above dense lists and curves. */
 export function PageHeader({
   module: _module,
   title,
@@ -20,24 +15,23 @@ export function PageHeader({
   wide,
   size = 'lg',
 }: {
-  /** 目前没被用到，保留是为了将来按模块调页头配色；设置页这类无模块页面可不传 */
+  /** Not used yet; kept for per-module header colors later. Pages without a module (settings) may omit it */
   module?: ModuleMeta;
-  /* 详情页可传 ReactNode（标题内嵌改名铅笔与点击行为），列表页仍传纯文案 */
+  /* Detail pages may pass a ReactNode (title with inline rename pencil and click behavior); list pages still pass plain text */
   title: string | ReactNode;
   desc?: ReactNode;
   extra?: ReactNode;
   back?: ReactNode;
-  /** 跟标题同一行的附属内容，如状态标 */
+  /** Content attached to the title line, e.g. a status tag */
   titleExtra?: ReactNode;
-  /** 详情页用宽列，与下方图表/日志左边缘对齐 */
+  /** Detail pages use a wide column aligned with the left edge of the charts/logs below */
   wide?: boolean;
   size?: 'lg' | 'md';
 }) {
   return (
     <>
       {extra && (
-        /* sticky + pointer-events-none：贴住窗口右上角，脱离标题的排版流，
-           同时不挡住底下内容的鼠标事件，只有按钮本身可点 */
+        /* sticky + pointer-events-none: pinned to the window's top-right corner, out of the title's layout flow, while letting mouse events through to the content below - only the buttons are clickable */
         <div className="pointer-events-none sticky top-0 z-3 flex justify-end gap-2 px-5 pt-3.5">
           <div className="pointer-events-auto flex items-center gap-2">{extra}</div>
         </div>

@@ -1,40 +1,36 @@
-/**
- * 脚本任务的 TrainBench 后端客户端。
- *
- * 后端是 vite 任务执行器：工作空间里的 python 脚本以后台任务形态执行
- * （长作业——前处理/数据分析，不受 shell 工具 30 秒超时限制），环形日志、
- * SIGTERM 停止、终态由退出码判定。任务由首页 agent 的 run_script 工具创建。
- */
+// Copyright (c) ModelScope Contributors. All rights reserved.
+
+/** TrainBench backend client for script tasks. The backend is the vite task executor: python scripts in the workspace run as background tasks (long jobs such as preprocessing/data analysis, not bound by the shell tool's 30s timeout) with a ring log, SIGTERM stop, and terminal state decided by exit code. Tasks are created by the home agent's run_script tool. */
 
 import { apiBase } from './base';
 import { tStatic } from '../i18n/static';
 
-/** 脚本任务的公开形态（后端 publicScriptTask 的镜像） */
+/** Public shape of a script task (mirror of the backend publicScriptTask) */
 export interface ScriptTaskInfo {
   id: string;
-  /** 用户改的显示名；不设时列表用脚本路径 */
+  /** User-edited display name; the list uses the script path when unset */
   name?: string;
-  /** 工作空间内的脚本路径（相对根形态） */
+  /** Script path inside the workspace (relative to the root) */
   script: string;
-  /** 命令行参数（逐个传给子进程） */
+  /** Command-line args (passed one by one to the child process) */
   args: string[];
   status: 'running' | 'done' | 'failed' | 'stopped';
   startedAt: string;
-  /** 最近活动时间（日志/收编纳管/重命名刷新）；缺省 = 从未有活动，列表排序兜底 startedAt */
+  /** Last activity time (log/take-over/rename refresh); absent = never active, list sorting falls back to startedAt */
   updatedAt?: string;
-  /** 发起任务的对话（脚本唤醒通道的归属；页面直接启动的任务不带） */
+  /** Chat that started the task (owner of the script wakeup channel; tasks started directly from a page have none) */
   conv?: string;
-  /** 发起任务的模型列（唤醒时钉回同一列，多列对比不串台） */
+  /** Model column that started the task (wakeup is pinned back to the same column so multi-column comparisons do not cross) */
   modelId?: string;
-  /** 发起任务的研究会话 id（会话里 run_script 自动关联）；researchName 由后端实时拼 */
+  /** Research session id that started the task (auto-linked by run_script inside a session); researchName is assembled live by the backend */
   researchId?: string;
-  /** 发起任务的研究短名（后端按 researchId 查会话实时拼——研究改名后跟随） */
+  /** Research short name of the starting task (looked up by researchId live by the backend; follows research renames) */
   researchName?: string;
-  /** 研究名来源：ai=AI 取的短名（参与翻译）；user=用户改的名（豁免） */
+  /** Research name origin: ai = short name chosen by AI (translated); user = renamed by the user (exempt) */
   researchNameBy?: 'ai' | 'user';
-  /** 用户在研究详情脚本面板勾的保存标记：脚本列表只显示勾选保存的任务 */
+  /** Save flag ticked by the user on the research detail script panel: the script list shows only tasks ticked for saving */
   saved?: boolean;
-  /** 后端合成的概括：优先 AI 发起自述用途（purpose），回落脚本头注释；只对研究关联任务生成 */
+  /** Summary composed by the backend: prefers the purpose stated by the starting AI, falls back to the script header comment; generated only for research-linked tasks */
   summary?: string;
 }
 
@@ -44,7 +40,7 @@ export async function listScripts(): Promise<ScriptTaskInfo[]> {
   return (await res.json()).tasks;
 }
 
-/** 新建页路径框的下拉候选：工作空间里的脚本文件（服务端递归枚举、截尾）。失败返回空，手填不受影响。 */
+/** Dropdown candidates for the path box on the create page: script files in the workspace (recursively enumerated and truncated by the server). Returns [] on failure; manual input is unaffected. */
 export async function listScriptCandidates(): Promise<string[]> {
   const res = await fetch(apiBase() + '/api/scripts/candidates');
   if (!res.ok) return [];
@@ -52,18 +48,15 @@ export async function listScriptCandidates(): Promise<string[]> {
   return data.scripts ?? [];
 }
 
-/**
- * 启动一个脚本任务；返回任务 id（供日志轮询与停止）。conv/modelId 是
- * 对话唤醒归属：由 agent 的 run_script 传入，页面直接启动的不传。
- */
+/** Start a script task; returns the task id (for log polling and stop). conv/modelId are the chat wakeup ownership: passed by the agent's run_script, omitted when started from a page. */
 export async function startScript(
   script: string,
   args?: string[],
   conv?: string,
   modelId?: string,
-  /* 新建页/重跑预填链填的显示名：空缺回落裸脚本名展示 */
+  /* Display name filled by the create page / rerun prefill chain: falls back to the bare script name when empty */
   name?: string,
-  /* AI 发起（run_script）自述的脚本用途：概括第一优先级 */
+  /* Purpose stated by the starting AI (run_script): first-priority summary source */
   purpose?: string,
 ): Promise<string> {
   const res = await fetch(apiBase() + '/api/scripts', {
@@ -88,13 +81,13 @@ export async function getScriptLog(id: string): Promise<string[]> {
   return (await res.json()).lines;
 }
 
-/** 停止（幂等：终态任务不改状态） */
+/** Stop (idempotent: terminal tasks are not changed) */
 export async function stopScript(id: string): Promise<void> {
   const res = await fetch(`${apiBase()}/api/scripts/${encodeURIComponent(id)}`, { method: 'DELETE' });
   if (!res.ok) throw new Error(tStatic('api.stopFailed', { status: res.status }));
 }
 
-/** 重命名：只改 TrainBench 里的显示名 */
+/** Rename: only changes the display name in TrainBench */
 export async function renameScript(id: string, name: string): Promise<void> {
   const res = await fetch(`${apiBase()}/api/scripts/${encodeURIComponent(id)}`, {
     method: 'PATCH',
@@ -104,7 +97,7 @@ export async function renameScript(id: string, name: string): Promise<void> {
   if (!res.ok) throw new Error((await res.json()).error ?? tStatic('api.renameFailed'));
 }
 
-/** 保存标记切换：勾选后进侧栏脚本列表并持久化（meta+历史快照），取消即退出 */
+/** Toggle the save flag: ticked tasks enter the sidebar script list and are persisted (meta + history snapshot); unticked ones leave */
 export async function setScriptSaved(id: string, saved: boolean): Promise<void> {
   const res = await fetch(`${apiBase()}/api/scripts/${encodeURIComponent(id)}`, {
     method: 'PATCH',

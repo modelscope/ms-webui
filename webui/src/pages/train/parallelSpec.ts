@@ -1,16 +1,6 @@
-/**
- * 并行规划器的纯函数层：DeviceMesh spec 维度模型（词表对齐 twinkle
- * parse_spec）、按算法/表单字段推导组清单（对齐各 recipe 的 group_requests）、
- * 计划态 → CLI flag 的转换，以及教科书口径的理论效率粗估。
- *
- * 职责边界：本层定组内切分（spec 各维）；组卡数不再单独输入——它是派生值，
- * 每组卡数 = 该组 spec 的 rank 维乘积（采样组 = vllm 引擎 world），分段串由
- * deriveSegments 从计划态生成。占独立 rank 维的只有 dp/fsdp/tp/pp/cp（world = 五维乘积，
- * 须恰好等于组卡数——对齐 from_spec(spec, world_size=nproc) 的 reshape 校验）；
- * ep/etp/vpp/ul/sp 是 mesh 对象属性维不占 rank。后端词表：transformers 消费
- * dp/fsdp/ep/ul，tp/pp/cp/etp/vpp/sp 为 megatron 专用；ul（ulysses）为
- * transformers 专有（device_mesh 标注 transformers only），megatron 后端下隐藏。
- */
+// Copyright (c) ModelScope Contributors. All rights reserved.
+
+/** Pure-function layer of the parallel planner: DeviceMesh spec dimension model (vocabulary aligned with twinkle parse_spec), group-list derivation by algorithm/form fields (aligned with each recipe's group_requests), plan state -> CLI flag conversion, and a textbook theoretical-efficiency rough estimate. Scope: this layer decides intra-group sharding (spec dims); per-group card count is no longer a separate input but a derived value: per-group cards = product of that group's spec rank dims (sampler group = vllm engine world), and the segment string is generated from plan state by deriveSegments. Only dp/fsdp/tp/pp/cp occupy rank dims (world = product of the five, must exactly equal the group's card count, matching from_spec(spec, world_size=nproc)'s reshape check); ep/etp/vpp/ul/sp are mesh-attribute dims that don't occupy rank. Backend vocabulary: transformers consumes dp/fsdp/ep/ul, tp/pp/cp/etp/vpp/sp are megatron-only; ul (ulysses) is transformers-only (marked transformers only in device_mesh) and hidden under the megatron backend. */
 import type { RlPlacement, RlPlacementInfo } from './RlGpuPlanner';
 import type { MessageKey } from '@/i18n';
 
@@ -32,7 +22,7 @@ export interface SpecDims {
 
 export const DEFAULT_SPEC: SpecDims = { dp: 1, fsdp: 1, tp: 1, pp: 1, cp: 1, ep: 1, etp: 1, epfsdp: 1, vpp: 1, ul: 1, sp: false };
 
-/** 维度词表：key、显示名、是否占 rank 维、transformers 是否可用、是否布尔 flag */
+/** Dimension vocabulary: key, display name, whether it occupies a rank dim, transformers availability, whether it's a boolean flag */
 export const DIM_TABLE: ReadonlyArray<{
   key: keyof SpecDims;
   label: string;
@@ -57,7 +47,7 @@ export function specWorld(s: SpecDims): number {
   return s.dp * s.fsdp * s.tp * s.pp * s.cp;
 }
 
-/** spec 字符串（只列非默认维，顺序固定）；全默认返回 null（等价 CLI 缺省，不生成 flag） */
+/** Spec string (only non-default dims, fixed order); all-default returns null (equals the CLI default, no flag generated) */
 export function specToString(s: SpecDims): string | null {
   const parts: string[] = [];
   for (const d of DIM_TABLE) {
@@ -71,35 +61,35 @@ export function specToString(s: SpecDims): string | null {
   return parts.length ? parts.join('_') : null;
 }
 
-/** 纯 DP（dp=world、其余默认）：等价不传 spec 的 CLI 缺省形态 */
+/** Pure DP (dp=world, rest default): equivalent to the CLI default of not passing a spec */
 export function isDefaultSpec(s: SpecDims, world: number): boolean {
   return specToString(s) === null || (s.dp === world && specToString({ ...s, dp: 1 }) === null);
 }
 
-/** 组卡数 → 填满 world 的默认 spec（dp 吸收全部卡） */
+/** Group card count -> default spec filling world (dp absorbs all cards) */
 export function defaultSpecFor(cards: number): SpecDims {
   return { ...DEFAULT_SPEC, dp: Math.max(1, cards) };
 }
 
-/* ---------- 组清单推导（对齐各 recipe 的 group_requests） ---------- */
+/* ---------- Group-list derivation (aligned with each recipe's group_requests) ---------- */
 
 export type GroupKind = 'mesh' | 'vllm';
 
 export interface PlannerGroup {
-  /** 组身份键：model/sampler/teacher/ref/orm/prm（同键多组共用一份 spec） */
+  /** Group identity key: model/sampler/teacher/ref/orm/prm (groups with the same key share one spec) */
   key: string;
   label: MessageKey;
-  /** 来源说明（i18n key + 插值变量，渲染处 t()） */
+  /** Source description (i18n key + interpolation vars; t() at the render site) */
   detail?: { key: MessageKey; vars?: Record<string, string | number> };
-  /** 同 spec 的组个数（mopd spread=K、orm 模型数=N；其余 1） */
+  /** Number of groups sharing the spec (mopd spread = K, orm model count = N; otherwise 1) */
   count: number;
-  /** 每组卡数（vllm 组为总卡数） */
+  /** Cards per group (total card count for vllm groups) */
   cards: number;
-  /** spec 形态：mesh → *parallel_spec 字符串；vllm → 引擎 int flag */
+  /** Spec shape: mesh -> *parallel_spec string; vllm -> engine int flag */
   kind: GroupKind;
-  /** mesh 形态的 flag 名（不含 -- 前缀） */
+  /** Flag name for the mesh shape (without the -- prefix) */
   flag?: string;
-  /** 拓扑图组色 */
+  /** Topology-view group color */
   color: string;
 }
 
@@ -114,18 +104,17 @@ const GROUP_COLORS = {
 
 export interface DeriveGroupsInput {
   taskType: 'sft' | 'pt' | 'rl';
-  /** 在线算法名（taskType=rl 时） */
+  /** Online algorithm name (when taskType=rl) */
   rlType?: string;
   tuner: 'lora' | 'full' | 'trainable_tokens';
   params: Record<string, string | number | boolean>;
-  /** 策略模型 id：教师=学生 + adapter 族时 CLI 派生清空 teacher（自蒸馏复用
-   * policy actor，不建组，对齐 _teacher_use_disable_adapter）；缺省跳过该判定 */
+  /** Policy model id: when teacher = student + adapter family, the CLI derivation clears teacher (self-distillation reuses the policy actor, no group; aligned with _teacher_use_disable_adapter); by default this check is skipped */
   model?: string;
-  /** sft/pt 的卡池数（=训练组卡数） */
+  /** Card pool for sft/pt (= training group card count) */
   nproc: number;
-  /** rl 的双组配卡解析结果（在线算法） */
+  /** Parsed dual-group GPU assignment for rl (online algorithms) */
   rlInfo?: RlPlacementInfo;
-  /** orm/prm 的注册规则名清单（探针端点；判别条目是规则名（不占组）还是模型 id（占组）） */
+  /** Registered orm/prm rule names (probe endpoint; decides whether an entry is a rule name (no group) or a model id (occupies a group)) */
   ormRules?: string[];
   prmRules?: string[];
 }
@@ -135,12 +124,7 @@ function modelIdCount(value: unknown, rules: string[]): number {
   return value.trim().split(/\s+/).filter(Boolean).filter((item) => !rules.includes(item)).length;
 }
 
-/**
- * 组清单：训练组恒在；rl 在线族再加热组（恒在，vllm 形态）与辅助组——
- * 辅助组序与 recipe 的 group_requests 一致（grpo：ref→teacher→orm→prm；
- * distill：teacher）。count>1 的组在「每组卡数」里占 count 段（共用单值 spec，
- * 各段等宽）。colocate 时采样组仍可调引擎形状（覆盖在训练卡上）。
- */
+/** Group list: the training group always exists; rl online adds the sampler group (always, vllm shape) and auxiliary groups. Auxiliary order matches the recipe's group_requests (grpo: ref->teacher->orm->prm; distill: teacher). Groups with count>1 take count segments in 'cards per group' (one shared single-value spec, equal-width segments). Under colocate the sampler group can still tune the engine shape (overlaid on training cards). */
 export function deriveGroups(input: DeriveGroupsInput): PlannerGroup[] {
   const { taskType, tuner, params } = input;
   if (taskType !== 'rl') {
@@ -150,19 +134,18 @@ export function deriveGroups(input: DeriveGroupsInput): PlannerGroup[] {
   const online = input.rlType !== undefined;
   const rlType = input.rlType!;
   if (!online || !rl) {
-    /* 非在线 RL（sft/pt/离线偏好优化）：单训练组，卡池全部归它 */
+    /* Non-online RL (sft/pt/offline preference optimization): a single training group owning the whole pool */
     return [{ key: 'model', label: 'planner.groupModel', count: 1, cards: Math.max(1, input.nproc), kind: 'mesh', flag: 'parallel_spec', color: GROUP_COLORS.model }];
   }
   const groups: PlannerGroup[] = [
     {
       key: 'model', label: 'planner.groupModel', count: 1, cards: rl.actorCards, kind: 'mesh',
       flag: 'parallel_spec', color: GROUP_COLORS.model,
-      /* PPO 的 value critic 与策略同组同卡训练（initialize_ppo_cluster：共用 'model' 组、
-       * 同 slice_dp，不单列组不占新卡）——仅作展示标注，无独立 spec */
+      /* PPO's value critic trains in the same group and cards as the policy (initialize_ppo_cluster: shared 'model' group, same slice_dp, no separate group or extra cards). Display annotation only, no independent spec. */
       detail: rlType === 'ppo' ? { key: 'planner.groupCritic' } : undefined,
     },
   ];
-  /* 采样组恒在（colocate 时 cards=0：覆盖在训练卡上，引擎形状仍可调） */
+  /* The sampler group always exists (cards=0 under colocate: overlaid on training cards, engine shape still tunable) */
   groups.push({
     key: 'sampler', label: 'planner.groupSampler', detail: { key: 'planner.groupSamplerDetail' }, count: 1,
     cards: rl.samplerCards, kind: 'vllm', color: GROUP_COLORS.sampler,
@@ -176,12 +159,7 @@ export function deriveGroups(input: DeriveGroupsInput): PlannerGroup[] {
   };
   const ormRules = input.ormRules ?? [];
   const prmRules = input.prmRules ?? [];
-  /* grpo/ppo：ref 组在前（对齐 grpo_group_requests/ppo_group_requests 的顺序）。
-   * 判据与 recipe 的 disable 分支对齐：tuner_config 存在（lora/trainable_tokens）且
-   * 未配 ref_adapters/sync_ref_model 时复用策略 actor 不建组（表单无这两个字段，
-   * 故 tuner==trainable_tokens 同样不建）；PPO 恒锚 KL，全参必建、无需 beta/ref_model。
-   * grpo 另须 beta>0 且 calculate_KL 非 false——两者都是表单外长尾（附加参数
-   * 白名单合并进 params），与 CLI 用户传 --beta/--ref_model 的建组行为同源。 */
+  /* grpo/ppo: ref group first (matching the order of grpo_group_requests/ppo_group_requests). Predicate aligned with the recipe's disable branch: when tuner_config exists (lora/trainable_tokens) and ref_adapters/sync_ref_model isn't set, the policy actor is reused and no group is created (the form has neither field, so tuner==trainable_tokens also creates none); PPO always anchors KL, so full-parameter always creates the group without beta/ref_model. grpo additionally requires beta>0 and calculate_KL not false; both are long-tail outside the form (merged into params via the extra-args whitelist), same creation behavior as CLI users passing --beta/--ref_model. */
   if (rlType === 'grpo' || rlType === 'ppo') {
     const fullParam = tuner === 'full';
     const klOff = String(params.calculate_KL ?? '').trim().toLowerCase() === 'false';
@@ -192,11 +170,7 @@ export function deriveGroups(input: DeriveGroupsInput): PlannerGroup[] {
       groups.push({ key: 'ref', label: 'planner.groupRef', detail: { key: 'planner.groupRefDetail' }, count: 1, cards: takeCards(), kind: 'mesh', flag: 'ref_parallel_spec', color: GROUP_COLORS.ref });
     }
   }
-  /* 教师组（对齐 distill_group_requests 与 grpo 的 RLSD/SDAR 教师）：
-   * 教师=学生自身 + adapter 族时 CLI 派生清空 teacher（自蒸馏复用 policy actor）
-   * 不建组；mopd 按 auxiliary_placement 参数决定 spread（K 组各占一段）或
-   * pack（缺省，1 组）；gkd/opsd/grpo 恰 1 组（CLI single_teacher_id 恰一）。
-   * teacher_model 经表单（gkd/mopd 字段）或附加参数白名单进入。 */
+  /* Teacher group (aligned with distill_group_requests and grpo's RLSD/SDAR teacher): when teacher = student itself + adapter family, the CLI derivation clears teacher (self-distillation reuses the policy actor) and no group is created; mopd uses the auxiliary_placement parameter to decide spread (K groups, one segment each) or pack (default, 1 group); gkd/opsd/grpo exactly 1 group (CLI single_teacher_id is exactly one). teacher_model enters via the form (gkd/mopd fields) or the extra-args whitelist. */
   const teacherList = typeof params.teacher_model === 'string' && params.teacher_model.trim()
     ? params.teacher_model.trim().split(/\s+/).filter(Boolean)
     : [];
@@ -215,10 +189,9 @@ export function deriveGroups(input: DeriveGroupsInput): PlannerGroup[] {
         : { key: 'planner.teacherSingle' },
       count: spread ? teacherCount : 1, cards: takeCards(), kind: 'mesh', flag: 'teacher_parallel_spec', color: GROUP_COLORS.teacher,
     });
-    if (spread) seg += teacherCount - 1; /* spread 的 K 段各吃一段（首段已 take） */
+    if (spread) seg += teacherCount - 1; /* Each of spread's K segments takes one (first segment already taken) */
   }
-  /* 奖励通道：orm 每个模型 id 一组（共用 orm_parallel_spec）；prm 一个组——
-   * 仅 grpo/ppo 消费 prm 通道（rft_group_requests 无 prm 且 CLI fail-loud 拒绝） */
+  /* Reward channels: one group per orm model id (shared orm_parallel_spec); a single prm group. Only grpo/ppo consume the prm channel (rft_group_requests has no prm and the CLI rejects it fail-loud). */
   const ormModels = modelIdCount(params.orm, ormRules);
   if (ormModels > 0) {
     groups.push({ key: 'orm', label: 'planner.groupOrm', detail: { key: 'planner.ormDetail', vars: { count: ormModels } }, count: ormModels, cards: takeCards(), kind: 'mesh', flag: 'orm_parallel_spec', color: GROUP_COLORS.orm });
@@ -231,15 +204,15 @@ export function deriveGroups(input: DeriveGroupsInput): PlannerGroup[] {
   return groups;
 }
 
-/* ---------- 计划态 → CLI flag ---------- */
+/* ---------- Plan state -> CLI flags ---------- */
 
 export interface ParallelPlan {
   backend: Backend;
-  /** 每个 spec 组的维度（组键 → spec）；vllm 组走 vllmDims */
+  /** Dims per spec group (group key -> spec); vllm groups go through vllmDims */
   specs: Record<string, SpecDims>;
-  /** 采样组的引擎形状（vLLM int flag） */
+  /** Sampler group engine shape (vLLM int flags) */
   vllmDims: { dp: number; tp: number; pp: number };
-  /** transformers 后端的 ZeRO 档（显存口径；megatron 用 fsdp 维） */
+  /** ZeRO stage on the transformers backend (for memory; megatron uses the fsdp dim) */
   zero: 0 | 1 | 2 | 3;
 }
 
@@ -247,11 +220,7 @@ export function defaultPlan(): ParallelPlan {
   return { backend: 'transformers', specs: {}, vllmDims: { dp: 1, tp: 1, pp: 1 }, zero: 0 };
 }
 
-/**
- * 计划 → CLI flags（命令预览与提交同源）。缺省形态不生成 flag：
- * transformers 后端不传 --backend（hf 缺省）、纯 DP 不传 spec、
- * vllm 全 1 不传引擎 flag。
- */
+/** Plan -> CLI flags (command preview and submission share this source). Defaults generate no flag: the transformers backend doesn't pass --backend (hf default), pure DP passes no spec, all-1 vllm passes no engine flag. */
 export function planFlags(plan: ParallelPlan, groups: PlannerGroup[]): Record<string, string | number> {
   const flags: Record<string, string | number> = {};
   if (plan.backend === 'megatron') flags.backend = 'megatron';
@@ -272,10 +241,9 @@ export function planFlags(plan: ParallelPlan, groups: PlannerGroup[]): Record<st
   return flags;
 }
 
-/* ---------- 组卡数派生（自动 worldsize：卡数 = spec 的 rank 维乘积） ---------- */
+/* ---------- Group card-count derivation (auto worldsize: cards = product of spec rank dims) ---------- */
 
-/** 组键 → 分段串段序：model 段 0；sampler 仅 disaggregated 占段（colocate 覆盖训练
- * 卡不占段）；辅助组按 count 逐段展开（spread 教师 / 多 orm 各一段） */
+/** Group key -> segment-string index: model is segment 0; sampler takes a segment only when disaggregated (colocate overlays training cards, no segment); auxiliary groups expand per count (spread teachers / multiple orm, one segment each) */
 export function groupSegments(groups: PlannerGroup[], placement: RlPlacement['placement']): Record<string, number[]> {
   const map: Record<string, number[]> = {};
   let seg = 0;
@@ -291,11 +259,7 @@ export function groupSegments(groups: PlannerGroup[], placement: RlPlacement['pl
   return map;
 }
 
-/**
- * plan + 组清单 → 分段串：组卡数的唯一派生源（弹窗确认时写回 RlGpuPlanner）。
- * 每段 = 该组 spec 的 rank 维乘积；specs 缺省 = 纯 DP，卡数沿用组清单带来的分配；
- * 采样组 = vllm 引擎 world；count>1 的组（spread 教师 / 多 orm）各段等宽（共用单值 spec）。
- */
+/** Plan + group list -> segment string: the sole derivation source of per-group card counts (written back to RlGpuPlanner on modal confirm). Each segment = product of that group's spec rank dims; specs default = pure DP, card counts keep the allocation from the group list; sampler group = vllm engine world; groups with count>1 (spread teachers / multiple orm) have equal-width segments (one shared single-value spec). */
 export function deriveSegments(
   plan: ParallelPlan,
   groups: PlannerGroup[],
@@ -315,14 +279,14 @@ export function deriveSegments(
   return out.join(',');
 }
 
-/* ---------- 理论效率粗估（教科书口径，非实测） ---------- */
+/* ---------- Theoretical-efficiency rough estimate (textbook, not measured) ---------- */
 
 export interface EfficiencyFactor {
   label: string;
-  /** 该维的效率因子（0-1）；综合加速比 = dp × Π因子 */
+  /** Efficiency factor of this dim (0-1); overall speedup = dp x product of factors */
   eff: number;
   note: MessageKey;
-  /** note 的插值变量（如 pp 气泡率的微批数 m），渲染处 t(note, noteVars) */
+  /** Interpolation vars for note (e.g. m = micro-batch count for pp bubble); t(note, noteVars) at the render site */
   noteVars?: Record<string, string | number>;
 }
 

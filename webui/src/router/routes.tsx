@@ -1,3 +1,5 @@
+// Copyright (c) ModelScope Contributors. All rights reserved.
+
 import { createBrowserRouter, Navigate } from 'react-router-dom';
 import { AppLayout } from '@/layout/AppLayout';
 import { ChatPage } from '@/pages/chat/ChatPage';
@@ -25,10 +27,7 @@ import { PluginsListPage } from '@/pages/plugins/PluginsListPage';
 import { PluginsNewPage } from '@/pages/plugins/PluginsNewPage';
 import { SettingsPage } from '@/pages/settings/SettingsPage';
 
-/**
- * 路由表。列表 / 新建 / 详情三段式；详情用 :tab 段承载 Tab，
- * 这样刷新或分享链接都能停在同一个 Tab。加模块时在此挂节点即可。
- */
+/** Route table. List / new / detail pattern; detail carries the tab in a :tab segment so refresh and shared links stay on the same tab. Mount new modules here */
 export const router = createBrowserRouter([
   {
     path: '/',
@@ -40,7 +39,7 @@ export const router = createBrowserRouter([
 
       { path: 'train', element: <TrainListPage /> },
       { path: 'train/new', element: <TrainNewPage /> },
-      /* 实验对比：列表多选进入，ids 全在 query（可分享/刷新）；须在 train/:id 之前 */
+      /* Experiment compare: entered via multi-select on the list, all ids in the query (shareable/refreshable); must precede train/:id */
       { path: 'train/compare', element: <TrainComparePage /> },
       { path: 'train/:id/metrics', element: <TrainDetailPage tab="metrics" /> },
       { path: 'train/:id/log', element: <TrainDetailPage tab="log" /> },
@@ -68,10 +67,7 @@ export const router = createBrowserRouter([
       { path: 'workflow/new', element: <WorkflowEditorPage /> },
       { path: 'workflow/:id/edit', element: <WorkflowEditorPage /> },
 
-      /*
-       * 研究会话没有新建页：会话由对话 agent 的 create_research 创建。
-       * new 路由仅兑住列表/详情里「以此为模板新建」的跳转（元动作无意义，回列表）。
-       */
+      /* Research sessions have no create page: sessions are created by the chat agent's create_research. The new route only catches "new from this template" jumps from list/detail (the meta action is meaningless; back to list) */
       { path: 'research', element: <ResearchListPage /> },
       { path: 'research/new', element: <Navigate to="/research" replace /> },
       { path: 'research/:id/iterations', element: <ResearchDetailPage tab="iterations" /> },
@@ -80,7 +76,7 @@ export const router = createBrowserRouter([
       { path: 'research/:id/scripts', element: <ResearchDetailPage tab="scripts" /> },
       { path: 'research/:id', element: <Navigate to="iterations" replace /> },
 
-      /* 脚本任务主要由首页 agent 的 run_script 工具创建；新建页承接「已有脚本再跑/换参跑」 */
+      /* Script tasks are mostly created by the home agent's run_script tool; the create page covers "run an existing script again / with different params" */
       { path: 'scripts', element: <ScriptsListPage /> },
       { path: 'scripts/new', element: <ScriptsNewPage /> },
       { path: 'scripts/:id/log', element: <ScriptsDetailPage /> },
@@ -90,7 +86,7 @@ export const router = createBrowserRouter([
       { path: 'plugins/new', element: <PluginsNewPage /> },
       { path: 'plugins/:id/edit', element: <PluginsNewPage /> },
 
-      /* 不属于任何模块，不进侧边导航，从品牌下拉菜单进 */
+      /* Belongs to no module, absent from the side nav, reached from the brand dropdown */
       { path: 'settings', element: <SettingsPage /> },
 
       { path: '*', element: <Navigate to="/chat" replace /> },

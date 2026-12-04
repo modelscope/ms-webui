@@ -1,13 +1,6 @@
-/**
- * 并行规划器弹窗（「显卡与分片分组」的升级形态）：不只是预览，还调节
- * parallel_spec——每个 DeviceGroup 一块调节区，维度词表按后端过滤
- * （transformers：dp/fsdp/ep/ul；megatron 全套），采样组走 vLLM 引擎
- * int flag（dp/tp/pp）。调节实时写回表单命令（实时回调，关弹窗保留）。
- *
- * 三路实时联动：SVG 卡连接拓扑（组分色框、TP 全互联线、PP 流水箭头、
- * colocate 覆盖层）、每卡显存估算（fsdp≈ZeRO3、cp 并入激活口径）、
- * 理论效率粗估（dp 线性 × tp 通信 × pp 气泡 × …，教科书口径非实测）。
- */
+// Copyright (c) ModelScope Contributors. All rights reserved.
+
+/** Parallel planner dialog (an upgraded 'GPUs and sharding groups'): not just a preview, it also edits parallel_spec - one adjustment area per DeviceGroup, with the dimension vocabulary filtered by backend (transformers: dp/fsdp/ep/ul; megatron full set) and sampler groups using vLLM engine int flags (dp/tp/pp). Edits write back to the form command immediately (live callback, kept on close). Three live-linked views: SVG card topology (group-colored frames, TP full-mesh lines, PP pipeline arrows, colocate overlay), per-card memory estimate (fsdp ~ ZeRO3, cp folded into the activation term), and a rough theoretical efficiency estimate (dp linear x tp communication x pp bubble x ..., textbook figures, not measured). */
 import { useEffect, useState } from 'react';
 import { Cpu, Loader2 } from 'lucide-react';
 import { useT } from '@/i18n';
@@ -22,7 +15,6 @@ import {
   type Backend, type ParallelPlan, type PlannerGroup, type SpecDims,
 } from './parallelSpec';
 
-/* ---------- 小步进器（spec 维度行内调节） ---------- */
 
 function DimStepper({
   label, value, max, disabled, title, onChange,
@@ -50,21 +42,19 @@ function DimStepper({
   );
 }
 
-/* ---------- SVG 卡连接拓扑：组分色框 + TP 互联线 + PP 流水箭头 ---------- */
 
 const CARD_W = 46;
 const CARD_H = 30;
 const CARD_GAP = 10;
 
-/* SVG 文本宽估算（无 DOM 测量）：中文/全角 ≈1em、ASCII ≈0.55em，9-11px 字号下
- * 误差可接受——标签列宽自适应用 */
+/* SVG text width estimate (no DOM measurement): CJK/fullwidth ~1em, ASCII ~0.55em; the error is acceptable at 9-11px - used for label column auto-width */
 const estTextW = (s: string, size: number): number =>
   [...s].reduce((a, ch) => a + (ch.charCodeAt(0) > 0xff ? size : size * 0.55), 0);
 
 function TopologySvg({ groups, plan, cards, totalCards }: {
   groups: PlannerGroup[];
   plan: ParallelPlan;
-  /** 本机模式勾选卡号（CUDA_VISIBLE_DEVICES 顺序即 rank 顺序）；集群为空显示 rank */
+  /** Checked card indices in local mode (CUDA_VISIBLE_DEVICES order = rank order); empty for cluster, which shows rank */
   cards: number[];
   totalCards: number;
 }) {
@@ -76,34 +66,32 @@ function TopologySvg({ groups, plan, cards, totalCards }: {
     vllm?: { dp: number; tp: number; pp: number };
     ranks: number[];
     colocate?: boolean;
-    /* 多组拆行的子组序号（spread K 教师 / N orm：每组一行，共用组色与 spec） */
+    /* Subgroup index for multi-group rows (spread K teachers / N orm: one row per group, sharing the group color and spec) */
     sub?: number;
   }> = [];
   for (const g of groups) {
     const spec = g.kind === 'mesh' ? (plan.specs[g.key] ?? defaultSpecFor(g.cards)) : undefined;
     if (g.key === 'sampler') {
-      /* colocate：采样器覆盖在训练卡上（独立 rank 空间），不占卡池新位 */
+      /* colocate: the sampler overlays the training cards (separate rank space) without taking new slots from the card pool */
       if (g.cards === 0) { rows.push({ group: g, vllm: plan.vllmDims, ranks: [], colocate: true }); continue; }
-      /* 物理卡位按段宽分配（g.cards 张，后续组 ranks 才能与「每组卡数」对齐）；
-       * 引擎 world 可小于段宽——余下卡位灰显（vLLM 不起 worker，卡闲置） */
+      /* Physical slots are allocated per segment width (g.cards, so later groups' ranks align with cards-per-group); the engine world may be smaller than the segment width - the remaining slots are greyed out (vLLM starts no worker, cards idle) */
       rows.push({ group: g, vllm: plan.vllmDims, ranks: Array.from({ length: g.cards }, (_, i) => rank + i) });
       rank += g.cards;
       continue;
     }
-    /* count>1（spread 多教师 / 多 orm 模型）：拆成独立子组行，拓扑与真实设备布局一致 */
+    /* count>1 (spread multi-teacher / multi-orm): split into separate subgroup rows so the topology matches the real device layout */
     for (let c = 0; c < g.count; c++) {
       rows.push({ group: g, spec, ranks: Array.from({ length: g.cards }, () => rank++), sub: g.count > 1 ? c + 1 : undefined });
     }
   }
   const used = rank;
-  /* 行说明文案：渲染与标签列估宽共用同一函数，保证所见即所测 */
+  /* Row description text: rendering and label width estimation share this function so what is seen is what is measured */
   const rowNote = (row: (typeof rows)[number], n: number, engineWorld: number): string => {
     if (row.colocate) return t('planner.rowColocate');
     const spec = row.spec;
     return `${t('planner.rowCards', { n })}${row.sub !== undefined ? t('planner.rowSub', { sub: row.sub, count: row.group.count }) : ''}${spec ? ` · ${specToString(spec) ?? t('planner.pureDp')}` : row.vllm ? ` · dp${row.vllm.dp}×tp${row.vllm.tp}${n > engineWorld ? t('planner.engineIdle', { world: engineWorld, n: n - engineWorld }) : ''}` : ''}`;
   };
-  /* 标签列宽自适应：取各行组名/说明估算宽的最大值——固定宽度在纯 DP 少卡时
-   * 标签与卡位间留大片空白，自适应后短文案紧凑、长 spec 行也不溢出 */
+  /* Label column auto-width: the max estimated width over all rows' group names/descriptions - a fixed width leaves a large gap between labels and cards for pure DP with few cards; auto-width keeps short texts compact and long spec rows from overflowing */
   let labelNeed = 0;
   for (const row of rows) {
     const n = row.colocate ? (groups.find((x) => x.key === 'model')?.cards ?? 0) : row.ranks.length;
@@ -115,10 +103,7 @@ function TopologySvg({ groups, plan, cards, totalCards }: {
     );
   }
   const labelW = Math.max(labelNeed + 20, 120);
-  /* 图例：单行合并（四个标记项 + 卡下小字说明），整体在画布上水平居中——居中
-   * 位置对同一画布宽恒定、随卡数对称变化不偏侧（此前贴右下，画布宽随卡数变，
-   * 图例跟着左右跳动）；各项按文案宽累积排布，中英文文案宽度差自动适配。
-   * 说明项无标记（mark=0）不留标记间距，淡色区分 */
+  /* Legend: a single merged row (four marker items + small captions under cards), horizontally centered on the canvas so it shifts symmetrically with the card count instead of sticking to one side; items are laid out by accumulated text width, adapting to CN/EN width differences. Caption items without a marker (mark=0) drop the marker gap and use a muted color */
   const legMarks = [18, 6, 18, 6, 0];
   const legTexts = [t('planner.legendTp'), t('planner.legendPp'), t('planner.legendColocate'), t('planner.legendDp'), t('planner.legendDpTitle')];
   const legX: number[] = [];
@@ -128,7 +113,7 @@ function TopologySvg({ groups, plan, cards, totalCards }: {
     legCursor += legMarks[i] + (legMarks[i] > 0 ? 4 : 0) + estTextW(legTexts[i], 9)
       + (i < legMarks.length - 1 ? 14 : 0);
   }
-  /* 画布宽下限并入图例单行总宽，窄画布不裁字（居中后两侧各留 8px） */
+  /* The minimum canvas width includes the legend's single-row width so narrow canvases do not clip text (8px margin on each side when centered) */
   const width = Math.max(
     Math.max(totalCards, 1) * (CARD_W + CARD_GAP) + labelW + 12,
     legCursor + 16,
@@ -136,11 +121,7 @@ function TopologySvg({ groups, plan, cards, totalCards }: {
   const rowH = CARD_H + 34;
   const height = rows.length * rowH + 26;
   return (
-    /*
-     * 固定像素渲染（width/height = viewBox 尺寸），不用 w-full 等比缩放：
-     * 缩放会让标注字随卡数变大变小（卡多缩成 5px 看不清、卡少被 minWidth
-     * 放大），固定后字永远是真实大小，宽了走容器的 overflow-x 滚动。
-     */
+    /* Fixed-pixel rendering (width/height = viewBox size) instead of w-full proportional scaling: scaling would grow/shrink labels with the card count (unreadable 5px with many cards, blown up by minWidth with few); fixed size keeps text at its real size, and wide content scrolls via the container's overflow-x. */
     <svg viewBox={`0 0 ${width} ${height}`} width={width} height={height}>
       {rows.map((row, r) => {
         const y = 14 + r * rowH;
@@ -152,8 +133,7 @@ function TopologySvg({ groups, plan, cards, totalCards }: {
         const engineWorld = row.vllm ? row.vllm.dp * row.vllm.tp * row.vllm.pp : 0;
         const tp = row.vllm ? row.vllm.tp : (spec?.tp ?? 1);
         const pp = row.vllm ? row.vllm.pp : (spec?.pp ?? 1);
-        /* 子组归属标注（对齐 DeviceMesh.from_sizes 的 rank 布局：tp 最内、cp 次之、
-         * dp/fsdp 再次、pp 最外）：每卡标 dp 副本号与 pp 段号；vllm 行仅标引擎实际占用的卡 */
+        /* Subgroup ownership labels (matching DeviceMesh.from_sizes rank layout: tp innermost, then cp, then dp/fsdp, pp outermost): each card shows its dp replica and pp stage; vllm rows only label cards the engine actually occupies */
         const cp = row.vllm ? 1 : (spec?.cp ?? 1);
         const dpTotal = row.vllm ? row.vllm.dp : (spec?.dp ?? 1) * (spec?.fsdp ?? 1);
         const engineLimit = row.vllm ? engineWorld : n;
@@ -179,7 +159,7 @@ function TopologySvg({ groups, plan, cards, totalCards }: {
               const sub = subOf(i);
               return (
                 <g key={i}>
-                  {/* DP 副本边界（虚竖线）：左右两卡分属不同数据并行副本，无互联 */}
+                  {/* DP replica boundary (dashed vertical line): the GPUs on each side belong to different data-parallel replicas with no interconnect */}
                   {dpTotal > 1 && i > 0 && i < engineLimit && i % (cp * tp) === 0 && (
                     <line x1={x - CARD_GAP / 2} y1={y - 8} x2={x - CARD_GAP / 2} y2={y + CARD_H + 8}
                       stroke="currentColor" strokeDasharray="3 3" strokeWidth={1} opacity={0.25} />
@@ -215,7 +195,7 @@ function TopologySvg({ groups, plan, cards, totalCards }: {
           </text>
         </g>
       )}
-      {/* 图例：单行整体水平居中（x 居中、y 贴底），各项按文案宽累积排布 */}
+      {/* Legend: a single row centered horizontally (x centered, y at the bottom), items laid out by accumulated text width */}
       <g transform={`translate(${(width - legCursor) / 2}, ${height - 14})`}>
         <line x1={legX[0]} y1={0} x2={legX[0] + legMarks[0]} y2={0} stroke="currentColor" strokeWidth={1.6} opacity={0.6} />
         <text x={legX[0] + legMarks[0] + 4} y={3} className="fill-muted-foreground" style={{ fontSize: 9 }}>{legTexts[0]}</text>
@@ -231,7 +211,6 @@ function TopologySvg({ groups, plan, cards, totalCards }: {
   );
 }
 
-/* ---------- 并行规划器弹窗 ---------- */
 
 export function ParallelPlanner({
   model,
@@ -244,11 +223,11 @@ export function ParallelPlanner({
   onPlanChange,
   cards,
   totalCards,
-  /* 显存估算输入（训练组口径） */
+  /* Memory estimation inputs (training group terms) */
   memory,
-  /* 卡池总量（派生卡数的预算上限）；缺省用 totalCards（非在线 RL 单组 = 卡池） */
+  /* Total card pool (budget cap for derived card counts); defaults to totalCards (non-online RL single group = card pool) */
   cardsPool,
-  /* 在线 RL 的放置值与确认写回：组卡数派生自 spec，确认时重写分段串 */
+  /* Online RL placement values and confirmed write-back: per-group card count derived from spec; the segment string is rewritten on confirm */
   placement,
   onPlacementCommit,
 }: {
@@ -257,7 +236,7 @@ export function ParallelPlanner({
   structureLoading: boolean;
   structureError: string | null;
   onFetchStructure: () => void;
-  /** 组清单（表单派生：算法/字段 → 训练/采样/教师/ref/orm…） */
+  /** Group list (derived from the form: algorithm/fields -> train/sample/teacher/ref/orm...) */
   groups: PlannerGroup[];
   plan: ParallelPlan;
   onPlanChange: (p: ParallelPlan) => void;
@@ -271,19 +250,19 @@ export function ParallelPlanner({
     gradCheckpoint: boolean;
     cardBytes: number;
     cardLabel: string;
-    /** 训练组每卡显存（按 spec 联动重算），由父组件传入或内部计算 */
+    /** Per-card memory of the training group (recomputed with the spec), passed in by the parent or computed internally */
     estimate: (spec: SpecDims, zero: number) => { perCard: number; weights: number; grads: number; optimizer: number; activations: number; ctx: number } | null;
   };
-  /** 卡池总量（预算约束）；缺省用 totalCards */
+  /** Total card pool (budget constraint); defaults to totalCards */
   cardsPool?: number;
-  /** 在线 RL 的放置值（确认时分段串由派生值重写）；缺省 = 非在线 RL */
+  /** Online RL placement values (the segment string is rewritten from derived values on confirm); default = non-online RL */
   placement?: RlPlacement;
-  /** 确认回调：将派生的分段串写回 rlPlacement.groups */
+  /** Confirm callback: writes the derived segment string back into rlPlacement.groups */
   onPlacementCommit?: (groups: string) => void;
 }) {
   const { t } = useT();
   const [open, setOpen] = useState(false);
-  /* 草稿态：开弹窗时快照 plan，所有调节只改草稿——确认才落盘，取消/关闭即还原 */
+  /* Draft state: plan is snapshotted when the dialog opens and all edits touch the draft only - confirm commits, cancel/close restores */
   const [draft, setDraft] = useState<ParallelPlan>(() => ({ ...plan, specs: { ...plan.specs }, vllmDims: { ...plan.vllmDims } }));
   const handleOpenChange = (next: boolean): void => {
     if (next) setDraft({ ...plan, specs: { ...plan.specs }, vllmDims: { ...plan.vllmDims } });
@@ -294,15 +273,14 @@ export function ParallelPlanner({
   }, [open, model, structure, structureLoading, structureError, onFetchStructure]);
 
   const pool = cardsPool ?? totalCards;
-  /* 生效组视图（自动 worldsize）：组卡数 = spec 的 rank 维乘积（specs 缺省 = 纯 DP，
-   * 卡数沿用组清单带来的分配）；采样组 disaggregated = 引擎 world，colocate 覆盖训练卡为 0 */
+  /* Effective group view (auto worldsize): group card count = product of the spec's rank dims (specs default = pure DP, keeping the allocation from the group list); sample group disaggregated = engine world, colocate overlaying training cards = 0 */
   const effGroups: PlannerGroup[] = groups.map((g) => {
     if (g.kind === 'vllm') {
       return g.cards === 0 ? g : { ...g, cards: draft.vllmDims.dp * draft.vllmDims.tp * draft.vllmDims.pp };
     }
     return { ...g, cards: specWorld(draft.specs[g.key] ?? defaultSpecFor(g.cards)) };
   });
-  /* 卡池预算：某组扩卡时其余组占用扣减后的余额（count>1 的组按每段算） */
+  /* Card pool budget: the remainder after subtracting other groups' usage when one group expands (count>1 groups counted per segment) */
   const othersCards = (g: PlannerGroup): number =>
     effGroups.filter((x) => x.key !== g.key).reduce((a, x) => a + x.cards * Math.max(1, x.count), 0);
   const groupBudget = (g: PlannerGroup): number =>
@@ -310,13 +288,13 @@ export function ParallelPlanner({
   const actorEffCards = effGroups.find((g) => g.key === 'model')?.cards ?? 0;
   const engineWorld = draft.vllmDims.dp * draft.vllmDims.tp * draft.vllmDims.pp;
   const colocateSampler = effGroups.some((g) => g.key === 'sampler' && g.cards === 0);
-  /* 超限（确认禁用）：合计超卡池；colocate 引擎 world 超训练组卡数（sampler_world ≤ nproc 硬约束） */
+  /* Over budget (confirm disabled): total exceeds the card pool; colocate engine world exceeds the training group's card count (hard constraint sampler_world <= nproc) */
   const totalEffCards = effGroups.reduce((a, g) => a + g.cards * Math.max(1, g.count), 0);
   const poolOverflow = totalEffCards > pool;
   const colocateOverflow = colocateSampler && engineWorld > actorEffCards;
   const canConfirm = !poolOverflow && !colocateOverflow;
 
-  /* 确认：草稿落盘（并行计划 + 派生分段串），关闭弹窗 */
+  /* Confirm: commit the draft (parallel plan + derived segment string) and close the dialog */
   const commit = (): void => {
     onPlanChange(draft);
     if (placement && onPlacementCommit) {
@@ -329,8 +307,7 @@ export function ParallelPlanner({
     const g = groups.find((x) => x.key === key);
     const prev = draft.specs[key] ?? defaultSpecFor(g?.cards ?? 1);
     const next = { ...prev, [dim]: v } as SpecDims;
-    /* 自动 worldsize：调非 dp 的 rank 维时 dp 自动吸收、组卡数不变；余数卡
-     * 放不下时不吸收（world 变大），交给卡池超限告警与确认门禁 */
+    /* Auto worldsize: when a non-dp rank dim changes, dp absorbs it and the group card count stays; leftover cards that do not fit are not absorbed (world grows), left to the pool over-budget warning and the confirm gate */
     const meta = DIM_TABLE.find((d) => d.key === dim);
     if (meta?.rank && dim !== 'dp') {
       const rest = specWorld({ ...next, dp: 1 });
@@ -341,7 +318,7 @@ export function ParallelPlanner({
   };
   const modelGroup = effGroups.find((g) => g.key === 'model');
   const modelSpec = draft.specs.model ?? defaultSpecFor(modelGroup?.cards ?? 1);
-  /* 显存：spec 映射（fsdp>1 ≈ ZeRO3 分片；cp 并入激活缩减） */
+  /* Memory: spec mapping (fsdp>1 ~ ZeRO3 sharding; cp folded into activation reduction) */
   const est = memory.estimate(modelSpec, draft.zero);
   const eff = efficiencyEstimate(modelSpec);
   const backend = draft.backend;
@@ -353,8 +330,7 @@ export function ParallelPlanner({
           <Cpu className="size-3.5" /> {t('planner.triggerLabel')}{groups.length > 1 ? t('planner.groupCountSuffix', { n: groups.length }) : ''}
         </Button>
       </DialogTrigger>
-      {/* sm: 变体必须显式覆盖（基类 sm:max-w-lg 与 max-w-* 不同断点，cn 不会互相顶掉），
-          否则桌面端弹窗被钉在 32rem 宽，内容撑破背景框 */}
+      {/* sm: variants must be overridden explicitly (base sm:max-w-lg and max-w-* are at different breakpoints, cn won't cancel them), otherwise the desktop dialog is pinned at 32rem wide and the content breaks out of the background */}
       <DialogContent className="max-h-[calc(100vh-4rem)] overflow-y-auto sm:max-w-6xl">
         <DialogHeader>
 <DialogTitle>
@@ -367,7 +343,7 @@ export function ParallelPlanner({
           </DialogDescription>
         </DialogHeader>
         <div className="space-y-4">
-          {/* 后端选择：词表与 flag 的分叉点 */}
+          {/* Backend selection: where the vocabulary and flags diverge */}
           <div className="flex flex-wrap items-center gap-3">
             <SegmentedControl
               value={backend}
@@ -385,23 +361,22 @@ export function ParallelPlanner({
             {backend === 'megatron' && <span className="text-amber-600 dark:text-amber-400 text-[11px]">{t('planner.megatronFlag')}</span>}
           </div>
 
-          {/* 主体两栏：左为组调节区、右为卡连接拓扑（窄屏退化为堆叠） */}
+          {/* Two-column body: group controls on the left, GPU interconnect topology on the right (stacked on narrow screens) */}
           <div className="grid gap-4 lg:grid-cols-2">
-            {/* 组清单：每组一块调节区 */}
+            {/* Group list: one control block per group */}
             <div className="min-w-0 space-y-2.5">
               {effGroups.map((g) => {
                 const spec = draft.specs[g.key] ?? defaultSpecFor(g.cards);
                 const flagText = g.kind === 'vllm'
                   ? `--vllm_data_parallel_size ${draft.vllmDims.dp}${draft.vllmDims.tp > 1 ? ` · --vllm_tensor_parallel_size ${draft.vllmDims.tp}` : ''}${draft.vllmDims.pp > 1 ? ` · --vllm_pipeline_parallel_size ${draft.vllmDims.pp}` : ''}`
                   : `--${g.flag} ${specToString(spec) ?? t('planner.specFlagDefault')}`;
-                /* transformers 只渲染可用维；megatron 全套但剔除 ul——ulysses 是
-                 * transformers 专有维（device_mesh 标注 transformers only），megatron 下是死维 */
+                /* transformers renders only available dims; megatron the full set minus ul - ulysses is transformers-only (device_mesh marks it transformers only) and a dead dim under megatron */
                 const dims = DIM_TABLE.filter((d) => (backend === 'megatron' ? d.key !== 'ul' : d.tf));
-                /* 派生卡数超限告警：该组占用 + 其余组占用 > 卡池 */
+                /* Derived card count over-budget warning: this group's usage + other groups' usage > card pool */
                 const overPool = g.cards * Math.max(1, g.count) + othersCards(g) > pool;
                 return (
                   <div key={g.key} className="border-border/60 rounded-lg border p-3" style={{ borderLeft: `3px solid ${g.color}` }}>
-                    {/* 头部单行自适应：左为组名 + 卡数 + 说明，右侧 flag 预览（超长截断、悬停看全文） */}
+                    {/* One-row header: group name + GPU count + description on the left, flag preview on the right (truncated when long, full text on hover) */}
                     <div className="flex min-w-0 flex-wrap items-baseline justify-between gap-x-3 gap-y-1">
                       <div className="flex min-w-0 flex-wrap items-baseline gap-x-2 gap-y-0.5">
                         <span className="text-[13px] font-semibold">{t(g.label)}{g.count > 1 && <span className="text-muted-foreground font-normal"> ×{g.count}</span>}</span>
@@ -414,7 +389,7 @@ export function ParallelPlanner({
                     {g.kind === 'vllm' ? (
                       <>
                         <div className="mt-2 grid grid-cols-3 gap-x-3">
-                          {/* dp = 副本数即段宽：colocate 受训练组卡数硬约束，独立分片受卡池预算 */}
+                          {/* dp = replica count, i.e. stage width: colocate is hard-bound by the training group's GPU count, standalone sharding by the GPU pool budget */}
                           <DimStepper label={t('planner.dpLabel')} value={draft.vllmDims.dp}
                             max={g.cards === 0
                               ? Math.max(1, Math.floor(actorEffCards / Math.max(1, draft.vllmDims.tp * draft.vllmDims.pp)))
@@ -463,7 +438,7 @@ export function ParallelPlanner({
               {effGroups.length === 0 && <p className="text-muted-foreground text-sm">{t('planner.emptyGroups')}</p>}
             </div>
 
-            {/* SVG 卡连接拓扑（容器内横向滚动，minWidth 不再撑破弹窗背景）：吃派生视图与草稿 */}
+            {/* SVG GPU interconnect topology (horizontal scroll in the container, minWidth no longer breaks the dialog background): takes the derived view and the draft */}
             <div className="min-w-0">
               <div className="text-muted-foreground mb-1 text-[11px] font-medium tracking-[0.08em] uppercase">{t('planner.topologyTitle')}</div>
               <div className="bg-muted/30 overflow-x-auto rounded-lg border p-2">
@@ -472,7 +447,7 @@ export function ParallelPlanner({
             </div>
           </div>
 
-          {/* 显存与效率 */}
+          {/* VRAM and efficiency */}
           <div className="grid gap-4 sm:grid-cols-2">
             <div>
               <div className="text-muted-foreground mb-1 text-[11px] font-medium tracking-[0.08em] uppercase">{t('planner.memTitle')}</div>
@@ -520,7 +495,7 @@ export function ParallelPlanner({
             </div>
           </div>
 
-          {/* 确认 / 取消：草稿落盘或还原（Esc / 右上角关闭同取消） */}
+          {/* Confirm / cancel: persist the draft or restore (Esc / top-right close behave as cancel) */}
           <div className="border-border/60 flex items-center justify-end gap-2 border-t pt-3">
             {poolOverflow && <p className="text-destructive mr-auto text-[11px] font-medium">{t('planner.poolOverflow', { total: totalEffCards, pool })}</p>}
             <Button variant="outline" size="sm" onClick={() => setOpen(false)}>{t('planner.cancelBtn')}</Button>

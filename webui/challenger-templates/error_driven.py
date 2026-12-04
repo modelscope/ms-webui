@@ -1,8 +1,9 @@
+# Copyright (c) ModelScope Contributors. All rights reserved.
 """
 name: error_driven
-desc: 失败案例驱动的数据增强——从评测失败样本生成针对性新训练数据（课程学习式迭代）
-usage: python error_driven.py --train-data <训练jsonl> --failures <失败案例jsonl> --out <新版本目录> [--strategy rewrite|paraphrase|scaffold] [--factor 2]
-guards: 评测集隔离（--eval-root 声明的评测目录，任何输入路径落在里面直接拒绝）；输出必须是不存在的新目录；行级 schema 校验 + 去重
+desc: failure-driven data augmentation - generate targeted training rows from eval failures (curriculum-style iteration)
+usage: python error_driven.py --train-data <train jsonl> --failures <failure jsonl> --out <new version dir> [--strategy rewrite|paraphrase|scaffold] [--factor 2]
+guards: eval-set isolation (inputs under --eval-root are rejected); output must be a fresh directory; row schema check + dedup
 """
 
 import argparse
@@ -17,7 +18,7 @@ def fail(msg: str) -> None:
 
 
 def guard_paths(paths: list, eval_root: str) -> None:
-    """评测集冻结：任何输入落在评测目录内直接拒绝（realpath 防符号链接绕过）。"""
+    """Reject inputs inside the frozen eval directory (realpath blocks symlink escapes)."""
     if not eval_root:
         return
     root = os.path.realpath(eval_root)
@@ -37,7 +38,7 @@ def load_jsonl(path: str) -> list:
 
 
 def valid_row(row: dict) -> bool:
-    """messages 形态的行级 schema 校验：非空 {role, content} 列表。"""
+    """Row schema check: non-empty list of {role, content} messages."""
     msgs = row.get("messages")
     return (
         isinstance(msgs, list)
@@ -60,11 +61,11 @@ def main() -> None:
     ap.add_argument("--eval-root", default="", help="冻结评测集目录（给了它，任何输入落在里面直接拒绝）")
     args = ap.parse_args()
 
-    # 护栏 1：输出必须是不存在的新目录（不覆盖任何旧版本）
+    # Guard 1: output must be a fresh directory (never overwrite a version).
     if os.path.exists(args.out):
         fail(f"输出目录已存在: {args.out}（数据版本只增不改，换一个新的版本目录名）")
 
-    # 护栏 2：评测集冻结——输入不得落在评测目录里
+    # Guard 2: inputs must stay outside the frozen eval directory.
     guard_paths([args.train_data, args.failures], args.eval_root)
     train_rows = load_jsonl(args.train_data)
     failure_rows = load_jsonl(args.failures)
@@ -77,15 +78,12 @@ def main() -> None:
             seen_keys.add(key)
             out_rows.append(row)
 
-    """
-    生成逻辑的接缝：模板内只做确定性的「结构级」增强（去重、失败案例回灌为
-    新训练行、按 strategy 组织示范轮）。语义级改写需要模型参与时，请在
-    workspace 副本里继承本组件、替换 generate_variants()，护栏函数
-    （guard_paths / valid_row / 新目录强制）不要动。
-    """
+    # Extension seam: this template only does deterministic structural augmentation.
+    # For model-driven rewriting, subclass in a workspace copy and override
+    # generate_variants(); keep the guards (guard_paths / valid_row / fresh-dir) intact.
 
     def failure_to_row(f: dict) -> dict:
-        """失败案例 → 一条训练行。期望答案成为 assistant 轮（教模型做对）。"""
+        """Failure case -> training row; the expected answer becomes the assistant turn."""
         question = f.get("question") or f.get("query") or f.get("prompt") or ""
         expected = f.get("expected") or f.get("answer") or f.get("ground_truth") or ""
         if not question or not expected:
@@ -97,7 +95,7 @@ def main() -> None:
         return {"messages": msgs}
 
     def generate_variants(row: dict) -> list:
-        """确定性变体：默认策略只回灌原行（占位接缝，见上方说明）。"""
+        """Deterministic placeholder: returns the row unchanged (extension seam above)."""
         return [row]
 
     for f in failure_rows:

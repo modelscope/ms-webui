@@ -1,4 +1,6 @@
-/** 训练创建页的预检：右侧可训练结构 + 数据集前 N 条预览弹窗。 */
+// Copyright (c) ModelScope Contributors. All rights reserved.
+
+/** Preflight for the training creation page: trainable structure on the right + a modal previewing the first N dataset rows. */
 import { useEffect, useMemo, useState } from 'react';
 import { Loader2, Table2 } from 'lucide-react';
 import { Button } from '@/components/ui/button';
@@ -79,7 +81,7 @@ function useInspectionNode(
       params: [
         { label: 'model', value: model, ptype: 'str' },
         { label: 'train_type', value: tuner, ptype: 'str' },
-        /* registry 的 backend 词表是 hf|megatron：UI 侧的 transformers 在这里折回 hf */
+        /* registry's backend vocabulary is hf|megatron: the UI's transformers is folded back to hf here */
         { label: 'backend', value: backend === 'megatron' ? 'megatron' : 'hf', ptype: 'str' },
         { label: 'parallel_spec', value: JSON.stringify(parallel), ptype: 'dict' },
         { label: 'model_config', value: JSON.stringify(modelConfig), ptype: 'dict' },
@@ -124,7 +126,7 @@ export function StructurePanel({
   );
 }
 
-/* ---------- 数据集前 N 条预览弹窗 ---------- */
+/* ---------- Dataset first-N-rows preview modal ---------- */
 
 function RowMessages({ messages }: { messages: Array<{ role?: string; content?: unknown }> }) {
   return (

@@ -1,53 +1,42 @@
-/**
- * 模型配置与对话的后端客户端。
- *
- * 后端是 vite dev server 里的 swift-api 中间件（见 vite.config.ts）：
- * 配置存在运行机器的 ~/.trainbench/models.json（TRAINBENCH_HOME 可覆盖根路径），
- * key 只在服务端出现——列表接口返回掩码，聊天走服务端转发。
- */
+// Copyright (c) ModelScope Contributors. All rights reserved.
+
+/** Backend client for model config and chat. The backend is the swift-api middleware in the vite dev server (see vite.config.ts): config lives in ~/.trainbench/models.json on the running machine (TRAINBENCH_HOME overrides the root); keys only exist server-side: the list endpoint returns masks and chat is relayed by the server. */
 
 import { apiBase } from './base';
 import { tStatic } from '../i18n/static';
 
-/** 模型连接配置。apiKey 在前端侧永远是掩码或空串 */
+/** Model connection config. apiKey is always a mask or empty string on the frontend */
 export interface ModelConfig {
-  /** 用户起的名字，同时是对话请求里 model 字段的取值 */
+  /** User-chosen name, also the value of the model field in chat requests */
   id: string;
-  /** OpenAI 兼容服务的根地址，如 https://api.openai.com/v1 */
+  /** Root URL of an OpenAI-compatible service, e.g. https://api.openai.com/v1 */
   baseUrl: string;
   apiKey?: string;
-  /** 远端真实模型名 */
+  /** Real remote model name */
   model: string;
   note?: string;
-  /** 本地部署类条目的探活结果（仅 note='swift 部署' 时后端才探测）；远端 API 不探 */
+  /** Liveness probe result for local deploy entries (backend probes only entries whose note marks a swift deploy); remote APIs are not probed */
   alive?: boolean;
 }
 
 export interface ChatMessage {
   role: 'system' | 'user' | 'assistant' | 'tool';
   content: string;
-  /**
-   * user 消息的图片附件（data URL）。发请求时转成 OpenAI 多模态 content
-   * 数组的 image_url 部分；渲染层直接当 <img> src 用。
-   */
+  /** Image attachments of a user message (data URLs). Turned into the image_url part of OpenAI multimodal content arrays on request; the render layer uses them directly as <img> src. */
   images?: string[];
-  /** 思维链。仅 assistant 消息；非思考模型没有这个字段 */
+  /** Chain of thought. Assistant messages only; absent for non-thinking models */
   reasoning?: string;
-  /** 联网搜索的来源清单。仅 user 消息；发送时开了搜索且拿到结果才有 */
+  /** Web search source list. User messages only; present only when search was enabled and returned results */
   sources?: { title: string; url: string }[];
-  /** assistant 消息发起的工具调用（简化形状，发请求时转 OpenAI 三层壳） */
+  /** Tool calls initiated by an assistant message (simplified shape, converted to the OpenAI three-level shell on request) */
   toolCalls?: ToolCall[];
-  /** role='tool' 的结果消息对应的调用 id */
+  /** Call id of the role='tool' result message */
   toolCallId?: string;
-  /**
-   * 非致命提示（单回合上下文截短等）。仅 assistant 消息；渲染层展示用。
-   * 发请求时 toOpenAiShape 不携带——提示若拼进正文会留在历史里被模型复读，
-   * 复读又落盘，形成自我放大的通知循环。
-   */
+  /** Non-fatal notices (single-turn context truncation etc.). Assistant messages only; display only. toOpenAiShape does not carry them: a notice folded into the content would persist in history, be repeated by the model, and be persisted again, forming a self-amplifying loop. */
   notice?: string;
 }
 
-/** 一次工具调用。arguments 是 JSON 字符串（参数值统一为字符串） */
+/** One tool call. arguments is a JSON string (parameter values are all strings) */
 export interface ToolCall {
   id: string;
   name: string;
@@ -72,15 +61,11 @@ export async function saveModel(config: ModelConfig): Promise<void> {
 
 export async function deleteModel(id: string): Promise<void> {
   const res = await fetch(`${apiBase()}/api/models?id=${encodeURIComponent(id)}`, { method: 'DELETE' });
-  // 服务端拒绝文案要透传（如活部署 409「请先在部署页停止」），与 saveModel 同口径
+  // Pass the server's rejection message through (e.g. 409 for a live deploy), same convention as saveModel
   if (!res.ok) throw new Error((await res.json()).error ?? tStatic('api.deleteFailed', { status: res.status }));
 }
 
-/*
- * 首页默认模型清单（GET /api/ms-models）：服务端 PUT dolphin 选出
- * DeepSeek/Kimi/Qwen 各排最前一条，default 是整体最前那条。dolphin 不可达
- * 或无家族匹配时服务端返回空清单（不注入写死模型），前端合并不出额外条目。
- */
+/* Home default model list (GET /api/ms-models): the server PUTs to dolphin, which picks the top-ranked entry of each of DeepSeek/Kimi/Qwen; default is the overall top one. When dolphin is unreachable or no family matches, the server returns an empty list (no hard-coded models injected) and the frontend merges nothing extra. */
 export interface MsDefaultModels {
   models: { model: string; label: string }[];
   default: string;
@@ -92,14 +77,10 @@ export async function listMsModels(): Promise<MsDefaultModels> {
   return (await res.json()) as MsDefaultModels;
 }
 
-/** MS 推理服务 base（默认清单条目与用户手动条目的归属判定依据） */
+/** MS inference service base (used to decide ownership of default-list entries and manually added entries) */
 const MS_INFERENCE_URL = 'https://api-inference.modelscope.cn/v1';
 
-/**
- * 默认清单与 models.json 条目的下拉合并：MS 热度条目前置；用户在模型配置页
- * 手动添加的 MS 推理条目（baseUrl 指向 api-inference）与热度条目按远端模型名
- * 去重——重合的只保留热度条目一次，不重合的照常出现在后面（3+n）。
- */
+/** Merge the default list with models.json entries for the dropdown: MS popular entries first; MS inference entries manually added on the model config page (baseUrl pointing to api-inference) are deduped against popular entries by remote model name: overlaps keep the popular entry once, non-overlaps follow as usual (3+n). */
 export function mergeMsModels(ms: MsDefaultModels | null, configs: ModelConfig[]): ModelConfig[] {
   const msConfigs: ModelConfig[] = (ms?.models ?? []).map((m) => ({
     id: m.model,
@@ -118,27 +99,15 @@ export function mergeMsModels(ms: MsDefaultModels | null, configs: ModelConfig[]
   return [...msConfigs, ...deduped];
 }
 
-/**
- * 把思维链从正文流里拆出来（Qwen3 系思考模型）。
- *
- * 流形态是「思维链 → </think> → 正文」：开标签 <think> 常由 prompt 侧隐式提供、
- * 在 delta 流里看不到，闭标签 </think> 一定在正文之前，因此 content 流的初始
- * 模式是「思考中」，见到闭标签（或显式出现的开标签 <think>）才切到正文，标签
- * 本身被吞掉不进任何一桶。标签可能跨 SSE chunk 断开，所以结尾处「可能是半个
- * 标签」的文本先扣住，等下一个 chunk 拼上再判。
- *
- * 非思考模型的整条流没有任何标签——它的正文会被初始模式误入思考桶，finish()
- * 里兜底提回正文。服务端若已在 delta 里给出独立的 reasoning_content 字段
- * （拆分后的新形态），content 直接透传，本类不再自作主张。
- */
+/** Splits chain-of-thought out of the content stream (Qwen3-style thinking models). Stream shape is think -> think-end -> content: the open tag is usually implicit from the prompt and not visible in deltas, while the closing tag always precedes content, so content starts in "thinking" mode and switches on the closing tag (or an explicit open tag); tags themselves are swallowed. Tags may straddle SSE chunks, so a trailing partial tag is held until the next chunk. Non-thinking models have no tags, so their whole content lands in the think bucket until finish() moves it back. If the server already emits a separate reasoning_content delta field, content passes through untouched. */
 const THINK_OPEN = '<think>';
 const THINK_CLOSE = '</think>';
 
-/** 一段 delta 拆分后的两个出口，空串表示本段没有该通道的内容 */
+/** The two outputs of one split delta; empty string = nothing on that channel in this chunk */
 export interface DeltaParts {
   content: string;
   reasoning: string;
-  /** 本段从正文流里拆出的完整工具调用 */
+  /** Complete tool calls split out of the content stream in this chunk */
   toolCalls?: ToolCall[];
 }
 
@@ -157,12 +126,12 @@ class ThinkSplitter {
     let content = '';
     let reasoning = '';
     for (;;) {
-      /* 两种标签谁先出现处理谁：开标签进入思考态，闭标签切回正文态 */
+      /* Whichever tag comes first is handled: the open tag enters thinking, the closing tag returns to content */
       const openAt = buf.indexOf(THINK_OPEN);
       const closeAt = buf.indexOf(THINK_CLOSE);
       const at = openAt >= 0 && (closeAt < 0 || openAt < closeAt) ? openAt : closeAt;
       if (at < 0) {
-        /* 没有完整标签：结尾若是任一标签的前缀，扣住等下个 chunk，其余照常输出 */
+        /* No complete tag: hold the tail if it is a prefix of either tag until the next chunk; emit the rest */
         let hold = 0;
         for (let n = Math.min(THINK_CLOSE.length - 1, buf.length); n > 0; n--) {
           const tail = buf.slice(buf.length - n);
@@ -187,7 +156,7 @@ class ThinkSplitter {
     }
   }
 
-  /** 流结束：扣住的尾巴不再可能成为完整标签，按当前模式直接冲出（不能再走 feed，它会再扣一次） */
+  /** Stream end: the held tail can no longer become a complete tag; flush it per the current mode (not via feed, which would hold it again) */
   finish(): DeltaParts {
     const text = this.pending;
     this.pending = '';
@@ -197,17 +166,7 @@ class ThinkSplitter {
   }
 }
 
-/*
- * 工具调用块拆分器：与 ThinkSplitter 串联，只消费它拆出的 content 通道。
- *
- * 部署网关会把请求里的 tools 渲染进模板，但 vLLM 侧没开 auto tool choice，
- * 模型把调用以 Qwen 原生形态直接写进正文：一对 tool_call 标签包住「函数名
- * 标签 + 若干参数标签对」，其后才是（通常为空的）收尾正文；流的末尾偶尔
- * 混入 eos 字面量，一并剥掉。块可能跨 SSE chunk 断开：未闭合时先攒着，
- * 正文结尾若可能是半个 tool_call 开标签或半个 eos 字面量也扣住等下个 chunk。
- * 标签字面量用码点拼出而不是直接写进源码——它们在本仓的编辑链路里会被
- * 静默转写成别的字符（有实测教训），拼出来的是唯一可信来源。
- */
+/* Tool call block splitter: chained after ThinkSplitter, consuming only its content channel. The deploy gateway renders request tools into the template, but vLLM has no auto tool choice enabled, so the model writes calls in Qwen native form directly into content: a tool_call tag pair wrapping a function-name tag plus parameter tag pairs, then the (usually empty) trailing content; an eos literal occasionally slips in at stream end and is stripped too. Blocks may straddle SSE chunks: unclosed blocks are buffered, and a content tail that could be half an opening tool_call tag or half an eos literal is held for the next chunk. Tag literals are assembled from code points instead of being written into source: this repo's edit pipeline silently rewrites them, so the assembled ones are the only trusted source. */
 const CODE = (...codes: number[]) => String.fromCharCode(...codes);
 const TOOL_OPEN = CODE(60, 116, 111, 111, 108, 95, 99, 97, 108, 108, 62);
 const TOOL_CLOSE = CODE(60, 47, 116, 111, 111, 108, 95, 99, 97, 108, 108, 62);
@@ -227,7 +186,7 @@ class ToolCallSplitter {
     else this.buf += text;
     const toolCalls: ToolCall[] = [];
     let content = '';
-    /* 存量块：收齐闭标签才产出调用，块后文本接回正文缓冲 */
+    /* Pending block: emit the call once the closing tag arrives; text after the block returns to the content buffer */
     if (this.block !== null) {
       const close = this.block.indexOf(TOOL_CLOSE);
       if (close < 0) return { content };
@@ -263,7 +222,7 @@ class ToolCallSplitter {
       this.buf = '';
       const close = after.indexOf(TOOL_CLOSE);
       if (close >= 0) {
-        /* 单个 chunk 里块已完整：就地解析，剩余文本继续扫 */
+        /* Block complete within one chunk: parse in place and keep scanning the remaining text */
         const inner = after.slice(0, close);
         this.buf = after.slice(close + TOOL_CLOSE.length);
         const call = this.parseBlock(inner);
@@ -275,7 +234,7 @@ class ToolCallSplitter {
     }
   }
 
-  /** 流结束：扣住的半标签尾巴按正文冲出；未闭合的块不会再完整，丢弃 */
+  /** Stream end: flush the held partial-tag tail as content; an unclosed block will never complete, so drop it */
   finish(): string {
     const text = this.buf;
     this.buf = '';
@@ -317,7 +276,7 @@ class ToolCallSplitter {
   }
 }
 
-/** turns 里的简化消息形状 → OpenAI 请求体形状（tool 结果消息与带调用的 assistant 消息） */
+/** Simplified message shape in turns -> OpenAI request body shape (tool result messages and assistant messages with calls) */
 function toOpenAiShape(m: ChatMessage) {
   if (m.role === 'tool') {
     return { role: 'tool', tool_call_id: m.toolCallId, content: m.content };
@@ -333,10 +292,7 @@ function toOpenAiShape(m: ChatMessage) {
       })),
     };
   }
-  /*
-   * 带图片的 user 消息转 OpenAI 多模态形状：content 从字符串变成
-   * text + image_url 的分段数组，多模态模型按序消费。
-   */
+  /* User messages with images become OpenAI multimodal shape: content turns from a string into a text + image_url segment array consumed in order by multimodal models. */
   if (m.role === 'user' && m.images?.length) {
     return {
       role: 'user',
@@ -349,25 +305,7 @@ function toOpenAiShape(m: ChatMessage) {
   return { role: m.role, content: m.content };
 }
 
-/**
- * 流式对话：POST /api/chat/completions（标准 OpenAI 协议，SSE）。
- * 每个 delta 触发一次 onDelta（已拆分 content / reasoning / toolCalls）；结束时
- * 若有错误文本则调 onError。options 里的采样参数是 OpenAI 标准字段，随请求透传；
- * tools 传了则同时透传（部署网关会渲染进模板）。返回本次流里模型发起的全部
- * 工具调用与最终 finish_reason——空 toolCalls 不再等价于「自然结束」：
- * finish_reason="length" 表示回复被 max_tokens 截断（思维链与正文共享预算，
- * 思考吃光预算时正文一个字都不出），调用方必须据此区分终轮与截断。
- *
- * apiKey 是展览形态的会话通道：服务端对不在 models.json 里的默认模型按
- * x-swift-api-key 头鉴权（token 只活在浏览器内存）。正常模式不传，行为不变。
- * signal 是停止键的通道：中止时 fetch/read 抛 AbortError，这里吞掉并冲出
- * 拆分器已扣住的尾巴后正常返回——已收到的增量不丢，调用方无须区分被停
- * 还是自然结束。
- *
- * 请求建立失败（网络拒绝）与上游 5xx 各重试一次（800ms 退避）：瞬时抖动
- * 不至于报废整轮对话。流已经开始后的中断不重试——增量已发给调用方，
- * 重放会让内容重复。
- */
+/** Streaming chat: POST /api/chat/completions (standard OpenAI protocol, SSE). onDelta fires per delta (split content / reasoning / toolCalls); onError fires on error text at the end. Sampling options are standard OpenAI fields passed through, and tools are passed through too (the deploy gateway renders them into the template). Returns all tool calls made by the model in this stream and the final finish_reason: empty toolCalls no longer means natural end; finish_reason="length" means the reply was cut by max_tokens (chain-of-thought and content share the budget, and content gets nothing when thinking eats it all), so callers must distinguish final turn from truncation. apiKey is the session channel for demo mode: the server authenticates default models absent from models.json via the x-swift-api-key header (the token lives only in browser memory); omit it in normal mode, behavior unchanged. signal is the stop channel: on abort fetch/read throws AbortError, swallowed here; the tails held by the splitters are flushed and the call returns normally, so received deltas are kept and callers need not distinguish stop from natural end. A failed request (network refusal) and an upstream 5xx each retry once (800ms backoff); an interruption after the stream started is not retried, since replaying would duplicate deltas already delivered. */
 export async function streamChat(
   modelId: string,
   messages: ChatMessage[],
@@ -381,14 +319,7 @@ export async function streamChat(
     signal?: AbortSignal;
   },
 ): Promise<{ toolCalls: ToolCall[]; finishReason?: string }> {
-  /*
-   * 停滞看门狗：上游黑洞（连接建立后既不回响应头、也不发任何字节、也不断开）时，
-   * fetch/read 会无限挂起且无任何报错——界面只剩无限转圈。两档超时：响应头迟迟
-   * 不到（正常 SSE 秒级就该出头）；流中途长时间零字节（思考型模型的增量是持续
-   * 流出的，长时间静默只可能是链路死了）。触发即 abort 连接并显式抛错，由错误
-   * 卡片提示重发。与停止键共用 abort 通道，用 stalled 标记区分「用户主动停
-   * （静默返回已收增量）」与「超时（冲出尾巴后报错）」两种中止。
-   */
+  /* Stall watchdog: an upstream black hole (after connect: no response headers, no bytes, no disconnect) hangs fetch/read forever without any error, leaving the UI spinning. Two timeouts: headers not arriving (normal SSE returns them within seconds) and a long zero-byte stretch mid-stream (thinking models stream deltas continuously, so long silence means the link is dead). On trigger, abort the connection and throw explicitly so the error card prompts a resend. Shares the abort channel with the stop button; the stalled flag distinguishes user stop (silent return with received deltas) from timeout (flush then throw). */
   const HEADERS_STALL_MS = 120_000;
   const CHUNK_STALL_MS = 300_000;
   const ac = new AbortController();
@@ -433,7 +364,7 @@ export async function streamChat(
     } catch (e) {
       if ((e as { name?: string })?.name === 'AbortError') throw e;
       await new Promise((r) => setTimeout(r, 800));
-      /* 重试再失败就让它抛——上层渲染错误卡片 */
+      /* If the retry fails too, let it throw; the upper layer renders the error card */
       armStall(HEADERS_STALL_MS, 'headers');
       res = await doPost();
     }
@@ -443,8 +374,7 @@ export async function streamChat(
       res = await doPost();
     }
   } catch (e) {
-    /* 看门狗触发的中止转为显式超时错误（黑洞请求不会在 800ms 内自愈，不做重试）；
-     * 用户主动停保持原语义——AbortError 原样上抛，调用方静默收尾 */
+    /* A watchdog abort becomes an explicit timeout error (black-hole requests do not self-heal in 800ms, so no retry); a user stop keeps the original semantics: AbortError propagates as is and the caller wraps up silently */
     if ((e as { name?: string })?.name === 'AbortError' && stalled) throw stallError();
     throw e;
   } finally {
@@ -458,27 +388,15 @@ export async function streamChat(
   const splitter = new ThinkSplitter();
   const toolSplitter = new ToolCallSplitter();
   const toolCalls: ToolCall[] = [];
-  /* 终轮判定信号：流里最后一个非空 finish_reason（stop / length / tool_calls…） */
+  /* Final-turn signal: the last non-empty finish_reason in the stream (stop / length / tool_calls...) */
   let finishReason: string | undefined;
-  /*
-   * OpenAI 标准流式工具调用通道：delta.tool_calls[] 按 index 定位调用，
-   * id 与 function.name 在首片出现、arguments 逐片追加。远端 OpenAI 兼容
-   * API（如 api-inference）走这条通道；本地部署网关把调用以 Qwen 原生
-   * 标签写进 content 由 ToolCallSplitter 拆——两条通道并存，同一条流里
-   * 通常只有其一生效，都解析也不会重复（不同通道不同出处）。
-   */
+  /* Standard OpenAI streaming tool call channel: delta.tool_calls[] are keyed by index, id and function.name arrive in the first piece, arguments are appended piece by piece. Remote OpenAI-compatible APIs (e.g. api-inference) use this channel; the local deploy gateway writes calls as Qwen native tags into content for ToolCallSplitter. Both channels coexist, usually only one is active per stream, and parsing both does not duplicate (different sources). */
   const stdCalls = new Map<number, { id: string; name: string; args: string }>();
   const reader = res.body.getReader();
   const decoder = new TextDecoder();
   let buffer = '';
   let done = false;
-  /*
-   * 心跳免疫的流内看门狗：deadline 只被携带 data: 行的字节推进——SSE 保活
-   * 注释（": ping" 这类帧）不算进展。否则上游内容发完后不发 [DONE]、光靠
-   * 心跳保活，能把一轮无限期挂住：界面停在流式态、脚本/研究的唤醒续跑被
-   * 发送守卫静默堵死（隔夜停摆的形态）。用 includes 而非逐行前缀判断：
-   * 跨 chunk 撕开的 data 行，其 "data:" 前缀必在先到的半片里。
-   */
+  /* Heartbeat-immune in-stream watchdog: the deadline only advances on bytes carrying data: lines; SSE keep-alive comment frames (": ping") do not count. Otherwise an upstream that finished its content but never sends [DONE], kept alive by heartbeats, can hang a turn forever: the UI stays in streaming state and script/research wakeup continuation is silently blocked by the send guard (the overnight-stall shape). uses includes instead of per-line prefix checks: for a data line torn across chunks, its "data:" prefix is in the earlier half. */
   let dataDeadline = Date.now() + CHUNK_STALL_MS;
   try {
     for (; !done;) {
@@ -488,13 +406,12 @@ export async function streamChat(
       done = r.done;
       if (r.value) {
         const text = decoder.decode(r.value, { stream: true });
-        /* 续片也算进展：缓冲里未完结的半行若以 data: 开头，本片是同一事件
-         * 的续体（超长单事件的后续分片不含前缀字样，勿误判成心跳） */
+        /* A continuation piece also counts as progress: if the unfinished half line in the buffer starts with data:, this piece continues the same event (later pieces of an overlong event carry no prefix; do not mistake them for heartbeats) */
         const midDataEvent = /^data:/.test(buffer);
         if (text.includes('data:') || midDataEvent) dataDeadline = Date.now() + CHUNK_STALL_MS;
         buffer += text;
       }
-      // SSE 事件以空行分隔；行内可能是 data: / 注释 / 空行
+      // SSE events are separated by blank lines; a line may be data: / a comment / blank
       const events = buffer.split('\n');
       buffer = events.pop() ?? '';
       for (const line of events) {
@@ -505,18 +422,16 @@ export async function streamChat(
           done = true;
           break;
         }
-        /* parse 单独包：下面的裸 catch 只容「半个 JSON」，业务错误（上游
-         * 错误 chunk）若也在同一 try 里抛会被它吞掉，修复变 no-op */
+        /* parse gets its own try: the bare catch below only tolerates "half a JSON"; a business error (upstream error chunk) thrown in the same try would be swallowed and the fix becomes a no-op */
         type Delta = { reasoning_content?: unknown; content?: unknown; tool_calls?: unknown };
         let chunk: { error?: unknown; choices?: { finish_reason?: unknown; delta?: Delta }[] };
         try {
           chunk = JSON.parse(payload);
         } catch {
-          /* 半个 JSON 事件留在下一轮处理；非 JSON 的心跳行直接跳过 */
+          /* A half JSON event waits for the next round; non-JSON heartbeat lines are skipped */
           continue;
         }
-        /* OpenAI 形态的流式错误 chunk（上游模板/引擎错误经网关转成 {"error":{message,type}}）：
-         * 不在此抛出的话，它会因没有 choices 被当成空 chunk 静默吞掉，观感又是「空流」 */
+        /* OpenAI-shaped streaming error chunk (upstream template/engine errors are converted by the gateway to {"error":{message,type}}): if not thrown here, it has no choices, gets silently swallowed as an empty chunk, and looks like an "empty stream" */
         const errObj = chunk.error;
         if (errObj) {
           const msg = typeof errObj === 'object' && errObj !== null && 'message' in errObj
@@ -529,7 +444,7 @@ export async function streamChat(
         const delta: Delta = choice.delta ?? {};
         const reasoning = typeof delta.reasoning_content === 'string' ? delta.reasoning_content : '';
         const content = typeof delta.content === 'string' ? delta.content : '';
-        /* 标准通道分片拼装（缺 index 的退化流一律当第 0 个调用） */
+        /* Assembly of standard-channel pieces (degraded streams without index all count as call 0) */
         if (Array.isArray(delta.tool_calls)) {
           for (const tc of delta.tool_calls as {
             index?: number;
@@ -556,15 +471,12 @@ export async function streamChat(
       }
     }
   } catch (e) {
-    /* 停止键：read 在中止时抛 AbortError，已收增量随后面的收尾冲出，不丢 */
+    /* Stop button: read throws AbortError on abort; received deltas are flushed in the cleanup below and not lost */
     if ((e as { name?: string })?.name !== 'AbortError') throw e;
     done = true;
   }
   disarmStall();
-  /*
-   * 收尾：冲掉两个拆分器扣住的尾巴。Think 的尾巴先过一遍工具拆分器
-   * （可能携带半个块），工具拆分器最后冲出的正文按半标签尾巴处理。
-   */
+  /* Cleanup: flush the tails held by both splitters. The Think tail passes through the tool splitter first (it may carry half a block); the content finally flushed by the tool splitter is treated as a partial-tag tail. */
   const tail = splitter.finish();
   const tOut = toolSplitter.feed(tail.content);
   const tTail = toolSplitter.finish();
@@ -575,11 +487,7 @@ export async function streamChat(
     toolCalls.push(...tOut.toolCalls);
     onDelta({ content: '', reasoning: '', toolCalls: tOut.toolCalls });
   }
-  /*
-   * 标准通道的调用在流结束时装配：arguments 已随分片拼齐，缺 id 的补一个
-   * （回发时工具结果的 tool_call_id 要对得上）。有名字才算数——个别服务
-   * 会发只有 index 的空占位片。
-   */
+  /* Standard-channel calls are assembled at stream end: arguments are complete from the pieces, and a missing id is filled in (tool_result tool_call_id must match on echo). A call needs a name to count; some services emit empty placeholder pieces with only an index. */
   if (stdCalls.size) {
     const calls: ToolCall[] = [...stdCalls.entries()]
       .sort((a, b) => a[0] - b[0])
@@ -594,10 +502,7 @@ export async function streamChat(
       onDelta({ content: '', reasoning: '', toolCalls: calls });
     }
   }
-  /*
-   * 看门狗在流中途触发时：尾巴已冲出、已收增量不丢，但流本身是死的——
-   * 冲完尾巴再抛显式超时错误，让调用方渲染错误卡片提示重发。
-   */
+  /* When the watchdog fires mid-stream: the tail is flushed and received deltas are kept, but the stream is dead; flush, then throw an explicit timeout error so the caller renders the error card prompting a resend. */
   if (stalled) throw stallError();
   return { toolCalls, finishReason };
 }

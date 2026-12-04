@@ -1,18 +1,16 @@
-/**
- * 回合引擎的浏览器侧 client（单写者架构）：提交回合、订阅 SSE 增量、
- * 停止/删除/搬桶。回合执行体在 server——浏览器只是提交与观看，刷新或
- * 关闭页面不影响回合跑完，重连后靠单会话桶对账补齐错过的增量。
- */
+// Copyright (c) ModelScope Contributors. All rights reserved.
+
+/** Browser-side client of the turn engine (single-writer architecture): submit turns, subscribe to SSE deltas, stop/delete/move buckets. Turns execute on the server - the browser only submits and watches; refresh or close does not affect a running turn, and after reconnecting the single-conversation bucket reconciliation fills in missed deltas. */
 
 import { apiBase } from './base';
 import type { ChatMessage, ToolCall } from './models';
 
-/** 页面提交的动态工具定义（与 server/turnEngine.ts 的 PageToolSpec 同构；type-only 无法跨端共享，此处镜像） */
+/** Dynamic tool definition submitted by the page (isomorphic to PageToolSpec in server/turnEngine.ts; mirrored here because type-only cannot be shared across ends) */
 export interface PageToolSpec {
   name: string;
   description: string;
   parameters: Record<string, unknown>;
-  /** 重操作元数据：引擎先挂起审批（approvals.json 同一张卡），批准才上抛页面段 */
+  /** Heavy-operation metadata: the engine suspends for approval first (same card in approvals.json); the page segment is only raised after approval */
   approval?: { title: string; reason: string };
 }
 
@@ -20,43 +18,36 @@ export interface TurnSubmitPayload {
   text: string;
   models: string[];
   images?: string[];
-  /** 页面组装好的 system 块（persona/研究指引/联网说明等，按序注入） */
+  /** System blocks assembled by the page (persona / research guide / web-use notes, injected in order) */
   system: string[];
-  /** 工具注册表键名清单（引擎按名构建） */
+  /** Tool registry key names (the engine builds them by name) */
   tools: string[];
-  /*
-   * 页面动态工具（执行体在页面，引擎挂起上抛等回传）；仅单模型回合受理。
-   * search_models 等已入注册表，别在这里重复定义。
-   */
+  /* Page dynamic tools (executed in the page; the engine suspends and raises them to await the result); accepted only for single-model turns. Registry tools such as search_models must not be redefined here. */
   pageTools?: PageToolSpec[];
   title?: string;
   sampling?: { temperature?: number; topP?: number; maxTokens?: number };
-  /** 展览模式的会话 token（MS 默认模型；models.json 无 key 时必带） */
+  /** Session token for demo mode (MS default model; required when models.json has no key) */
   apiKey?: string;
-  /** 免审总闸（配置浮层）：引擎侧同语义放行该回合的一切审批 */
+  /** Master approval bypass (config popover): the engine skips all approvals for the turn with the same semantics */
   noApproval?: boolean;
-  /** 助手单流：历史存固定 '*' 桶（与模型无关，模型只是执行者）；首页对比不带 */
+  /** Assistant single stream: history is stored in the fixed '*' bucket (model-agnostic, the model is only the executor); not sent by the home-page comparison columns */
   singleStream?: boolean;
 }
 
-/** SSE 事件（与 server/turnEngine.ts 的 TurnEvent 同构；type-only 无法跨端共享，此处镜像） */
+/** SSE event (isomorphic to TurnEvent in server/turnEngine.ts; mirrored here because type-only cannot be shared across ends) */
 export interface TurnLiveEvent {
   type: 'sync' | 'turn-start' | 'user' | 'assistant-start' | 'delta' | 'assistant' | 'tool' | 'page-tool' | 'error' | 'turn-done';
   conv: string;
   model: string;
-  /** sync：当前在跑的列名 */
+  /** sync: names of the columns currently running */
   models?: string[];
   content?: string;
   reasoning?: string;
   toolCalls?: ToolCall[];
   message?: ChatMessage;
-  /*
-   * page-tool：引擎上抛的挂起工具调用（执行体在页面）。arguments 是参数
-   * JSON 串（create_link 例外，载荷是 CreatedLink 跳转意图对象）；页面执行
-   * 后 POST resolvePageTool 回传结果，回合续轮。
-   */
+  /* page-tool: a suspended tool call raised by the engine (executed in the page). arguments is a JSON string of parameters (except create_link, whose payload is a CreatedLink navigation-intent object); the page POSTs the result to resolvePageTool and the turn continues. */
   call?: { id: string; name: string; arguments: string };
-  /** page-tool：挂起回合的真实执行模型（单流会话切模型后回传仍按它路由） */
+  /** page-tool: the real executing model of the suspended turn (routing of the returned result still follows it after a model switch in single-stream conversations) */
   executor?: string;
   error?: string;
 }
@@ -75,20 +66,20 @@ export async function submitTurn(conv: string, payload: TurnSubmitPayload): Prom
   return (await res.json()) as { turnId: string };
 }
 
-/** 订阅回合增量；返回关闭函数（组件卸载/切会话时调用） */
+/** Subscribe to turn deltas; returns an unsubscribe function (call on unmount / conversation switch) */
 export function openTurnLive(conv: string, onEvent: (ev: TurnLiveEvent) => void): () => void {
   const es = new EventSource(`${apiBase()}/api/conv/${encodeURIComponent(conv)}/live`);
   es.onmessage = (e) => {
     try {
       onEvent(JSON.parse(e.data) as TurnLiveEvent);
     } catch {
-      /* 坏帧跳过：对账端点兜底 */
+      /* Skip bad frames; the reconcile endpoint is the fallback */
     }
   };
   return () => es.close();
 }
 
-/** 停止按钮：中止该列页面提交的在跑回合（唤醒回合不受影响） */
+/** Stop button: aborts the running turn submitted by this column (wakeup turns are unaffected) */
 export async function abortTurn(conv: string, model: string): Promise<void> {
   try {
     await fetch(`${apiBase()}/api/conv/${encodeURIComponent(conv)}/abort`, {
@@ -97,11 +88,11 @@ export async function abortTurn(conv: string, model: string): Promise<void> {
       body: JSON.stringify({ model }),
     });
   } catch {
-    /* 中止失败：回合自然结束，按钮态由 SSE 恢复 */
+    /* Abort failed: the turn ends on its own and SSE restores the button state */
   }
 }
 
-/** 单会话桶对账：回合完成/重连时轻量拉回（server 是唯一真相源；首页对比列用） */
+/** Single-conversation bucket reconciliation: lightweight pull on turn completion / reconnect (the server is the source of truth; used by home-page comparison columns) */
 export async function fetchConvBuckets(conv: string): Promise<Record<string, ChatMessage[]>> {
   try {
     const res = await fetch(`${apiBase()}/api/conv/${encodeURIComponent(conv)}`);
@@ -112,10 +103,7 @@ export async function fetchConvBuckets(conv: string): Promise<Record<string, Cha
   }
 }
 
-/**
- * 助手单流历史（与模型无关）：server 读 '*' 桶，旧分桶在端点侧一次性
- * 迁移合并。助手挂载/切会话/turn-done 对账都用它，不再按模型取桶。
- */
+/** Assistant single-stream history (model-agnostic): the server reads the '*' bucket; old per-model buckets are migrated and merged once on the endpoint side. Used for assistant mount / conversation switch / turn-done reconciliation; no per-model bucket fetch. */
 export async function fetchConvHistory(conv: string): Promise<ChatMessage[]> {
   try {
     const res = await fetch(`${apiBase()}/api/conv/${encodeURIComponent(conv)}/history`);
@@ -126,12 +114,7 @@ export async function fetchConvHistory(conv: string): Promise<ChatMessage[]> {
   }
 }
 
-/*
- * 页面工具回传面：页面执行完挂起工具（表单卡片应用、画布操作、跳转按钮）
- * 后把结果文本交回引擎续轮；失败静默（面板重开重放时重传）。挂起调用清单
- * 拉取用于挂载/重连恢复重放。model 语义 = 真实执行模型（executor）；
- * 引擎按 conv + callId 定位，单流会话切模型后仍可结算。
- */
+/* Page-tool result surface: after the page executes a suspended tool (form card apply, canvas operation, jump button) it hands the result text back to the engine to continue the turn; failures are silent (resent on panel replay). The pending-call list is fetched for mount/reconnect replay. model means the real executing model (executor); the engine locates the call by conv + callId, so it still settles after a model switch in single-stream conversations. */
 export async function resolvePageTool(conv: string, model: string, callId: string, result: string): Promise<boolean> {
   try {
     const res = await fetch(`${apiBase()}/api/conv/${encodeURIComponent(conv)}/page-tool`, {
@@ -159,16 +142,16 @@ export async function fetchPendingPageTools(
   }
 }
 
-/** 删除会话（server 侧 chats + 全部桶一起清） */
+/** Delete a conversation (server-side chats + all buckets are cleared together) */
 export async function deleteConv(conv: string): Promise<void> {
   try {
     await fetch(`${apiBase()}/api/conv/${encodeURIComponent(conv)}`, { method: 'DELETE' });
   } catch {
-    /* 删除失败：本地列表已清，server 残留下次删除再清 */
+    /* Delete failed: the local list is already cleared; the server leftover is cleaned up by the next delete */
   }
 }
 
-/** 切模型续聊（首页对比列用）：把桶搬到新模型（目标桶已有消息不动）；助手单流不需要 */
+/** Continue with a different model (home-page comparison columns): moves the bucket to the new model (existing messages in the target bucket are untouched); not needed for the assistant single stream */
 export async function moveConvBuckets(conv: string, from: string, to: string): Promise<void> {
   try {
     await fetch(`${apiBase()}/api/conv/${encodeURIComponent(conv)}/move`, {
@@ -177,6 +160,6 @@ export async function moveConvBuckets(conv: string, from: string, to: string): P
       body: JSON.stringify({ from, to }),
     });
   } catch {
-    /* 搬桶失败：新旧两列并存，历史可见不丢 */
+    /* Bucket move failed: old and new columns coexist, history stays visible */
   }
 }

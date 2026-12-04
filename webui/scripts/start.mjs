@@ -1,4 +1,6 @@
 #!/usr/bin/env node
+// Copyright (c) ModelScope Contributors. All rights reserved.
+
 // The `TrainBench` bin: environment gate, then the full vite server.
 //
 // The TrainBench's backend (train/eval/deploy executors, model config, the OpenAI proxy) lives in

@@ -1,3 +1,5 @@
+// Copyright (c) ModelScope Contributors. All rights reserved.
+
 import { useCallback, useEffect, useState } from 'react';
 import { TaskListPage } from '@/components/TaskListPage';
 import { MODULES } from '@/theme/modules';
@@ -7,7 +9,7 @@ import { mapTaskStatus, type TaskItem } from '@/mock/types';
 import { listEvals, renameEval, stopEval, type EvalTaskInfo } from '@/api/eval';
 import { useT, type MessageKey } from '@/i18n';
 
-/** 后端评测状态 -> 列表页任务状态；starting 也算运行中（正在启动链）；t 由调用方传入 */
+/** Backend evaluation status -> list page task status; starting also counts as running (launch chain in progress); t is passed by the caller */
 function toTaskItem(task: EvalTaskInfo, t: (key: MessageKey, vars?: Record<string, string | number>) => string): TaskItem {
   const status = mapTaskStatus(task.status);
   return {
@@ -21,11 +23,11 @@ function toTaskItem(task: EvalTaskInfo, t: (key: MessageKey, vars?: Record<strin
   };
 }
 
-/** 评测列表：真任务（vite 任务执行器逐集串行执行），2s 轮询。 */
+/** Evaluation list: real tasks (run serially per dataset by the vite task runner), polled every 2s */
 export function EvalListPage() {
   const { t } = useT();
   const [tasks, setTasks] = useState<TaskItem[]>([]);
-  /* 页面 AI 助手：任务管理工具（列出/停止/删除/重命名），入口在页头 Bot 按钮 */
+  /* Page AI assistant: task management tools (list/stop/delete/rename), opened from the header Bot button */
   const [assistantOpen, setAssistantOpen] = useState(false);
   const { settings } = useSettings();
 
@@ -33,7 +35,7 @@ export function EvalListPage() {
     try {
       setTasks((await listEvals()).map((x) => toTaskItem(x, t)));
     } catch {
-      /* 后端暂不可达时保持上一帧列表 */
+      /* Keep the previous list while the backend is unreachable */
     }
   }, [t]);
 

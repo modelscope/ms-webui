@@ -1,91 +1,53 @@
+// Copyright (c) ModelScope Contributors. All rights reserved.
+
 import { createContext, useCallback, useContext, useEffect, useMemo, useRef, useState } from 'react';
 import { migrateSystemPrompts, PRESET_SYSTEM_PROMPTS, type SystemPromptsState } from '@/store/systemPrompts';
 import { defaultColorSchemes, normalizeColorSchemes, type ColorSchemes } from '@/theme/palettes';
 
-/**
- * 全局偏好设置。
- *
- * 这是项目里第一个全局状态——在此之前所有状态都是页面自己的 useState。
- * 引入它的理由很具体：tips 条的开关要在设置页里改、在 footbar 上生效，
- * 两个组件隔着整个组件树，靠 props 传不过去。
- *
- * 持久化在机器侧（~/.trainbench/trainbench-settings.json，与 models.json 同目录），
- * 经 /api/settings 全量读写：偏好要在 TrainBench 停止、换浏览器之后仍然可用，
- * localStorage 给不了这个保证。写是乐观的——本地先改、防抖后 POST，
- * 服务端写失败只影响下次启动回读，不回滚本次会话。
- *
- * 展览模式（多用户共用机器）例外：机器侧文件是共享面，读写都会串到别人
- * 会话里，所以展览模式下这份状态退化为纯内存——默认值起步，改动随浏览器
- * 会话消失，POST 一律不发（服务端同样对 POST 返回 403 双保险）。
- */
+/** Global preferences. The first global state in the project—before it every bit of state was a page's own useState. Reason: the tips toggle is changed on the settings page but takes effect in the footbar, far apart in the component tree. Persisted machine-side (~/.trainbench/trainbench-settings.json, same directory as models.json), read and written in full via /api/settings, so preferences survive stopping TrainBench or switching browsers, which localStorage can't guarantee. Writes are optimistic: change locally, debounced POST; a server write failure only affects the next startup read, no rollback. Exception in expo mode (shared machine): the machine-side file is a shared surface, so this state becomes purely in-memory—starts from defaults, changes vanish with the browser session, no POST ever sent (the server also returns 403 for POST as a second guard) */
 
-/** 对话默认采样参数（新建会话滑杆的初始值；会话内手调不受影响） */
+/** Default chat sampling params (initial slider values for new sessions; manual tweaks inside a session are unaffected) */
 export interface ChatDefaults {
   temperature: number;
   topP: number;
   maxTokens: number;
-  /** 思考档位，与 ChatPage 的 THINKING_VALUES 同一取值集 */
+  /** Thinking level, same value set as ChatPage's THINKING_VALUES */
   thinking: 'off' | 'mid' | 'high';
 }
 
-/* 本地定义的联合（与 i18n 的 Locale 同构）：SettingsContext 不 import i18n，
- * 避免 provider 层之间的模块环 */
+/* Locally defined union (isomorphic to i18n's Locale): SettingsContext doesn't import i18n to avoid a module cycle between providers */
 export type UiLocale = 'zh' | 'en';
 export type UiTheme = 'light' | 'dark' | 'system';
-/** hub 来源：模型/数据集下载与技能清单走 ModelScope（ms，默认）还是 HuggingFace（hf） */
+/** Hub source: whether model/dataset downloads and skill listings use ModelScope (ms, default) or HuggingFace (hf) */
 export type HubMode = 'ms' | 'hf';
 
 export interface Settings {
-  /** 底部显示轮换 tips */
+  /** Rotate tips in the footer */
   tipsEnabled: boolean;
-  /** 界面语言（i18n：中/英，缺省中文） */
+  /** UI language (i18n: zh/en, default zh) */
   locale: UiLocale;
-  /** 界面主题：浅色 / 深色 / 跟随系统（缺省跟随系统） */
+  /** UI theme: light / dark / system (default system) */
   theme: UiTheme;
-  /** 浅色／深色独立配色；只保存预设和用户的颜色覆盖 */
+  /** Light/dark color schemes; stores only the preset and user color overrides */
   colorSchemes: ColorSchemes;
-  /**
-   * AI 改动是否需要人工确认。
-   * 默认开，且强烈建议别关——图形是唯一事实来源，
-   * AI 静默改图会让「谁把 lr 调成 1e-3 的」变成查不出来的事。
-   */
+  /** Whether AI changes need human confirmation. On by default and strongly recommended to keep on—the graph is the single source of truth, and silent AI edits would make "who set lr to 1e-3" untraceable */
   aiConfirmBeforeApply: boolean;
-  /** 助手模型选择（全局记住）：空 = 未选过，回落 MS 默认或清单第一个；各页助手共用 */
+  /** Assistant model selection (remembered globally): '' = never chosen, falls back to the MS default or the first in the list; shared by all page assistants */
   aiModel: string;
-  /**
-   * 任务执行器 spawn 的 python 解释器。null = 服务端默认
-   * （SWIFT_PYTHON 环境变量或内置路径）；填了就以它为准。
-   */
+  /** Python interpreter spawned by the task executor. null = server default (SWIFT_PYTHON env var or built-in path); otherwise this wins */
   pythonPath: string | null;
-  /**
-   * twinkle-server 端点（remote 训练的全局默认）：网关根地址 + api key。
-   * 训练/研究任务的 server_base_url/server_api_key 参数优先，这里次之；
-   * 空 = 跟随 hub 自动缺省（ms→modelscope.cn/twinkle、hf→modelscope.ai/
-   * twinkle，切 hub 即时生效）。本地模式存本机设置文件；展览模式只留
-   * 浏览器会话内存。
-   */
+  /** twinkle-server endpoint (global default for remote training): gateway base URL + api key. Training/research task server_base_url/server_api_key params take precedence, this next; '' = follow the hub default (ms→modelscope.cn/twinkle, hf→modelscope.ai/twinkle, effective immediately on hub switch). Local mode stores it in the local settings file; expo mode keeps it only in browser session memory */
   serverBaseUrl: string | null;
   serverApiKey: string | null;
-  /** 对话默认采样参数 */
+  /** Default chat sampling params */
   chatDefaults: ChatDefaults;
-  /**
-   * ModelScope 个人访问令牌（PAT）：research 对话的默认模型与 Tinker 服务
-   * 的鉴权凭据。本地模式存本机设置文件；展览模式只留浏览器会话内存。
-   */
+  /** ModelScope personal access token (PAT): auth credential for the default model in research chats and the Tinker service. Local mode stores it in the local settings file; expo mode keeps it only in browser session memory */
   msToken: string;
-  /**
-   * HuggingFace 访问令牌：hub=hf 时下载 gated/私有模型的凭据（HF_TOKEN）。
-   * 设置项留空时回落 shell 里的标准 HF_TOKEN 环境变量。本地模式存本机
-   * 设置文件；展览模式只留浏览器会话内存。
-   */
+  /** HuggingFace access token: credential for downloading gated/private models when hub=hf (HF_TOKEN). When empty, falls back to the standard HF_TOKEN env var in the shell. Local mode stores it in the local settings file; expo mode keeps it only in browser session memory */
   hfToken: string;
-  /** system 提示词库与两个绑定（对话基础 / 研究模式） */
+  /** System prompt library and its two bindings (chat base / research mode) */
   systemPrompts: SystemPromptsState;
-  /**
-   * hub 来源：训练/部署等任务子进程的模型与数据集下载、技能清单归属 hub。
-   * TRAINBENCH_HUB 环境变量优先于此字段（集成部署启动时锁死）；这里只是
-   * 无 env 时的偏好。服务端每次 spawn / 列技能现读，切换即时生效。
-   */
+  /** Hub source: hub for model/dataset downloads by task subprocesses (training/deployment etc.) and skill listing ownership. The TRAINBENCH_HUB env var takes precedence over this field (locked in integrated deployments); this is only the preference when no env is set. Read by the server on each spawn / skill listing, so switching takes effect immediately */
   hub: HubMode;
 }
 
@@ -106,10 +68,10 @@ const DEFAULTS: Settings = {
   hub: 'ms',
 };
 
-/** 旧 localStorage 键：迁移用（读一次即弃，机器侧成为唯一事实源） */
+/** Legacy localStorage key: for migration only (read once and discarded, machine side becomes the single source of truth) */
 const LEGACY_STORAGE_KEY = 'swift-webui.settings.v1';
 
-/** 服务端文件可能是部分字段（老版本/手写）：逐层合并 + 悬空绑定回落 */
+/** The server file may hold partial fields (old versions/hand-written): merge layer by layer + dangling bindings fall back */
 function mergeSaved(saved: unknown): Settings {
   if (!saved || typeof saved !== 'object' || Array.isArray(saved)) return DEFAULTS;
   const s = saved as Partial<Settings>;
@@ -118,7 +80,7 @@ function mergeSaved(saved: unknown): Settings {
     s.systemPrompts && Array.isArray(s.systemPrompts.prompts) && s.systemPrompts.prompts.length
       ? { ...DEFAULTS.systemPrompts, ...s.systemPrompts }
       : DEFAULTS.systemPrompts;
-  /* 预设改名迁移：旧副本条目对齐当前出厂形态、绑定归一（systemPrompts.migrateSystemPrompts） */
+  /* Preset-rename migration: old copies aligned to the current factory shape, bindings normalized (systemPrompts.migrateSystemPrompts) */
   systemPrompts = migrateSystemPrompts(systemPrompts);
   if (!systemPrompts.prompts.some((p) => p.id === systemPrompts.baseId)) {
     systemPrompts = { ...systemPrompts, baseId: systemPrompts.prompts[0].id };
@@ -126,7 +88,7 @@ function mergeSaved(saved: unknown): Settings {
   if (!systemPrompts.prompts.some((p) => p.id === systemPrompts.researchId)) {
     systemPrompts = { ...systemPrompts, researchId: systemPrompts.prompts[0].id };
   }
-  /* 枚举字段独立清洗（旧文件可能没有 / 手写文件可能有非法值） */
+  /* Enum fields are sanitized separately (old files may lack them / hand-written files may have invalid values) */
   const locale: UiLocale = s.locale === 'en' ? 'en' : 'zh';
   const theme: UiTheme =
     s.theme === 'light' || s.theme === 'dark' || s.theme === 'system' ? s.theme : 'system';
@@ -141,20 +103,16 @@ function mergeSaved(saved: unknown): Settings {
 
 interface SettingsCtx {
   settings: Settings;
-  /** 改一个字段；嵌套更新可由函数接收最新子对象，避免连续操作互相覆盖 */
+  /** Change one field; for nested updates a function receives the latest sub-object to avoid consecutive operations overwriting each other */
   update: <K extends keyof Settings>(key: K, value: Settings[K] | ((previous: Settings[K]) => Settings[K])) => void;
-  /** 恢复默认（含提示词库回预设） */
+  /** Restore defaults (including the prompt library back to presets) */
   reset: () => void;
-  /** 服务端设置是否已加载完成（ChatPage 用它做一次性的默认值同步） */
+  /** Whether server settings are loaded (ChatPage uses it for a one-time default sync) */
   loaded: boolean;
-  /**
-   * 本次会话里临时把 tips 关掉（footbar 上那个叉）。
-   * 跟 settings.tipsEnabled 分开：叉掉是「这次别烦我」，
-   * 设置里关掉是「以后都别出现」，刷新页面后前者恢复、后者保持。
-   */
+  /** Temporarily turn tips off for this session (the X on the footbar). Separate from settings.tipsEnabled: the X means "not now", the setting means "never again"; the former returns after refresh, the latter persists */
   tipsDismissed: boolean;
   dismissTips: () => void;
-  /** 启动模式（服务端 GET /api/mode 单点判定）；expo = 展览（多用户共用机器） */
+  /** Launch mode (decided solely by server GET /api/mode); expo = exhibition (shared machine) */
   mode: 'normal' | 'expo';
 }
 
@@ -164,13 +122,10 @@ export function SettingsProvider({ children }: { children: React.ReactNode }) {
   const [settings, setSettings] = useState<Settings>(DEFAULTS);
   const [loaded, setLoaded] = useState(false);
   const [tipsDismissed, setTipsDismissed] = useState(false);
-  /* null = 模式还没探明（boot 中），此时不渲染应用壳 */
+  /* null = mode not yet probed (booting); the app shell isn't rendered then */
   const [mode, setMode] = useState<'normal' | 'expo' | null>(null);
 
-  /*
-   * boot：拉启动模式（服务端 TRAINBENCH_MODE 的唯一转述）。拉不到当
-   * normal——连服务端都没响应时谈模式区分没有意义。
-   */
+  /* boot: fetch launch mode (the sole relay of server TRAINBENCH_MODE). Failure means normal—mode distinction is meaningless when the server doesn't respond */
   useEffect(() => {
     let cancelled = false;
     void (async () => {
@@ -179,7 +134,7 @@ export function SettingsProvider({ children }: { children: React.ReactNode }) {
         const res = await fetch('/api/mode');
         if (res.ok && (await res.json()).mode === 'expo') m = 'expo';
       } catch {
-        /* 拉不到当 normal */
+        /* Unreadable: fall back to normal */
       }
       if (!cancelled) setMode(m);
     })();
@@ -188,14 +143,9 @@ export function SettingsProvider({ children }: { children: React.ReactNode }) {
     };
   }, []);
 
-  /*
-   * mount 拉取。展览模式跳过——服务端只会给空对象（默认值），读了也只会把
-   * 机器残留带进会话；这里直接以默认值进入 loaded 态，改动全在内存。
-   * 迁移：服务端还没有文件（空对象）而旧 localStorage 有值时，把旧值并进去
-   * ——随后的防抖 POST 会把它落到机器侧，localStorage 从此退役。
-   */
+  /* Fetch on mount. Skipped in expo mode—the server only returns an empty object (defaults), which would drag machine leftovers into the session; go straight to loaded with defaults, all changes in memory. Migration: when the server has no file yet (empty object) but old localStorage has values, merge them in—the subsequent debounced POST persists them machine-side and localStorage retires */
   useEffect(() => {
-    /* mode 未探明前不拉——expo 下先按 normal 读了机器侧文件会把共享配置带进会话 */
+    /* Don't fetch before mode is probed—reading the machine-side file as normal under expo would bring shared config into the session */
     if (!mode) return;
     if (mode === 'expo') {
       setLoaded(true);
@@ -213,14 +163,14 @@ export function SettingsProvider({ children }: { children: React.ReactNode }) {
             const legacy = localStorage.getItem(LEGACY_STORAGE_KEY);
             if (legacy) next = mergeSaved({ ...JSON.parse(legacy) });
           } catch {
-            /* 旧数据坏/不可用：直接用默认 */
+            /* Corrupt/unusable legacy data: use the defaults */
           }
         }
         setSettings(next);
         setLoaded(true);
       })
       .catch(() => {
-        /* 服务端不可达：先用默认跑起来，本次会话的改动会在恢复后 POST */
+        /* Server unreachable: run with defaults first; this session's changes are POSTed after recovery */
         setLoaded(true);
       });
     return () => {
@@ -228,7 +178,7 @@ export function SettingsProvider({ children }: { children: React.ReactNode }) {
     };
   }, [mode]);
 
-  /* 防抖写回服务端：滑杆类控件连发 update，逐次 POST 只会打爆中间件 */
+  /* Debounced write-back to the server: slider-like controls fire many updates in a row and per-update POSTs would overwhelm the middleware */
   const timer = useRef<ReturnType<typeof setTimeout> | null>(null);
   useEffect(() => {
     if (!loaded || mode === 'expo') return;
@@ -239,7 +189,7 @@ export function SettingsProvider({ children }: { children: React.ReactNode }) {
         headers: { 'Content-Type': 'application/json' },
         body: JSON.stringify(settings),
       }).catch(() => {
-        /* 写失败：本次会话仍生效，下次启动回读到旧值——设置页会显示真实态 */
+        /* Write failed: still effective for this session; the next start reads the old value and the settings page shows the real state */
       });
     }, 300);
     return () => {
@@ -261,7 +211,7 @@ export function SettingsProvider({ children }: { children: React.ReactNode }) {
     [settings, update, reset, loaded, tipsDismissed, dismissTips, mode],
   );
 
-  /* boot 探明模式前不渲染应用壳（一次本地请求，避免expo 语义闪变） */
+  /* Don't render the app shell before boot has probed the mode (one local request, avoids expo semantics flickering) */
   if (mode === null) return null;
 
   return <Ctx.Provider value={value}>{children}</Ctx.Provider>;

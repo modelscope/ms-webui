@@ -1,3 +1,5 @@
+// Copyright (c) ModelScope Contributors. All rights reserved.
+
 import { useMemo, useState } from 'react';
 import { useNavigate } from 'react-router-dom';
 import type { ReactNode } from 'react';
@@ -52,37 +54,37 @@ import type { ModuleKey, ModuleMeta } from '@/theme/modules';
 import { taskDetailPath, taskLogPath } from '@/theme/modules';
 import type { TaskItem, TaskStatus } from '@/mock/types';
 
-/** 列表页可选列，各模块按需开启，避免为每个模块复制一份列表页 */
+/** Optional columns on the list page, enabled per module so each module need not copy the list page */
 export interface TaskListOptions {
-  /** train：显示 step 进度 */
+  /** train: show step progress */
   showProgress?: boolean;
-  /** train：行首 checkbox 多选，选中≥2 时头部出「对比选中」按钮（实验对比页入口） */
+  /** train: leading checkboxes for multi-select; with >=2 selected the header shows a 'compare selected' button (entry to the experiment compare page) */
   showCompare?: boolean;
-  /** deploy：显示 endpoint */
+  /** deploy: show endpoint */
   showEndpoint?: boolean;
-  /** train：显示指标入口 */
+  /** train: show metrics entry */
   showMetrics?: boolean;
-  /** 「新建」按钮文案；不传则不渲染新建按钮（如脚本任务由 agent 创建，没有新建页） */
+  /** 'Create' button text; omit to hide the create button (e.g. script tasks are agent-created and have no create page) */
   createText?: string;
-  /** 空列表文案覆盖（脚本列表的「去研究详情勾选保存」引导）；不传用通用空态文案 */
+  /** Empty-list text override (the script list's 'select and save from research detail' guidance); defaults to the generic empty state */
   emptyText?: string;
-  /** 「模型 / 来源」的语义标签，各模块不同 */
+  /** Semantic label for 'model / source', differs per module */
   sourceLabel: string;
-  /** 刷新回调（手动立即拉一帧）；不传则不渲染刷新按钮 */
+  /** Refresh callback (fetch a frame now); omit to hide the refresh button */
   onRefresh?: () => Promise<void>;
-  /** 重命名回调；不传则不渲染重命名菜单项 */
+  /** Rename callback; omit to hide the rename menu item */
   onRename?: (id: string, name: string) => Promise<void>;
-  /** 停止回调；不传则不渲染停止按钮（含确认弹窗） */
+  /** Stop callback; omit to hide the stop button (with confirm dialog) */
   onStop?: (id: string) => Promise<void>;
-  /** 重跑回调（同参数再执行一次，如脚本任务）；不传不显示重跑按钮 */
+  /** Rerun callback (run again with the same args, e.g. script tasks); omit to hide the rerun button */
   onRerun?: (id: string) => Promise<void>;
-  /** 重跑菜单项文案覆盖（脚本模块叫「执行」）；不传用通用文案「重跑」 */
+  /** Rerun menu item text override (the script module calls it 'execute'); defaults to 'rerun' */
   rerunLabel?: string;
-  /** 停止确认弹窗的说明文案；不传用默认的 SIGTERM 文案（模块间停止语义不同） */
+  /** Stop confirm dialog text; defaults to the SIGTERM text (stop semantics differ per module) */
   stopDesc?: string;
-  /** 删除回调（真删除档案与自有数据）；不传则不渲染删除按钮（含确认弹窗） */
+  /** Delete callback (really deletes the record and its own data); omit to hide the delete button (with confirm dialog) */
   onDelete?: (id: string) => Promise<void>;
-  /** 删除确认弹窗的说明文案；不传用默认的不可恢复文案 */
+  /** Delete confirm dialog text; defaults to the irreversible text */
   deleteDesc?: string;
 }
 
@@ -104,15 +106,12 @@ const MODULE_ICON: Partial<Record<ModuleKey, ReactNode>> = {
   research: <FlaskConical size={16} />,
 };
 
-/** 次要信息之间的分隔点 */
+/** Separator dot between secondary info */
 function Dot() {
   return <span className="text-border">·</span>;
 }
 
-/**
- * 行内的小图标按钮。平时藏起来（靠 index.css 的 .task-row .row-actions），
- * hover 整行才浮现，所以不需要每个按钮各自挂 group-hover。
- */
+/** Small inline icon button. Hidden by default (via .task-row .row-actions in index.css) and shown on row hover, so each button needs no group-hover of its own. */
 function RowAction({
   icon,
   label,
@@ -151,24 +150,23 @@ export function TaskListPage({
   module: ModuleMeta;
   tasks: TaskItem[];
   options: TaskListOptions;
-  /** 页面 AI 助手入口（打开各页挂的 PageAssistant）；不传不显示按钮 */
+  /** Page AI assistant entry (opens each page's PageAssistant); omit to hide the button */
   onAssistant?: () => void;
 }) {
   const navigate = useNavigate();
   const { t: tr } = useT();
-  /* 行操作 map 的循环变量 t 是任务项：toast 插值在此预绑，避免遮蔽冲突 */
+  /* Loop variable t of the row-actions map is the task item: toast interpolation is pre-bound here to avoid shadowing conflicts */
   const rerunToast = (label: string) => toast.success(tr('task.rerunToast', { label }));
   const stopToast = (label: string) => toast.success(tr('task.stopToast', { label }));
   const deleteToast = (label: string) => toast.success(tr('task.deleteToast', { label }));
   const [keyword, setKeyword] = useState('');
   const [status, setStatus] = useState<TaskStatus | 'ALL'>('ALL');
   const [renaming, setRenaming] = useState<RenameTarget | null>(null);
-  /* 对比多选（仅 showCompare 开关时出现）：选中 id 集合，与筛选器独立 */
+  /* Compare multi-select (only with showCompare on): set of selected ids, independent of filters */
   const [compareIds, setCompareIds] = useState<string[]>([]);
 
   const filtered = useMemo(() => {
-    /* 大小写不敏感的子串匹配：原文/译文双通道都匹配（中文不受
-     * toLowerCase 影响）；toLowerCase 对 id/model 同样生效 */
+    /* Case-insensitive substring match over both original and translated text (Chinese is unaffected by toLowerCase); toLowerCase also applies to id/model */
     const kw = keyword.toLowerCase();
     return tasks.filter(
       (t) =>
@@ -249,7 +247,7 @@ export function TaskListPage({
       />
 
       <Column className="pb-10">
-        {/* 整宽搜索，是这一页唯一的输入框。图标绝对定位在框内，输入区留出左内边距 */}
+        {/* Full-width search, the only input on this page. The icon is absolutely positioned inside; the input reserves left padding */}
         <div className="relative">
           <Search
             size={15}
@@ -263,7 +261,7 @@ export function TaskListPage({
           />
         </div>
 
-        {/* 状态筛选：小字文本按钮，选中才有一点底色 */}
+        {/* Status filter: small text buttons, only the selected one gets a subtle background */}
         <div className="mt-4 mb-1.5 flex flex-wrap gap-0.5">
           {STATUS_FILTERS.map((f) => {
             const active = status === f.value;
@@ -287,7 +285,7 @@ export function TaskListPage({
           })}
         </div>
 
-        {/* 列表：无边框、无卡片，靠留白分行 */}
+        {/* List: no borders, no cards; whitespace separates rows */}
         {filtered.length === 0 ? (
           <div className="text-muted-foreground border-border mt-2 border border-dashed py-18 text-center text-sm">
             {tasks.length === 0 ? (options.emptyText ?? tr('task.empty')) : tr('task.emptyFiltered')}
@@ -298,12 +296,12 @@ export function TaskListPage({
               <div
                 key={t.id}
                 className={`task-row hover:bg-secondary/60 -mx-3 flex cursor-pointer items-start gap-3.5 rounded-lg px-3 py-3.5 transition-colors duration-[140ms]${
-                  /* 改名弹窗开着时保持该行选中态：弹窗离得远，锚定到底在改哪条 */
+                  /* Keep the row selected while the rename dialog is open: the dialog is far away, this anchors which row is being renamed */
                   renaming?.id === t.id ? ' bg-secondary ring-ring/30 ring-1' : ''
                 }`}
                 onClick={() => navigate(taskDetailPath(t))}
               >
-                {/* 对比多选 checkbox（仅 showCompare 开启）：点击不触发行跳转 */}
+                {/* Compare checkbox (only with showCompare): clicking it must not trigger row navigation */}
                 {options.showCompare && (
                   <input
                     type="checkbox"
@@ -318,13 +316,13 @@ export function TaskListPage({
                   />
                 )}
 
-                {/* 裸图标，不套底色方块 */}
+                {/* Bare icon, no background tile */}
                 <span className="text-muted-foreground mt-0.5 flex-none">
                   {MODULE_ICON[module.key] ?? <Workflow size={16} />}
                 </span>
 
                 <div className="min-w-0 flex-1">
-                  {/* 标题行：名字 + 行内灰时间 + 状态；标题双击就地改名（单击不触发行跳转） */}
+                  {/* Title row: name + inline gray time + status; double-click the title to rename in place (single click doesn't trigger row navigation) */}
                   <div className="flex flex-wrap items-center gap-2.5">
                     <span
                       className="text-foreground max-w-full cursor-text truncate text-[15px] font-medium"
@@ -340,7 +338,7 @@ export function TaskListPage({
                     <StatusTag status={t.status} />
                   </div>
 
-                  {/* 描述行：一行灰字串起所有元信息，不再堆胶囊 */}
+                  {/* Description row: one gray line joining all metadata instead of stacked pills */}
                   <div className="text-muted-foreground mt-1 flex flex-wrap items-center gap-[7px] text-[13.5px] leading-5">
                     <span>{t.model}</span>
                     <Dot />
@@ -392,7 +390,7 @@ export function TaskListPage({
                 </div>
 
                 <div className="row-actions flex flex-none items-center gap-0.5" onClick={stop}>
-                  {/* 指标入口目前仅 train 开启（showMetrics）：带 #metrics 锚点直达指标区，详情页处理 hash */}
+                  {/* Metrics entry is currently train-only (showMetrics): links with the #metrics anchor straight to the metrics section; the detail page handles the hash */}
                   {options.showMetrics && (
                     <RowAction
                       icon={<LineChart />}
@@ -400,7 +398,7 @@ export function TaskListPage({
                       onClick={() => navigate(`${module.path}/${t.id}/metrics#metrics`)}
                     />
                   )}
-                  {/* 研究没有日志页：入口换名「事件流」、图标换脉冲线，taskLogPath 直达 events tab */}
+                  {/* Research has no log page: the entry is renamed 'event stream' with a pulse icon, and taskLogPath goes to the events tab */}
                   <RowAction
                     icon={module.key === 'research' ? <Activity /> : <FileText />}
                     label={module.key === 'research' ? tr('task.events') : tr('task.logs')}
@@ -419,8 +417,7 @@ export function TaskListPage({
                     />
                   )}
                   {(t.status === 'RUNNING' || t.status === 'IDLE') && options.onStop && (
-                    /* 停止是不可逆的，换成需要二次确认的弹窗；
-                       antd 的 Popconfirm 在 shadcn 里对应 AlertDialog */
+                    /* Stopping is irreversible, so use a dialog with a second confirmation; shadcn's counterpart of antd Popconfirm is AlertDialog */
                     <AlertDialog>
                       <AlertDialogTrigger asChild>
                         <Button
@@ -457,7 +454,7 @@ export function TaskListPage({
                     </AlertDialog>
                   )}
                   {options.onDelete && (
-                    /* 删除同停止一样不可逆（档案与会话自有数据一起清），二次确认 */
+                    /* Delete is as irreversible as stop (record and the session's own data are cleared together), so confirm twice */
                     <AlertDialog>
                       <AlertDialogTrigger asChild>
                         <Button
@@ -492,10 +489,7 @@ export function TaskListPage({
                       </AlertDialogContent>
                     </AlertDialog>
                   )}
-                  {/*
-                   * 模块无新建页（research 由对话页发起，无表单可预填）时整颗按钮
-                   * 隐藏，免得点开一个空菜单。重命名走标题双击，不占菜单项。
-                   */}
+                  {/* Hide the button entirely when the module has no new page (research is started from the chat page, no form to prefill), so no empty menu opens. Rename goes through the title double-click, not a menu item. */}
                   {module.hasNew && (
                   <DropdownMenu>
                     <DropdownMenuTrigger asChild>
@@ -509,10 +503,7 @@ export function TaskListPage({
                       </Button>
                     </DropdownMenuTrigger>
                     <DropdownMenuContent align="end">
-                      {/*
-                       * 以此为模板新建：带来源 id 跳新建页；hasNew 模块的新建页解析
-                       * ?from= 预填，无新建页的模块整项隐藏（research 不显示）。
-                       */}
+                      {/* New from this template: go to the new page with the source id; the new page of hasNew modules parses ?from= to prefill. Hidden for modules without a new page (research is not shown). */}
                       {module.hasNew && (
                       <DropdownMenuItem
                         onClick={() => navigate(`${module.path}/new?from=${encodeURIComponent(t.id)}`)}
@@ -530,7 +521,7 @@ export function TaskListPage({
         )}
       </Column>
 
-      {/* 重命名弹窗放列表外层：不在任何行内，portal 事件不会窜到行点击 */}
+      {/* The rename dialog lives outside the list: not inside any row, so portal events don't leak into row clicks */}
       {renaming && options.onRename && (
         <RenameDialog
           key={renaming.id}

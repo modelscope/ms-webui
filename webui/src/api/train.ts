@@ -1,61 +1,50 @@
-/**
- * 训练任务的 TrainBench 后端客户端。
- *
- * 后端是 vite dev server 的任务执行器（见 vite.config.ts）：一个训练任务 =
- * 一次 `swift sft` / `swift pt` / `swift rl` 子进程（taskType 选择，RL 算法
- * 由 params.rl_type 携带）。核心字段（模型/数据集/tuner/插件/选卡）结构化，
- * 其余训练旋钮以 params KV 自由携带（key = CLI flag 名）；「将要执行」直写
- * 的附加参数走 extraArgs。完整 spawn 参数由后端在创建时拼好存 args。
- */
+// Copyright (c) ModelScope Contributors. All rights reserved.
+
+/** TrainBench backend client for training tasks. The backend is the task executor in the vite dev server (see vite.config.ts): one task = one `swift sft` / `swift pt` / `swift rl` subprocess (taskType selects; the RL algorithm is carried by params.rl_type). Core fields (model/dataset/tuner/plugins/GPU selection) are structured; other training knobs go through params as KV (key = CLI flag name); extra args written directly in the preview go through extraArgs. The full spawn args are assembled by the backend at creation and stored in args. */
 
 import { apiBase } from './base';
 import { tStatic } from '../i18n/static';
 
-/** 从训练日志解析出的单条指标（swift 的 logging_steps 行） */
+/** A single metric parsed from the training log (a swift logging_steps line) */
 export interface TrainMetric {
   step: number;
   loss?: number;
   lr?: number;
   gradNorm?: number;
   epoch?: number;
-  /** 算法专有指标（reward、rewards/margins 等）：key 与日志行里的指标名同文 */
+  /** Algorithm-specific metrics (reward, rewards/margins, etc.); key equals the metric name in the log line */
   extra?: Record<string, number>;
 }
 
-/** 训练任务的公开形态（后端 publicTrainTask 的镜像） */
+/** Public shape of a training task (mirror of the backend publicTrainTask) */
 export interface TrainTaskInfo {
   id: string;
-  /** 用户改的显示名；不设时列表用「模型 · tuner · 数据集摘要」拼接 */
+  /** User-set display name; when unset the list falls back to 'model · tuner · dataset summary' */
   name?: string;
-  /**
-   * v5 训练命令面三选一：sft / pt / rl。dpo、grpo、gkd 等算法是
-   * `swift rl --rl_type <t>` 的变体（见 params.rl_type），不是独立命令。
-   * 'code' 是已下线形态的历史遗留（旧版 code 创建方式产出的任务）：
-   * 新建页不再提供，列表/详情页仍需识别显示。
-   */
+  /** v5 training command, one of sft / pt / rl. dpo, grpo, gkd, etc. are variants of `swift rl --rl_type <t>` (see params.rl_type), not separate commands. 'code' is a legacy shape for tasks created by the old code mode: no longer offered on the create page but still recognized by list/detail pages. */
   taskType: 'sft' | 'pt' | 'rl' | 'code';
   model: string;
   datasets: string[];
   valDatasets?: string[];
   tuner: 'full' | 'lora' | 'trainable_tokens';
-  /** 插件来源（external_plugins），登记于 plugins.json */
+  /** Plugin source (external_plugins), registered in plugins.json */
   plugins: string[];
   gpus?: number[];
   gpuCount?: number;
-  /** Ray 集群地址（params.mode='ray' 时生效）：spawn 经 RAY_ADDRESS 注入，不进 args/params */
+  /** Ray cluster address (effective when params.mode='ray'); injected via RAY_ADDRESS at spawn, not part of args/params */
   rayAddress?: string;
   params: Record<string, string | number | boolean>;
-  /** 关注指标（创建页预选）：不传/空 = 展示全部实际出现的指标 */
+  /** Metrics of interest (preselected on the create page); omitted/empty = show all metrics that actually appear */
   watchMetrics?: string[];
   extraArgs?: string;
   outputDir: string;
-  /** 创建时拼好的完整 spawn 参数——createCommand 直接由它重建 */
+  /** Full spawn args assembled at creation; createCommand rebuilds the command directly from it */
   args: string[];
-  /** 续跑血缘：从哪个任务的 checkpoint 恢复（一键续跑/研究迭代传入） */
+  /** Resume lineage: which task's checkpoint to resume from (passed by one-click resume / research iteration) */
   parentTaskId?: string;
   status: 'running' | 'done' | 'failed' | 'stopped';
   startedAt: string;
-  /** 最近活动时间（日志/新指标/收编/重命名刷新）；缺省 = 从未有活动，列表排序兜底 startedAt */
+  /** Last activity time (log/new metrics/adopt/rename refresh); absent = never active, list sorting falls back to startedAt */
   updatedAt?: string;
   step?: number;
   totalSteps?: number;
@@ -71,27 +60,23 @@ export async function listTrains(): Promise<TrainTaskInfo[]> {
 export async function startTrain(input: {
   model: string;
   datasets: string[];
-  /** 创建时直接携带的显示名（消融实验批量启动用；不传由列表拼接展示） */
+  /** Display name passed at creation (for batch-launching ablations); omitted = concatenated by the list for display */
   name?: string;
-  /** 训练命令：sft / pt / rl（默认 sft） */
+  /** Training command: sft / pt / rl (default sft) */
   taskType?: 'sft' | 'pt' | 'rl';
   valDatasets?: string[];
   tuner: 'full' | 'lora' | 'trainable_tokens';
   plugins?: string[];
   gpus?: number[];
   gpuCount?: number;
-  /** Ray 集群地址（params.mode='ray' 时生效）：留空 = 本机集群 (auto) */
+  /** Ray cluster address (effective when params.mode='ray'); empty = local cluster (auto) */
   rayAddress?: string;
-  /** 训练旋钮（key = CLI flag 名） */
+  /** Training knobs (key = CLI flag name) */
   params?: Record<string, string | number | boolean>;
-  /**
-   * 关注指标（创建页按任务类型预选）：详情/对比页按它决定画哪几张曲线；
-   * 不传/空 = 显示日志里实际出现的全部指标。key 与日志行指标名同文
-   * （loss/grad_norm/lr 固定，其余如 reward、rewards/margins）。
-   */
+  /** Metrics of interest (preselected by task type on the create page): detail/compare pages use it to decide which curves to draw; omitted/empty = show every metric that appears in the log. Key equals the metric name in the log line (loss/grad_norm/lr fixed, others such as reward, rewards/margins). */
   watchMetrics?: string[];
   extraArgs?: string;
-  /** 续跑血缘：从哪个任务的 checkpoint 恢复（一键续跑/研究迭代传入） */
+  /** Resume lineage: which task's checkpoint to resume from (passed by one-click resume / research iteration) */
   parentTaskId?: string;
 }): Promise<string> {
   const res = await fetch(apiBase() + '/api/train', {
@@ -108,7 +93,7 @@ export async function stopTrain(id: string): Promise<void> {
   if (!res.ok) throw new Error(tStatic('api.stopFailed', { status: res.status }));
 }
 
-/** checkpoint 条目：path 为绝对路径（resume 直接用）；remote 任务本机通常枚举不到 */
+/** Checkpoint entry: path is absolute (used directly by resume); usually not enumerable locally for remote tasks */
 export interface TrainCheckpoint {
   name: string;
   mtimeMs: number;
@@ -117,21 +102,21 @@ export interface TrainCheckpoint {
 
 export interface TrainCheckpointsInfo {
   checkpoints: TrainCheckpoint[];
-  /** 最新断点的绝对路径（无 checkpoint 时缺省）——一键续跑与 agent 共用 */
+  /** Absolute path of the latest checkpoint (absent when there is none); shared by one-click resume and the agent */
   resumeFrom?: string;
-  /** 远端形态：ckpt 在 server 侧不可枚举，warning 说明回收风险 */
+  /** Remote shape: checkpoints are not enumerable on the server side; warning explains the reclamation risk */
   remote?: boolean;
   warning?: string;
 }
 
-/** 断点清单 + 最新断点（续跑事实源）；不存在的任务 404 抛错 */
+/** Checkpoint list + latest checkpoint (source of truth for resume); a missing task throws 404 */
 export async function listTrainCheckpoints(id: string): Promise<TrainCheckpointsInfo> {
   const res = await fetch(`${apiBase()}/api/train/${encodeURIComponent(id)}/checkpoints`);
   if (!res.ok) throw new Error(tStatic('api.loadFailed', { status: res.status }));
   return (await res.json()) as TrainCheckpointsInfo;
 }
 
-/** 清理旧断点：保留最新 keep 个，其余删除；返回删掉的与保留的名字 */
+/** Prune old checkpoints: keep the latest `keep`, delete the rest; returns deleted and kept names */
 export async function pruneCheckpoints(id: string, keep = 1): Promise<{ pruned: string[]; kept: string[] }> {
   const res = await fetch(`${apiBase()}/api/train/${encodeURIComponent(id)}/prune`, {
     method: 'POST',
@@ -142,7 +127,7 @@ export async function pruneCheckpoints(id: string, keep = 1): Promise<{ pruned: 
   return (await res.json()) as { pruned: string[]; kept: string[] };
 }
 
-/** 重命名：只改 TrainBench 里的显示名，不触碰任务本体与输出目录 */
+/** Rename: only changes the display name in TrainBench; the task itself and its output directory are untouched */
 export async function renameTrain(id: string, name: string): Promise<void> {
   const res = await fetch(`${apiBase()}/api/train/${encodeURIComponent(id)}`, {
     method: 'PATCH',
@@ -152,30 +137,23 @@ export async function renameTrain(id: string, name: string): Promise<void> {
   if (!res.ok) throw new Error((await res.json()).error ?? tStatic('api.renameFailed'));
 }
 
-/** 执行日志的环形缓冲尾部（与 eval/export/deploy 的 /log 端点同形态） */
+/** Tail of the execution log ring buffer (same shape as the /log endpoints of eval/export/deploy) */
 export async function getTrainLog(id: string): Promise<string[]> {
   const res = await fetch(`${apiBase()}/api/train/${encodeURIComponent(id)}/log`);
   if (!res.ok) throw new Error(tStatic('api.readLogFailed', { status: res.status }));
   return (await res.json()).lines;
 }
 
-/*
- * 列表/详情页共用展示助手：label 与 createCommand 的拼装逻辑只此一份
- * （原先在两个页面各抄一遍，代码模式出现后两处都得改，干脆收进来）。
- */
+/* Display helpers shared by list/detail pages: the single source for label and createCommand assembly. */
 
-/** 任务显示名：用户改过用改的；没改时按形态拼（代码任务模型/数据集为空，兜底「代码训练」） */
+/** Task display name: the renamed one if set, otherwise composed by shape (code tasks have empty model/dataset and fall back to a generic code-training label) */
 export function trainTaskLabel(t: TrainTaskInfo): string {
   if (t.name) return t.name;
   if (t.taskType === 'code') return tStatic('api.codeTrainLabel', { time: t.startedAt });
   return `${t.model} · ${t.taskType}${t.taskType === 'rl' && t.params.rl_type ? `:${t.params.rl_type}` : ''} · ${t.tuner} · ${t.datasets[0] ?? ''}${t.datasets.length > 1 ? tStatic('api.moreDatasets', { n: t.datasets.length }) : ''}`;
 }
 
-/**
- * 创建命令：args 是后端创建时拼好的完整 spawn 参数（spawn 与展示同源）。
- * CLI 形态把首个 -m swift.dev.cli.<taskType> 换成用户可读的命令形态；
- * 代码形态 args 就是落盘文件本身——展示 `python <file>`。
- */
+/** Create command: args are the full spawn args assembled by the backend at creation (spawn and display share one source). For the CLI shape the leading -m swift.dev.cli.<taskType> is rewritten into a user-readable command; for the code shape args is the script file itself, shown as `python <file>`. */
 export function trainCreateCommand(t: TrainTaskInfo): string {
   if (t.taskType === 'code') {
     return `USE_SWIFT_V5=1 python ${t.args[0]}`;
@@ -188,13 +166,9 @@ export function trainCreateCommand(t: TrainTaskInfo): string {
   ].join(' \\\n');
 }
 
-/*
- * 训练预检（可视化）客户端：模型可训练结构 + 数据集前 N 条。
- * 都是手动触发（结构探测对非缓存模型要联网拉 config；数据集预览对 hub
- * 数据集首次要下载）——后端 /api/train/model-structure / dataset-preview。
- */
+/* Client for the training pre-check (visualization): trainable model structure + first N dataset rows. Both are manually triggered (structure probing fetches config online for non-cached models; dataset preview downloads hub datasets on first use). Backend: /api/train/model-structure and /api/train/dataset-preview. */
 
-/** 模型结构（参数量精确与否看 paramsSource：本机缓存走 safetensors 头，否则 config 估算） */
+/** Model structure (parameter count exactness depends on paramsSource: local cache reads the safetensors header, otherwise estimated from config) */
 export interface ModelStructure {
   model: string;
   params: number;
@@ -207,9 +181,9 @@ export interface ModelStructure {
   vocab?: number;
   intermediate?: number;
   moeExperts?: number;
-  /** 各 LoRA 目标模块的出现次数（从权重名统计；混合注意力架构会含 in_proj_* / out_proj） */
+  /** Occurrence count of each LoRA target module (from weight names; hybrid-attention architectures include in_proj_* / out_proj) */
   loraModules?: Record<string, number>;
-  /** 各模块的权重 shape [out, in]（同构模块取第一个） */
+  /** Weight shape [out, in] per module (first one for isomorphic modules) */
   loraShapes?: Record<string, number[]>;
 }
 
@@ -223,7 +197,7 @@ export async function fetchModelStructure(model: string): Promise<ModelStructure
   return (await res.json()) as ModelStructure;
 }
 
-/** 数据集行的开放形态：messages 形态或任意 KV（训练 loader 原样产出） */
+/** Loose shape of a dataset row: messages form or arbitrary KV (produced as-is by the training loader) */
 export type DatasetPreviewRow = Record<string, unknown>;
 
 export async function fetchDatasetPreview(
@@ -239,7 +213,7 @@ export async function fetchDatasetPreview(
   return (await res.json()) as { rows: DatasetPreviewRow[]; truncated: boolean };
 }
 
-/** 奖励规则名注册表（orm/prm）：判别奖励条目是规则名（不占组）还是模型 id（占独立组） */
+/** Registry of reward rule names (orm/prm): decides whether a reward entry is a rule name (no group) or a model id (own group) */
 export async function listOrmRules(): Promise<{ orm: string[]; prm: string[] }> {
   const res = await fetch(apiBase() + '/api/train/orm-rules');
   if (!res.ok) throw new Error(`orm-rules ${res.status}`);

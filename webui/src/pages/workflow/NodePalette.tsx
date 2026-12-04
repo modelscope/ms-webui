@@ -1,3 +1,5 @@
+// Copyright (c) ModelScope Contributors. All rights reserved.
+
 import { useMemo, useState } from 'react';
 import { Search } from 'lucide-react';
 import { Hint } from '@/components/Hint';
@@ -6,10 +8,7 @@ import { CATEGORY_ORDER, NODE_TYPE_LIST, PORT_TYPES, nodeLabel } from './nodeTyp
 import type { NodeTypeDef } from './nodeTypes';
 import { useT } from '@/i18n';
 
-/**
- * 左侧组件面板。两种添加方式都支持：
- * 拖到画布上（HTML5 DnD，dataTransfer 带 type key），或者直接点一下加到画布中央。
- */
+/** Left component palette. Two ways to add: drag onto the canvas (HTML5 DnD, dataTransfer carries the type key) or click to add at the canvas center. */
 export function NodePalette({ onAdd }: { onAdd: (typeKey: string) => void }) {
   const [kw, setKw] = useState('');
   const { t } = useT();
@@ -28,7 +27,7 @@ export function NodePalette({ onAdd }: { onAdd: (typeKey: string) => void }) {
     <div className="bg-sidebar border-sidebar-border flex w-54 flex-none flex-col overflow-hidden border-e">
       <div className="px-2.5 pt-2.5 pb-2">
         <div className="text-sidebar-foreground/45 mb-2 ps-0.5 text-xs">{t('wf.paletteTitle')}</div>
-        {/* 搜索图标压在输入框里，所以给输入框留出左侧内边距 */}
+        {/* The search icon overlays the input, so the input reserves left padding */}
         <div className="relative">
           <Search className="text-sidebar-foreground/45 pointer-events-none absolute start-2 top-1/2 size-3 -translate-y-1/2" />
           <Input
@@ -62,8 +61,7 @@ export function NodePalette({ onAdd }: { onAdd: (typeKey: string) => void }) {
 
 function PaletteItem({ def, onAdd }: { def: NodeTypeDef; onAdd: (k: string) => void }) {
   const { t } = useT();
-  /** 每口一行「类型：作用」——类型说接什么，registry 的 role 说这根线在算法里干什么；
-   *  块内 grid 两列：端口名取最宽值对齐，解释列跟着对齐 */
+  /** One line per port, 'type: role' — the type says what it accepts, the registry role says what the wire does in the algorithm; two-column grid: port names align to the widest, and the explanation column follows */
   const portLines = (ps: NodeTypeDef['inputs']) => (
     <div className="grid grid-cols-[max-content_1fr] gap-x-2 gap-y-0.5">
       {ps.flatMap((p) => [
@@ -80,7 +78,7 @@ function PaletteItem({ def, onAdd }: { def: NodeTypeDef; onAdd: (k: string) => v
         <div className="text-xs leading-[18px]">
           {def.hint && <div className="mb-0.5">{t(def.hint)}</div>}
           <div className="mt-1 space-y-1.5">
-            {/* 空「入/出」侧整块省略：纯出口组件（数据集）显示「入 —」是噪音 */}
+            {/* An empty in/out side is omitted entirely: showing 'in -' for output-only components (datasets) is noise */}
             {def.inputs.length > 0 && (
               <div>
                 <div className="font-medium">{t('wf.paletteIoIn')}</div>
@@ -97,10 +95,7 @@ function PaletteItem({ def, onAdd }: { def: NodeTypeDef; onAdd: (k: string) => v
         </div>
       }
     >
-      {/*
-        hover 反馈原来挂在一个叫 palette-item 的类上，而这个类整个项目里
-        没有任何定义——面板项其实一直是没有反馈的。这里显式写出来。
-      */}
+      {/* Hover feedback was attached to a class named palette-item that is defined nowhere in the project, so panel items never had feedback. Written explicitly here. */}
       <div
         draggable
         onDragStart={(e) => {
@@ -110,7 +105,7 @@ function PaletteItem({ def, onAdd }: { def: NodeTypeDef; onAdd: (k: string) => v
         onClick={() => onAdd(def.key)}
         className="text-sidebar-foreground/70 hover:bg-sidebar-accent hover:text-sidebar-foreground flex h-8 cursor-grab items-center gap-2.5 rounded-lg px-2 text-[13px] transition-colors select-none"
       >
-        {/* 左侧色条：跟节点标题栏同色，拖之前就知道会得到什么 */}
+        {/* Left color bar: same color as the node title bar, so you know what you'll get before dragging */}
         <span
           className="h-[17px] w-1 flex-none rounded-sm"
           style={{ background: def.color }}

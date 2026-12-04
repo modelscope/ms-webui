@@ -1,8 +1,9 @@
+# Copyright (c) ModelScope Contributors. All rights reserved.
 """
 name: judge
-desc: custom metric 判分组件——对模型输出按规则或 LLM rubric 打分，产出 autoresearch 可机械消费的分数 jsonl
-usage: python judge.py --pred <模型输出jsonl> --rubric <评分规则文件> --out <分数jsonl> [--mode rule|llm] [--api-base URL --api-key KEY --model NAME]
-guards: 只读输入、分数只增不覆盖旧文件（--out 必须不存在）；rule 模式无网络；llm 模式逐条请求并带超时
+desc: custom-metric judge - score model outputs by rules or an LLM rubric, emitting a machine-readable score jsonl for autoresearch
+usage: python judge.py --pred <predictions jsonl> --rubric <rubric file> --out <scores jsonl> [--mode rule|llm] [--api-base URL --api-key KEY --model NAME]
+guards: read-only inputs; scores never overwrite an existing file (--out must be fresh); rule mode is offline; llm mode requests per row with a timeout
 """
 
 import argparse
@@ -27,7 +28,7 @@ def main() -> None:
     ap.add_argument("--model", default="", help="llm 模式：模型名")
     args = ap.parse_args()
 
-    # 护栏：分数文件只增不覆盖
+    # Guard: never overwrite an existing score file.
     if os.path.exists(args.out):
         fail(f"输出文件已存在: {args.out}（换一个新文件名——分数是账本，不允许覆盖）")
     with open(args.pred, "r", encoding="utf-8") as f:
@@ -39,8 +40,9 @@ def main() -> None:
 
     results = []
     if args.mode == "rule":
-        """rule 模式：rubric 是 JSON，最小形态 {"expect": "expected"}（字段名映射到预测行；
-        相等即 1 否则 0）。更复杂的规则请继承本组件改 judge_row。"""
+        # rule mode: rubric is JSON, minimal form {"expect": "expected"} mapping field names
+        # on each prediction row; exact match scores 1, otherwise 0. Subclass and override
+        # judge_row for richer rules.
         spec = json.loads(rubric)
         expect_field = spec.get("expect", "expected")
         pred_field = spec.get("predict", "prediction")
@@ -54,8 +56,9 @@ def main() -> None:
         for row in rows:
             results.append({"score": judge_row(row), "row": row})
     else:
-        """llm 模式：每行发一次请求，让模型按 rubric 给 0-1 分。逐条容错（失败记 null），
-        最终分 = 非 null 行的均值；全部失败则报错退出（fail-loud，不出假分）。"""
+        # llm mode: one request per row asking for a 0-1 score under the rubric. Per-row
+        # failures record null; the overall score averages non-null rows. All-failed exits
+        # with an error instead of emitting a fake score.
         if not (args.api_base and args.model):
             fail("llm 模式需要 --api-base 与 --model")
         import urllib.request

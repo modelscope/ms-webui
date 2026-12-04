@@ -1,3 +1,5 @@
+// Copyright (c) ModelScope Contributors. All rights reserved.
+
 import { useEffect, useMemo, useRef, useState } from 'react';
 import { useNavigate } from 'react-router-dom';
 import { Bot, Paperclip, X } from 'lucide-react';
@@ -28,59 +30,38 @@ import { SelectInput } from './FormField';
 import type { ModuleKey } from '@/theme/modules';
 import { MODULES } from '@/theme/modules';
 
-/**
- * 页面 AI 助手面板：真模型（models.json 里的配置）+ 会话续聊，回合全部由
- * server 引擎执行（单写者架构——执行体、落盘、审批挂起全在 server，面板
- * 只做提交与 SSE 观看）。两种形态共用一个组件：
- * - 任务列表/详情页：toolNames 传 'task:<module>'（引擎注册表键名）；
- * - 新建页（经 ConfigFormShell）：fields + onSubmit → schema 随回合提交
- *   （pageTools），执行体留在页面——引擎挂起上抛（SSE page-tool 事件），
- *   页面执行后回传续轮。ActionCard 逐条确认的哲学不变。
- *
- * 会话按页面隔离：助手新建的会话在 chats 注册表带 page 归属标记，只在
- * 本页助手面板的清单里出现（对话页不列）；单流——历史与模型无关（固定
- * '*' 桶），模型只是下一回合的执行者。默认新会话（无上下文）。新建页
- * 配置助手随回合注入 skills 索引与 swift 源码/环境工具（填 swift CLI
- * 参数的知识面）。
- */
+/** Page AI assistant panel: real model (models.json config) + continued chat; turns run entirely in the server engine (single-writer: execution, persistence and approval suspension are server-side; the panel only submits and watches SSE). Two forms share this component: task list/detail pages pass toolNames 'task:<module>' (engine registry key); the create page (via ConfigFormShell) passes fields + onSubmit so the schema goes with the turn (pageTools) while the executor stays in the page - the engine suspends upward (SSE page-tool event), the page executes and returns the result to resume the turn. ActionCards are applied one by one. Chats are page-scoped: assistant-created chats carry a page tag in the chats registry and appear only in this page's panel (not on ChatPage). Single stream - history is model-agnostic (fixed '*' bucket); the model is only the next turn's executor. Defaults to a new chat (no context). The create page's config assistant injects the skills index and swift source/env tools with the turn (knowledge for filling swift CLI args). */
 
-/** 助手能读、能改的一个表单字段（key 与 CLI flag / 表单 key 同名） */
+/** A form field the assistant can read and write (key matches the CLI flag / form key) */
 export interface ConfigField {
   key: string;
   label: string;
-  /** 当前值。一律字符串——助手只负责显示和回写，不参与计算 */
+  /** Current value. Always a string - the assistant only displays and writes back, never computes */
   value: string;
-  /** 提议被应用时怎么写回去；不给就是只读 */
+  /** How to write back when a proposal is applied; omit for read-only */
   apply?: (value: string) => void;
-  /** 合法值域（枚举型字段给）：提议值不在域内时拒绝生成卡片并回喂原因，
-   * 防止模型把算法名写进不相干的枚举字段产出非法表单态 */
+  /** Allowed value domain (for enum fields): out-of-domain proposals are rejected with the reason fed back, so the model cannot put an algorithm name into an unrelated enum field and produce an invalid form state */
   options?: readonly string[];
-  /**
-   * 生效判据：入参是「表单现值被本批提议覆盖后」的虚拟形态（key → 值）。
-   * 不满足时提议被拒并回喂原因——可写字段面是恒全集，但条件字段（如 RL
-   * 专有参数需 task_type=rl）在形态不满足时写入不会进命令，必须在同一批
-   * 里把条件字段一并提议；缺省 = 任何形态都生效。
-   */
+  /** Effectiveness predicate: input is the virtual form after this batch's proposals are applied over the current values (key -> value). When unmet the proposal is rejected with the reason fed back - the writable surface is always the full set, but conditional fields (e.g. RL-only params need task_type=rl) never reach the command unless the form matches, so the conditional field must be proposed in the same batch. Default = effective for any form. */
   active?: (form: Record<string, string>) => boolean;
-  /** 生效条件的说明（schema 描述与拒绝回执共用，如「task_type=rl 且 rl_type=grpo」） */
+  /** Human-readable description of the effectiveness condition (shared by the schema description and rejection receipts, e.g. 'task_type=rl and rl_type=grpo') */
   scopeNote?: string;
 }
 
-/** set_form_fields 的一条提议：把某个字段改成某个值；link 形态是 create_link 上抛的跳转意图卡 */
+/** One set_form_fields proposal: set a field to a value; the link form is a navigation intent card raised by create_link */
 export interface ConfigAction {
   key: string;
   to: string;
-  /** 跳转意图卡（首页发起的 create_* 被带到本面板）：应用 = 前往查看（跳转+预填），忽略 = 稍后再说 */
+  /** Navigation intent card (a create_* from the home page brought into this panel): apply = go view (navigate + prefill), ignore = later */
   link?: CreatedLink;
-  /** link 卡对应的挂起调用 id（用户决定时回传引擎续轮） */
+  /** Suspended call id behind the link card (returned to the engine to resume the turn when the user decides) */
   callId?: string;
 }
 
-/** 提议在卡片上的样子：字段名和当前值都得摆出来，用户才知道自己点的是什么 */
+/** Proposal as shown on the card: field name and current value must both be visible so the user knows what they are clicking */
 export function describeConfigAction(a: ConfigAction, fields: ConfigField[], t: (key: MessageKey, vars?: Record<string, string | number>) => string) {
   if (a.link) {
-    /* 模块名按 module 键经 i18n 出词（link.label 是构造时固化的中文快照，
-     * 直拼会出中英混杂文案） */
+    /* Module name goes through i18n by module key (link.label is a zh snapshot fixed at construction; concatenating it directly yields mixed-language text) */
     return { label: t('assistant.linkActLabel', { label: t(MODULES[a.link.module].label) }) };
   }
   const f = fields.find((x) => x.key === a.key);
@@ -94,7 +75,7 @@ export function describeConfigAction(a: ConfigAction, fields: ConfigField[], t: 
   };
 }
 
-/** 快捷追问（纯文案，预填输入框） */
+/** Quick follow-up (plain text, prefills the input) */
 const SUGGESTIONS: Partial<Record<ModuleKey, MessageKey[]>> = {
   train: ['assistant.quick1', 'assistant.quick2', 'assistant.quick3'],
   eval: ['assistant.quick4', 'assistant.quick5'],
@@ -102,21 +83,14 @@ const SUGGESTIONS: Partial<Record<ModuleKey, MessageKey[]>> = {
   deploy: ['assistant.quick8', 'assistant.quick9'],
 };
 
-/**
- * 会话桶里的 ChatMessage → 面板展示消息：共享基础版 + 用户图片还原
- * （turn-done 对账后图片不丢）。
- */
+/** ChatMessage from the chat bucket -> panel display message: shared base version + user image restoration (images survive turn-done reconciliation). */
 function toDisplay(m: ChatMessage): AiMessage<ConfigAction> {
   return m.role === 'user' && m.images?.length
     ? { ...toEngineDisplay<ConfigAction>(m), images: m.images }
     : toEngineDisplay<ConfigAction>(m);
 }
 
-/*
- * turn-done 对账合并：桶重建但本地卡片插回（见 AiChatPanel
- * reconcileEngineMessages）。卡片的插入依赖桶里没有它的副本——引擎
- * 只落盘回执文本。
- */
+/* turn-done reconciliation merge: the bucket is rebuilt but local cards are re-inserted (see AiChatPanel reconcileEngineMessages). Card insertion relies on the bucket holding no copy of them - the engine only persists receipt text. */
 
 export function PageAssistant({
   open,
@@ -133,22 +107,18 @@ export function PageAssistant({
   open: boolean;
   onClose: () => void;
   module: ModuleKey;
-  /**
-   * 工具名清单（引擎注册表键名，如 'task:train'）：传了且非配置模式时，
-   * 回合提交给 server 引擎执行（单写者架构——convs.json 只有引擎写）。
-   * 不传或配置模式（fields 表单工具）则页面执行，不落盘。
-   */
+  /** Tool name list (engine registry keys, e.g. 'task:train'): when provided and not in config mode, turns are submitted to the server engine (single-writer - only the engine writes convs.json). Otherwise (omitted, or config mode with fields form tools) the page executes and nothing is persisted. */
   toolNames?: string[];
-  /** 表单字段：提供时启用 set_form_fields（提议卡片逐条应用） */
+  /** Form fields: when provided, enables set_form_fields (proposals applied one by one) */
   fields?: ConfigField[];
-  /** 提交动作：提供时启用 submit_form（heavy 审批）。返回 string = 失败原因（回喂模型，可自治修正后重提）；null/undefined = 成功 */
+  /** Submit action: when provided, enables submit_form (heavy approval). Returns string = failure reason (fed back to the model for self-correction and resubmission); null/undefined = success */
   onSubmit?: () => string | null | undefined | Promise<string | null | undefined>;
   confirmBeforeApply: boolean;
-  /** 开场白覆盖（首页 AI 创建工具跳转而来时传需求复述 + 已填概览） */
+  /** Opening message override (passed when arriving from a home-page AI create tool: requirement recap + prefilled overview) */
   intro?: string;
-  /** 发起创建的首页会话 id（AI 预填跳转）：挂载即加载该会话的历史续聊 */
+  /** Home-page chat id that initiated the creation (AI prefill navigation): its history is loaded on mount to continue that chat */
   initialConv?: string;
-  /** 发起创建时的执行模型（只是初始选中项，历史与模型无关） */
+  /** Executor model at creation time (initial selection only; history is model-agnostic) */
   initialModel?: string;
 }) {
   const { t, locale } = useT();
@@ -158,36 +128,31 @@ export function PageAssistant({
   const [modelConfigs, setModelConfigs] = useState<ModelConfig[]>([]);
   const [model, setModel] = useState(initialModel ?? settings.aiModel ?? '');
   const chats = useChats();
-  /*
-   * 当前会话：'' = 新会话（无上下文）；否则是单流历史的会话 id。
-   * AI 预填跳转带着首页会话过来时直接续聊那段对话——「打开的对话」就是
-   * 用户在首页的那段，而不是一个凭空的空会话。
-   */
+  /* Current chat: '' = new chat (no context); otherwise a single-stream history chat id. When an AI prefill navigation brings a home-page chat, continue that conversation directly - the 'open conversation' is the user's home-page one, not an empty chat out of nowhere. */
   const [convId, setConvId] = useState(initialConv ?? '');
   const [messages, setMessages] = useState<AiMessage<ConfigAction>[]>([]);
-  /* SSE 事件回调（page-tool 等）里读最新消息：render 闭包会过期，与 aiAssist 的 ctxRef 同一模式 */
+  /* Read the latest messages in SSE callbacks (page-tool etc.): render closures go stale, same pattern as aiAssist's ctxRef */
   const messagesRef = useRef(messages);
   messagesRef.current = messages;
-  /* 同一过期闭包问题也适用于 onSubmit 与 fields：SSE 回调里调用的必须是最新 render 的闭包
-   * （fields 的值与 active 判据捕获的形态键都随渲染变，读旧快照会让虚拟形态算错） */
+  /* The same stale-closure issue applies to onSubmit and fields: SSE callbacks must call the latest render's closure (field values and the shape keys captured by active predicates change per render; an old snapshot computes the virtual form wrong) */
   const onSubmitRef = useRef(onSubmit);
   onSubmitRef.current = onSubmit;
-  /* create_link 免确认分支读的是最新设置（SSE 回调闭包会过期，同 onSubmitRef） */
+  /* The confirm-free create_link branch reads the latest settings (SSE callback closures go stale, same as onSubmitRef) */
   const confirmBeforeApplyRef = useRef(confirmBeforeApply);
   confirmBeforeApplyRef.current = confirmBeforeApply;
   const fieldsRef = useRef(fields);
   fieldsRef.current = fields;
   const [draft, setDraft] = useState('');
   const [streaming, setStreaming] = useState(false);
-  /* 多模态附件（data URL）：随回合提交给引擎，与首页同一条压缩入口 */
+  /* Multimodal attachments (data URLs): submitted to the engine with the turn, same compression entry as the home page */
   const [attachments, setAttachments] = useState<string[]>([]);
-  /* skills 索引段：配置页（fields）注入用，mount 拉一次拼好（空串 = 无技能不注入） */
+  /* Skills index section: injected by config pages (fields), fetched and assembled once on mount (empty string = no skills, not injected) */
   const [skillsSystem, setSkillsSystem] = useState('');
-  /* 页面工具调用去重：SSE 实时帧与恢复重放共用（callId 首见才执行） */
+  /* Page tool call dedup: shared by live SSE frames and recovery replay (execute only on first sight of a callId) */
   const seenPageCalls = useRef(new Set<string>());
-  /* 挂起调用的真实执行模型（callId → executor）：切模型后卡片回传仍按它路由 */
+  /** Actual executor model of a suspended call (callId -> executor): card return still routes by it after a model switch */
   const pageToolExecutors = useRef(new Map<string, string>());
-  /* 停止键：中止 server 侧本列回合（引擎 abort 连带结算挂起的审批与页面工具）；stopping 期按钮转圈 */
+  /* Stop key: aborts this turn on the server side (engine abort also settles pending approvals and page tools); button spins while stopping */
   const [stopping, setStopping] = useState(false);
   useEffect(() => {
     if (!streaming) setStopping(false);
@@ -197,19 +162,18 @@ export function PageAssistant({
     setStopping(true);
     void abortTurn(convId, model);
   };
-  /* skills 索引：只给配置页拉（任务页工具面不含 read_skill，注入无展开入口） */
+  /* Skills index: fetched only by config pages (task-page tool set lacks read_skill, so injection has no expansion entry) */
   useEffect(() => {
     if (!fields) return;
     listSkills()
       .then((skills) => setSkillsSystem(buildSkillsSystem(skills)))
       .catch(() => {
-        /* 技能面不可达：不注入，回合仍可 read_skill */
+        /* Skill registry unreachable: skip injection; turns can still read_skill */
       });
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [Boolean(fields)]);
 
-  /* 模型清单与首页/编排页同源：本地 models.json + 配了 MS 令牌时官方默认
-   * 模型前置合并（它们不在 models.json，发送随回合带 token 鉴权） */
+  /* Model list shares the source with the home/orchestration pages: local models.json + official default models prepended when an MS token is configured (they are not in models.json; sending authenticates with the token carried per turn) */
   const msToken = settings.msToken;
   const [msModelIds, setMsModelIds] = useState<Set<string>>(new Set());
   useEffect(() => {
@@ -220,17 +184,16 @@ export function PageAssistant({
           msToken ? listMsModels().catch(() => null) : Promise.resolve(null),
         ]);
         setMsModelIds(new Set((ms?.models ?? []).map((m) => m.model)));
-        /* 手动添加的 MS 推理条目与热度清单去重合并（重合只显示一次） */
+        /* Dedup-merge manually added MS inference entries with the popularity list (overlaps shown once) */
         const merged = mergeMsModels(ms, configs);
         setModelConfigs(merged);
         setModel((prev) => prev || ms?.default || merged[0]?.id || '');
       } catch {
-        /* 模型清单不可达：选择器显示无可用模型，发送被拦 */
+        /* Model list unreachable: the selector shows no available models and sending is blocked */
       }
     })();
   }, [msToken]);
-  /* 模型选择全局记忆（与编排页助手同一份 settings.aiModel）：页面指定的
-   * initialModel（创建意图预填）优先，不被记忆覆盖 */
+  /* Global model selection memory (same settings.aiModel as the orchestration page assistant): a page-specified initialModel (creation intent prefill) wins and is not overridden by memory */
   useEffect(() => {
     if (initialModel) return;
     if (settings.aiModel && modelConfigs.some((c) => c.id === settings.aiModel)) {
@@ -238,10 +201,7 @@ export function PageAssistant({
     }
   }, [settings.aiModel, modelConfigs, initialModel]);
 
-  /* 取史显示层翻译：历史对话按当前界面语言展示，落盘原文不动。译文缓存于
-   * localStorage（trainbench-msgtr，键=语种+原文哈希），命中零模型调用；
-   * 无模型/纯代码免翻原样返回。trHistoryRef 供 SSE 旧闭包（deps 只有
-   * convId）读最新语种与执行模型。 */
+  /* Display-layer translation of fetched history: past conversations are shown in the current UI language while the persisted original is untouched. Translations are cached in localStorage (trainbench-msgtr, key = language + hash of original text); a cache hit makes zero model calls. No model / pure code returns the original as is. trHistoryRef lets the stale SSE closure (deps only convId) read the latest language and executor model. */
   const trHistory = (history: ChatMessage[]): Promise<ChatMessage[]> =>
     translateHistoryMessages({
       locale,
@@ -252,16 +212,14 @@ export function PageAssistant({
   const trHistoryRef = useRef(trHistory);
   trHistoryRef.current = trHistory;
 
-  /* 会话切换下拉的会话名显示层翻译：执行模型用全局 AI 模型记忆（useTrCtx），
-   * 与对话历史翻译（当前选中模型）互不干扰；同名缓存全站共享 */
+  /* Display-layer translation of chat names in the chat switcher: uses the global AI model memory (useTrCtx), independent of history translation (currently selected model); the same-name cache is shared site-wide */
   const chatTrCtx = useTrCtx();
   const titleTr = useTrMap(
     useMemo(() => chats.filter((c) => c.page === module || c.id === convId).map((c) => c.title), [chats, module, convId]),
     chatTrCtx,
   );
 
-  /* 挂载/切会话即从 server 拉回单流历史（引擎单写者落盘，刷新不丢）；
-   * 首发建档引起的 convId 变化也走这里：桶还空时不动本地乐观消息 */
+  /* On mount or chat switch, fetch the single-stream history from the server (engine single-writer persistence, survives refresh); convId changes caused by first-send registration also land here: leave local optimistic messages alone while the bucket is still empty */
   useEffect(() => {
     if (!convId) return;
     const conv = convId;
@@ -274,7 +232,7 @@ export function PageAssistant({
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [convId, locale]);
 
-  /* 首次打开给开场白：有覆盖（AI 预填跳转）用覆盖，否则按场景给默认 */
+  /* Opening message on first open: the override if present (AI prefill navigation), otherwise the scenario default */
   useEffect(() => {
     if (open && messages.length === 0) {
       setMessages([
@@ -292,10 +250,7 @@ export function PageAssistant({
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [open]);
 
-  /*
-   * 恢复/加载一条对话（server 桶是唯一真相源，引擎单写者落盘——刷新/切换
-   * 后都在）：空内容时给开场白，避免面板白屏。
-   */
+  /* Restore/load a conversation (the server bucket is the single source of truth, engine single-writer persistence - survives refresh/switch): show the opening message when content is empty so the panel is not blank. */
   const restoreConversation = (bucket: ChatMessage[]) => {
     if (bucket.length) {
       setMessages(bucket.map((m) => toDisplay(m)));
@@ -310,7 +265,7 @@ export function PageAssistant({
     }
   };
 
-  /* 切会话：目标从 server 单流历史加载 */
+  /* Switch chat: target loads from the server single-stream history */
   const switchConv = (id: string) => {
     if (streaming) return;
     setConvId(id);
@@ -324,20 +279,14 @@ export function PageAssistant({
     });
   };
 
-  /* 切模型：模型只是下一回合的执行者，历史不动（单流会话与模型无关） */
+  /* Switch model: the model is only the next turn's executor, history is untouched (single-stream chats are model-agnostic) */
   const switchModel = (id: string) => {
     if (streaming || !id || id === model) return;
     setModel(id);
     update('aiModel', id);
   };
 
-  /*
-   * 页面工具的执行面（配置模式）：引擎把挂起调用上抛（SSE page-tool 事件
-   * 或恢复重放），这里执行页面侧动作并回传结果续轮。set_form_fields 出卡
-   * 等用户逐条应用（应用动作不回喂模型，既有哲学）；submit_form 的审批已由
-   * 引擎先行完成，页面段只执行提交。恢复重放时 submit_form 不重执行——防
-   * 刷新造成双重提交，改回执请用户在页面上点启动。
-   */
+  /* Page-side executor for page tools (config mode): the engine raises a suspended call (SSE page-tool event or recovery replay); this runs the page-side action and returns the result to resume the turn. set_form_fields shows cards for the user to apply one by one (apply is not fed back to the model, existing philosophy); submit_form approval is already done by the engine, the page only performs the submit. submit_form is not re-executed on recovery replay - prevents double submit after a refresh; instead the receipt asks the user to click launch on the page. */
   const runPageTool = async (
     call: { id: string; name: string; arguments: string },
     replay: boolean,
@@ -345,7 +294,7 @@ export function PageAssistant({
   ) => {
     if (seenPageCalls.current.has(call.id)) return;
     seenPageCalls.current.add(call.id);
-    /* 记住真实执行模型：用户之后切了模型，卡片决定时回传仍按它路由 */
+    /* Remember the actual executor model: if the user switches models later, the card decision still routes by it */
     const exec = executor ?? model;
     pageToolExecutors.current.set(call.id, exec);
     let result = '';
@@ -356,13 +305,7 @@ export function PageAssistant({
         ? '页面刷新中断了提交动作；为避免重复提交未自动重执行，请用户在页面上直接点启动按钮完成。'
         : await triggerSubmit();
     } else if (call.name === 'create_link') {
-      /*
-       * 首页发起的创建意图被带到本面板（会话在首页与各页间流动，挂起随
-       * 续聊/重放过来）：不再当「未知工具」报错——出一张跳转卡（应用 = 前往
-       * 查看并预填、忽略 = 稍后再说），用户决定时才回传续轮，与首页
-       * pendingLinks 同语义。confirmBeforeApply 关闭时没有确认可点，直接落
-       * 预填跳转（该设置的语义就是「别问直接干」）。
-       */
+      /* A creation intent from the home page brought into this panel (chats flow between the home page and each page, the suspension comes along with continuation/replay): no longer an 'unknown tool' error - show a navigation card (apply = go view and prefill, ignore = later) and return to resume the turn only on the user's decision, same semantics as the home page's pendingLinks. With confirmBeforeApply off there is nothing to confirm, so fall straight through to the prefilled navigation (that setting means 'just do it, don't ask'). */
       let link: CreatedLink | null = null;
       try {
         const parsed = JSON.parse(call.arguments || '{}') as CreatedLink;
@@ -387,7 +330,7 @@ export function PageAssistant({
             states: ['pending' as ActionState],
           },
         ]);
-        /* 挂起等用户决定（点击/稍后时 resolve），不回传结束 */
+        /* Suspend until the user decides (resolve on click/later); do not return yet */
         return;
       }
     } else {
@@ -396,17 +339,11 @@ export function PageAssistant({
     await resolvePageTool(convId, exec, call.id, result);
   };
   
-  /*
-   * 引擎回合增量订阅（SSE）：单写者架构的观看面。单流会话——只按会话
-   * 过滤（模型只是执行者，事件不再按模型筛）；事件直接 patch messages
-   * （渲染缓存），引擎落盘的消息是唯一真相，turn-done 时拉单流历史对账
-   * 兜底（丢帧/重连后补齐）。streaming 态同源维护：首连 sync 事件恢复
-   * （重开面板/切会话后回合可能还在跑）；挂起中的页面工具随重连重放。
-   */
+  /* Engine turn delta subscription (SSE): the viewing side of the single-writer architecture. Single-stream chat - filtered by chat only (the model is just the executor; events are not filtered by model); events patch messages directly (render cache), the engine's persisted messages are the single source of truth, and turn-done fetches the single-stream history to reconcile as a fallback (fills gaps after dropped frames/reconnect). streaming state is maintained from the same source: the sync event on first connection restores it (the turn may still be running after reopening the panel/switching chats); suspended page tools are replayed on reconnect. */
   useEffect(() => {
     if (!convId) return;
     const conv = convId;
-    /* 挂起恢复：重连时重放挂起中的页面工具调用（重出卡片/按钮，防丢帧后挂死） */
+    /* Suspension recovery: replay suspended page tool calls on reconnect (re-show cards/buttons so a dropped frame cannot leave things hung) */
     void fetchPendingPageTools(conv).then((calls) => {
       for (const c of calls) void runPageTool(c, true, c.executor);
     });
@@ -420,7 +357,7 @@ export function PageAssistant({
           setStreaming(true);
           return;
         case 'user': {
-          /* 引擎回合的 user 消息（唤醒合成或提交 echo）：本地已 append 过则跳过 */
+          /* user message of an engine turn (wake-up synthesis or submit echo): skipped if already appended locally */
           const incoming = ev.message;
           if (!incoming) return;
           setMessages((ms) => {
@@ -436,8 +373,8 @@ export function PageAssistant({
         case 'delta':
           setMessages((ms) => {
             const last = ms[ms.length - 1];
-            if (!last || last.role !== 'assistant') return ms; /* 乱序保护 */
-            /* 思维链与正文各自累加：面板的折叠卡据此展示「思考中…」进度 */
+            if (!last || last.role !== 'assistant') return ms; /* Out-of-order guard */
+            /* Reasoning and content accumulate separately: the panel's collapsible card shows the 'thinking...' progress from them */
             return [
               ...ms.slice(0, -1),
               {
@@ -449,7 +386,7 @@ export function PageAssistant({
           });
           return;
         case 'page-tool': {
-          /* 引擎上抛的挂起工具调用：页面执行（出卡/提交）后回传续轮 */
+          /* Suspended tool call raised by the engine: the page executes (shows card / submits) then returns to resume the turn */
           if (!ev.call) return;
           void runPageTool(ev.call, false, ev.executor);
           return;
@@ -457,12 +394,7 @@ export function PageAssistant({
         case 'assistant':
         case 'tool':
         case 'error': {
-          /*
-           * 引擎落盘的完整消息：尾部对齐只替换本轮流式残影（pending）。
-           * 不能只看 role——页面工具的卡片消息也是 assistant 且被插在尾部
-           * （page-tool 出卡），引擎续轮前的落盘事件若把它当残影替换掉，
-           * 卡片就永远不见了（回执说已列出、界面没有，时序竞态时隐时现）。
-           */
+          /* Full message persisted by the engine: tail alignment only replaces this turn's streaming placeholder (pending). role alone is not enough - page tool card messages are also assistant messages inserted at the tail (page-tool shows card), and if the persisted event before the engine's continuation treats it as the placeholder, the card is gone forever (receipt says listed, UI does not; flickers under race). */
           const incoming = ev.message;
           if (!incoming) return;
           setMessages((ms) => {
@@ -477,7 +409,7 @@ export function PageAssistant({
         }
         case 'turn-done':
           setStreaming(false);
-          /* 对账兜底：单流历史拉回重建，本地未决卡片插回（否则确认面被抹掉） */
+          /* Reconciliation fallback: rebuild from the single-stream history, re-insert local pending cards (otherwise the confirmation surface is wiped) */
           void fetchConvHistory(conv)
             .then(trHistoryRef.current)
             .then((history) => {
@@ -491,11 +423,7 @@ export function PageAssistant({
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [convId]);
 
-  /*
-   * 引擎回合的审批面：任务工具（stop_task / delete_task / flow_control 等）
-   * 与带 approval 元数据的页面工具都在 server 侧挂起（approvals.json），
-   * 轮询拉回渲染——决定走 POST，引擎恢复回合。
-   */
+  /* Approval surface for engine turns: task tools (stop_task / delete_task / flow_control etc.) and page tools with approval metadata are suspended server-side (approvals.json), polled and rendered - decisions go via POST, the engine resumes the turn. */
   const [engineApprovals, setEngineApprovals] = useState<
     { id: string; title: string; reason: string; command?: string }[]
   >([]);
@@ -515,7 +443,7 @@ export function PageAssistant({
         };
         setEngineApprovals(r.approvals ?? []);
       } catch {
-        /* 审批面暂不可达：下一拍重试 */
+        /* Approval endpoint temporarily unreachable: retry on the next tick */
       }
     };
     void tick();
@@ -531,11 +459,7 @@ export function PageAssistant({
     }).catch(() => undefined);
   };
 
-  /*
-   * set_form_fields 的页面执行体：把提议转成一条 ActionCard 消息，应用权在
-   * 用户（handleAction 回写字段）。返回文本作为工具结果回喂模型——含拒
-   * 绝原因（域外提议、形态条件不满足）与「等用户逐条应用」的说明。
-   */
+  /* Page executor for set_form_fields: turns proposals into one ActionCard message; the user holds apply rights (handleAction writes fields). The returned text is fed back as the tool result - including rejection reasons (out of domain, shape condition unmet) and the note that the user applies items one by one. */
   const proposeFormFields = async (argumentsText: string): Promise<string> => {
     let list: unknown[] = [];
     try {
@@ -546,22 +470,12 @@ export function PageAssistant({
     }
     const actions: ConfigAction[] = [];
     const rejected: string[] = [];
-    /*
-     * 逐条分态：值相同（已就位，成功语义）/ 不生效（形态条件不满足，
-     * 本批没带切换字段）/ 不在可写面 / 只读。多类结局压成一句「没有可
-     * 应用的修改」会让模型只能瞎猜（出过：表单停在 sft 而奖励通道字段
-     * 被误判为「改不了」，模型只能让用户先手动点卡再分批补配）。
-     */
+    /* Per-item states: same value (already in place, success) / ineffective (shape condition unmet, switching field not in this batch) / not writable / read-only. Collapsing several outcomes into one 'no applicable changes' leaves the model guessing (seen: form stuck on sft while reward channel fields were judged unchangeable, so the model could only ask the user to click cards manually and configure in batches). */
     const already: string[] = [];
     const inactive: string[] = [];
     const notWritable: string[] = [];
     const readOnly: string[] = [];
-    /*
-     * 虚拟形态 = 表单现值被本批提议覆盖后的样子：校验按「本批应用后」
-     * 的形态评估生效性——模型同批切 task_type/rl_type 再配算法专有字段
-     * 一次通过；只配专有字段而不带切换时会被点名拒绝，防止值落进表单
-     * 却永远不进命令（死参数静默失效）。
-     */
+    /* Virtual shape = the form after this batch's proposals are applied: effectiveness is evaluated on the post-apply shape - the model can switch task_type/rl_type and configure algorithm-specific fields in the same batch and pass at once; configuring specific fields without the switch is rejected by name, preventing values that land in the form but never reach the command (dead params failing silently). */
     const form: Record<string, string> = {};
     for (const f of fieldsRef.current ?? []) {
       if (f.value !== '') form[f.key] = f.value;
@@ -570,7 +484,7 @@ export function PageAssistant({
       const k = String((item as Record<string, unknown>).key ?? '');
       if (k) form[k] = String((item as Record<string, unknown>).value ?? '');
     }
-    /* 形态描述：四个条件键的现值拼成一句（拒绝回执与每次回执共用） */
+    /* Shape description: current values of the four condition keys joined into one sentence (shared by rejection receipts and every receipt) */
     const formModeOf = (f: Record<string, string>) =>
       ['task_type', 'rl_type', 'tuner', 'mode'].map((k) => (f[k] ? `${k}=${f[k]}` : '')).filter(Boolean).join('、');
     for (const item of list) {
@@ -597,10 +511,7 @@ export function PageAssistant({
       if (f.value === to) already.push(`${key}=${to}`);
       else actions.push({ key, to });
     }
-    /*
-     * 表单形态（本批提议应用后）：模型看不见页面 state，不带的话它只在
-     * 撞墙时才能发现表单还停在别的类型。
-     */
+    /* Form shape (after this batch's proposals are applied): the model cannot see page state; without it, it only discovers the form is still on another type after hitting a wall. */
     const formMode = formModeOf(form);
     const notes: string[] = [];
     if (inactive.length) {
@@ -617,12 +528,7 @@ export function PageAssistant({
     }
     if (rejected.length) notes.push(`以下提议被拒绝（不在字段合法值域）：${rejected.join('；')}。请改用正确的字段与值。`);
     if (actions.length) {
-      /*
-       * 免确认（偏好关闭）与编排 propose 同语义：立即写表单并把卡标成已应
-       * 用——面板在免确认下不给应用按钮，pending 卡会沦为「显示已应用而表
-       * 单没变」的死卡。apply 是同步 setState，随后的 submit_form 段
-       * （triggerSubmit）已等过一帧才读表单，自动写入赶得上本次提交。
-       */
+      /* Confirm-free (preference off) has the same semantics as orchestration propose: write the form immediately and mark the card applied - the panel gives no apply button in confirm-free mode, so a pending card would become a dead card 'shown applied while the form is unchanged'. apply is a synchronous setState; the following submit_form section (triggerSubmit) already waits a frame before reading the form, so the automatic write makes it into this submit. */
       const auto = confirmBeforeApplyRef.current === false;
       if (auto) {
         for (const a of actions) {
@@ -649,19 +555,7 @@ export function PageAssistant({
     return notes.join(' ');
   };
 
-  /*
-   * submit_form 的页面执行体：引擎审批已过（用户显式批准「按这套配置提交」，
-   * 等于认可这批提议），这里先把未决卡片写进表单再触发提交——否则用户
-   * 口头说「可以」而没逐条点「应用」时，提交上去的是空表单。
-   *
-   * 自动应用的值必须真正参与本次提交：apply 是同步连续 setState，React 要
-   * 到下个宏任务才 flush 重渲染——紧接着同步调 onSubmit 的话，submit 闭包
-   * 读到的还是 apply 前的旧 state（旧卡数/旧放置），页面校验用旧值通过、
-   * 提交命令却是新组合（出过：4 卡 + disaggregated 实需 5 卡，校验未拦、
-   * CLI 侧 Ray 资源断言才炸）。故 apply 后等一帧让 React flush，再经
-   * onSubmitRef 拿最新闭包（SSE 回调里的 onSubmit prop 也是过期闭包，与
-   * messagesRef 同问题同模式）。
-   */
+  /* Page executor for submit_form: engine approval has passed (the user explicitly approved 'submit with this config', i.e. endorsed this batch of proposals), so write pending cards into the form first, then trigger submit - otherwise a user who says ok without clicking apply per card submits an empty form. Auto-applied values must actually take part in this submit: apply is consecutive synchronous setState and React does not flush the re-render until the next macrotask, so a synchronous onSubmit right after reads pre-apply state (old card count / old placement) - page validation passes on old values while the command uses the new combination (seen: 4 cards + disaggregated needing 5 cards slipped past validation and only failed on the CLI-side Ray resource assertion). Hence wait a frame after apply for React to flush, then take the latest closure via onSubmitRef (the onSubmit prop inside SSE callbacks is also a stale closure, same problem and pattern as messagesRef). */
   const triggerSubmit = async (): Promise<string> => {
     if (!onSubmit) return '本页没有接提交动作，请用户在页面上点启动。';
     let applied = 0;
@@ -691,16 +585,12 @@ export function PageAssistant({
             : m,
         ),
       );
-      /* 等 React flush 重渲染（微任务级批处理在宏任务前完成），提交闭包才能读到新值 */
+      /* Wait for React to flush the re-render (microtask batching finishes before the next macrotask) so the submit closure reads new values */
       await new Promise<void>((resolve) => setTimeout(resolve, 0));
     }
     try {
       const outcome = await Promise.resolve(onSubmitRef.current?.());
-      /*
-       * 提交结果回喂真实事实：失败原因（页面校验拦截或创建报错）交给模型，
-       * 它能据此补齐配置重提（如 GRPO 缺奖励通道时自己加 orm 再提交），
-       * 而不是拿「已触发提交」当成功、任务却没建出来。
-       */
+      /* Feed the real outcome back: failure reasons (page validation or creation error) go to the model so it can complete the config and resubmit (e.g. add orm itself when GRPO lacks a reward channel), instead of treating 'submit triggered' as success while no task was created. */
       if (typeof outcome === 'string' && outcome) {
         return `提交失败：${outcome}。请修正后重试。`;
       }
@@ -712,11 +602,7 @@ export function PageAssistant({
     }
   };
   
-  /*
-   * 配置页随回合提交的页面工具定义（schema 携带，执行体经 page-tool 事件
-   * 走 runPageTool）：set_form_fields 出卡、submit_form 带审批元数据（引擎
-   * 先挂起审批，批准才上抛页面段）。search_models 是注册表工具，不在此列。
-   */
+  /* Page tool definitions submitted by config pages with the turn (carried in the schema; bodies run via page-tool events through runPageTool): set_form_fields shows cards, submit_form carries approval metadata (the engine suspends for approval first; the page section is raised only after approval). search_models is a registry tool, not listed here. */
   const pageToolSpecs = useMemo<PageToolSpec[]>(
     () => {
       const specs: PageToolSpec[] = [];
@@ -771,11 +657,7 @@ export function PageAssistant({
 
   const handleAction = (msgId: string, index: number, next: 'applied' | 'ignored') => {
     const action = messages.find((m) => m.id === msgId)?.actions?.[index];
-    /*
-     * 跳转意图卡：应用 = 前往查看（落预填 + 跳转），忽略 = 稍后再说（按钮
-     * 沉没、意图不再阻断对话）；两种结局都回传引擎续轮（挂起由此结算），
-     * 语义与首页 pendingLinks 一致。
-     */
+    /* Navigation intent card: apply = go view (prefill + navigate), ignore = later (button sinks, the intent no longer blocks the conversation); both outcomes return to the engine to resume the turn (settling the suspension), same semantics as the home page's pendingLinks. */
     if (action?.link && action.callId) {
       if (next === 'applied') {
         writePrefill(action.link.module, action.link.payload);
@@ -795,7 +677,7 @@ export function PageAssistant({
       return;
     }
     const target = action ? fields?.find((f) => f.key === action.key) : undefined;
-    /* 回写走字段自带的 setter；字段已消失或只读时不能假装成功——按未应用处理 */
+    /* Write-back goes through the field's own setter; if the field is gone or read-only, do not fake success - treat as not applied */
     if (next === 'applied' && action && target?.apply) {
       target.apply(action.to);
     }
@@ -810,7 +692,7 @@ export function PageAssistant({
   const send = async () => {
     const text = draft.trim();
     if (!text || streaming || !model) return;
-    /* 无会话（新会话首发）时建档，标题取首句；续聊只刷新时间 */
+    /* Create the record when there is no chat (first send of a new chat), title from the first sentence; continuing only refreshes the time */
     const conv = convId || `c${Date.now().toString(36)}`;
     const isNew = !convId;
     if (isNew) setConvId(conv);
@@ -819,17 +701,9 @@ export function PageAssistant({
     setDraft('');
     const images = [...attachments];
     setAttachments([]);
-    /* 单条消息带图（与首页同构）：SSE 的 user 回执按 text 去重才能命中，
-     * 两条拆开发会让正文重复显示一次 */
+    /* A single message carries the image (same shape as the home page): the SSE user receipt dedups by text, so splitting them in two makes the body show up twice */
     setMessages((ms) => [...ms, { ...userMessage(text), ...(images.length ? { images } : {}) }]);
-    /*
-     * 提交回合（两种形态同一入口）：执行体在 server（压缩历史、模型流、
-     * 工具循环、落盘全在引擎），增量经下方 SSE 订阅进视图；新会话把标题
-     * 一并交给引擎建档（server 侧 chats 注册表与本机同步）。配置页随回合
-     * 携带 pageTools（执行体在页面）并注入 skills 索引与工作台指引；任务页
-     * 工具面沿用 toolNames 注册表键名。SSE 的 user 事件带同一条消息回来，
-     * 尾部去重见订阅 effect。
-     */
+    /* Submit a turn (same entry for both forms): the executor is on the server (history compression, model stream, tool loop, persistence all in the engine); deltas reach the view via the SSE subscription below; a new chat hands the title to the engine for registration (server-side chats registry syncs with this machine). Config pages carry pageTools with the turn (executor in the page) and inject the skills index and workbench guidance; task pages reuse toolNames registry keys. The SSE user event brings the same message back; see the subscription effect for tail dedup. */
     setStreaming(true);
     const r = await submitTurn(conv, {
       text,
@@ -838,13 +712,13 @@ export function PageAssistant({
       system: fields
         ? [replyLanguageSystem(locale), system, CONFIG_ASSISTANT_GUIDE, ...(skillsSystem ? [skillsSystem] : [])]
         : [replyLanguageSystem(locale), system],
-      /* 配置页不挂 read_swift_source：填表用不上源码仲裁，挂了反而诱发翻源码的漫长回合 */
+      /* Config pages do not mount read_swift_source: form filling needs no source arbitration, and mounting it invites long source-digging turns */
       tools: fields
         ? ['read_skill', 'search_models', 'env_info', ...(toolNames ?? [])]
         : (toolNames ?? []),
       ...(pageToolSpecs.length ? { pageTools: pageToolSpecs } : {}),
       ...(isNew ? { title } : {}),
-      /* 单流：历史与模型无关；MS 官方模型不在 models.json，令牌随回合鉴权 */
+      /* Single stream: history is model-agnostic; official MS models are not in models.json, the token authenticates per turn */
       singleStream: true,
       ...(msModelIds.has(model) && msToken ? { apiKey: msToken } : {}),
     });
@@ -856,17 +730,10 @@ export function PageAssistant({
 
   const modelOptions = [
     ...modelConfigs.map((m) => ({ value: m.id, label: m.id })),
-    /*
-     * 续聊带来的模型可能不在 models.json（如展览模式的默认模型）：补一个
-     * 同名选项，让选择器显示它而不是空值——发送能否成功由服务端鉴权决定。
-     */
+    /* A model carried over by a continued chat may not be in models.json (e.g. the demo-mode default model): add a same-name option so the selector shows it instead of an empty value - whether sending succeeds is up to server auth. */
     ...(model && !modelConfigs.some((m) => m.id === model) ? [{ value: model, label: model }] : []),
   ];
-  /*
-   * 会话清单只列本页归属的：各页助手各自维护自己的对话流，互不可见也
-   * 不进对话页。首页 AI 创建带过来的续聊会话（无页面标记）不在清单里，
-   * 但当前若正挂着它就补一项——切走之后还得能切回来。
-   */
+  /* The chat list only shows this page's own chats: each page's assistant keeps its own conversation stream, invisible to the others and absent from ChatPage. A continued chat brought from a home-page AI creation (no page tag) is not in the list, but add an entry if it is currently open - the user must be able to switch back after leaving. */
   const pageChats = chats.filter((c) => c.page === module);
   const convOptions = [
     { value: '', label: t('assistant.newSession') },
@@ -876,10 +743,7 @@ export function PageAssistant({
       : []),
   ];
 
-  /*
-   * 审批时未决的表单提议（key=to）：批准提交决定的就是这批值，必须在卡
-   * 附近可见；全应用完（无 pending）则不渲染清单。
-   */
+  /* Pending form proposals at approval time (key=to): approving the submit means approving this batch of values, so they must be visible next to the card; not rendered when all applied (no pending). */
   const pendingConfig = messages.flatMap((m) =>
     (m.actions ?? []).map((a, i) => ({ a, state: m.states?.[i] ?? 'pending' })),
   ).filter((x) => x.state === 'pending');
@@ -898,12 +762,7 @@ export function PageAssistant({
           </SheetTitle>
         </SheetHeader>
 
-        {/*
-          模型与会话两枚下拉 + 多模态附件入口：模型只是下一回合的执行者（历史
-          与模型无关）；会话默认新开，可选任一会话续聊。回形针选图（压缩到
-          多模态有效分辨率）随回合提交——选文件必须由用户手势触发，input 用完重置
-          否则同一张图二次选择不触发 onChange。
-        */}
+        {/* Model and session dropdowns + multimodal attachment entry. The model only executes the next turn (history is model-agnostic); a session defaults to new, but any existing one can be resumed. The paperclip picks images (compressed to the multimodal effective resolution) submitted with the turn. File selection must be triggered by a user gesture and the input is reset after use, otherwise re-picking the same image won't fire onChange. */}
         <div className="border-border/60 flex items-center gap-2 border-t px-4 py-2.5">
           <SelectInput
             value={model}
@@ -941,7 +800,7 @@ export function PageAssistant({
           </label>
         </div>
         
-        {/* 已选附件缩略图：可逐个移除；坏图静默丢弃（上传入口已 catch） */}
+        {/* Selected attachment thumbnails, each removable; bad images are dropped silently (the upload entry already catches) */}
         {attachments.length > 0 && (
           <div className="flex flex-wrap gap-1.5 px-4 py-2">
             {attachments.map((src, i) => (
@@ -959,11 +818,7 @@ export function PageAssistant({
           </div>
         )}
 
-        {/*
-         * 审批卡走 AiChatPanel 的 trailing 插槽：跟在最新消息后面、输入框
-         * 上方，随对话滚动（盖在消息区顶部会遮挡对话）；卡下附「将应用的
-         * 配置」清单——只写「提交表单」不列值，用户无从判断批不批。
-         */}
+        {/* The approval card uses AiChatPanel's trailing slot: after the latest message, above the input, scrolling with the conversation (overlaying the top of the message area would cover it). It lists the config to be applied; without values users cannot judge whether to approve. */}
         <AiChatPanel
           messages={messages}
           describe={(a) => describeConfigAction(a, fields ?? [], t)}

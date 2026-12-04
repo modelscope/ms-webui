@@ -1,64 +1,56 @@
-/**
- * 评测任务的 TrainBench 后端客户端。
- *
- * 后端是 vite dev server 的任务执行器（见 vite.config.ts）：一个评测任务 =
- * 被测模型（models.json 条目）× 若干评测集，逐集串行跑 swift eval 的 api 模式
- * （--eval_url 指向该模型的端点）。报告落 ~/.trainbench/eval/<id>/results.jsonl，
- * 任务完成后逐集读回。
- */
+// Copyright (c) ModelScope Contributors. All rights reserved.
+
+/** TrainBench backend client for eval tasks. The backend is the task executor of the vite dev server (see vite.config.ts): one eval task = model under test (models.json entry) x several datasets, run sequentially with swift eval in api mode (--eval_url points at the model's endpoint). Reports land in ~/.trainbench/eval/<id>/results.jsonl and are read back per dataset on completion. */
 
 import { apiBase } from './base';
 import { tStatic } from '../i18n/static';
 
-/** EvalScope 数据集注册表里的一项 */
+/** One entry in the EvalScope dataset registry */
 export interface EvalDatasetInfo {
   name: string;
   prettyName: string;
   tags: string[];
   metrics: string[];
-  /** 首段描述（Overview 段，已服务端截断），帮助理解评测集考什么 */
+  /** Leading description (Overview section, truncated by the server) to help understand what the dataset tests */
   description?: string;
-  /** 子集清单（如 ceval 的 52 个科目）；单名义子集（default/main）时 UI 不展示选择 */
+  /** Subset list (e.g. ceval's 52 subjects); the UI hides the selection for single nominal subsets (default/main) */
   subsets?: string[];
 }
 
-/** 一个评测集及其采样设置 */
+/** One dataset and its sampling settings */
 export interface EvalItem {
   dataset: string;
-  /** 只评前 N 条；undefined = 全量 */
+  /** Evaluate only the first N items; undefined = all */
   limit?: number;
-  /** 选中的子集清单（全选时不设）；提交时组装进 datasetArgs */
+  /** Selected subsets (unset when all are selected); assembled into datasetArgs on submit */
   subsets?: string[];
-  /** 逐集 dataset_args（subset 选择的结果形态）：JSON 序列化进 --eval_dataset_args */
+  /** Per-dataset dataset_args (result of subset selection): JSON-serialized into --eval_dataset_args */
   datasetArgs?: Record<string, unknown>;
 }
 
-/** 本地直评目标：--model 底座 + --adapters checkpoint，不连端点（Research 主用，评测页可手填） */
+/** Local direct-eval target: --model base + --adapters checkpoint, no endpoint (mainly used by Research; can be typed on the eval page) */
 export interface EvalLocalTarget {
   model: string;
   adapters?: string[];
   gpus?: number[];
 }
 
-/**
- * EvalScope 报告行（Native summarize 的输出行）。字段按真实 results.jsonl 声明，
- * 全部可选：行里还有 dataset_description 等长文本与嵌套 categories，展示层不消费。
- */
+/** EvalScope report row (output line of Native summarize). Fields follow real results.jsonl and are all optional: rows also carry long text such as dataset_description and nested categories, which the display layer does not consume. */
 export interface EvalReportRow {
   name?: string;
   dataset_pretty_name?: string;
   model_name?: string;
-  /** 该集的加权总分 */
+  /** Weighted total score of this dataset */
   score?: number;
   num?: number;
   metrics?: Array<{ name?: string; score?: number; num?: number }>;
 }
 
-/** 评测任务的公开形态（后端 publicEvalTask 的镜像） */
+/** Public shape of an eval task (mirror of the backend publicEvalTask) */
 export interface EvalTaskInfo {
   id: string;
   modelId: string;
-  /** 用户改的显示名；不设时列表用「模型 · 评测集摘要」拼接 */
+  /** User-edited display name; when unset the list joins "model - dataset summary" */
   name?: string;
   model: string;
   baseUrl: string;
@@ -66,21 +58,21 @@ export interface EvalTaskInfo {
   current: number;
   status: 'starting' | 'running' | 'done' | 'failed' | 'stopped';
   startedAt: string;
-  /** 最近活动时间（日志/重命名刷新）；缺省 = 从未有活动，列表排序兜底 startedAt */
+  /** Last activity time (log/rename refresh); absent = never active, list sorting falls back to startedAt */
   updatedAt?: string;
   outputDir: string;
   resultJsonl: string;
-  /** 完成后的逐集报告行 */
+  /** Per-dataset report rows after completion */
   report?: { dataset: string; rows: EvalReportRow[] }[];
-  /** 插件来源（--external_plugins），登记于 plugins.json */
+  /** Plugin sources (--external_plugins), registered in plugins.json */
   plugins?: string[];
-  /** 「将要执行」直写的附加参数原文（逐集 spawn 时 tokenize 追加） */
+  /** Raw extra arguments typed into "will run" (tokenized and appended per dataset at spawn) */
   extraArgs?: string;
-  /** 本地直评模式：设了它就不走 eval_url/api key 路径 */
+  /** Local direct-eval mode: when set, the eval_url/api key path is not used */
   local?: EvalLocalTarget;
 }
 
-/** EvalScope 数据集注册表（207 个基准，服务端缓存） */
+/** EvalScope dataset registry (207 benchmarks, cached by the server) */
 export async function listEvalDatasets(): Promise<EvalDatasetInfo[]> {
   const res = await fetch(apiBase() + '/api/eval/datasets');
   if (!res.ok) throw new Error((await res.json()).error ?? tStatic('api.readDatasetListFailed', { status: res.status }));
@@ -94,14 +86,14 @@ export async function listEvals(): Promise<EvalTaskInfo[]> {
 }
 
 export async function startEval(input: {
-  /** api 模式的被测模型（models.json 条目 id）；本地直评时不传 */
+  /** Model under test in api mode (models.json entry id); omitted for local direct eval */
   modelId?: string;
   items: EvalItem[];
-  /** 本地直评（与 modelId 互斥）：底座 + checkpoint 直接评，本地加载模型 */
+  /** Local direct eval (mutually exclusive with modelId): evaluates base + checkpoint directly, loading the model locally */
   local?: EvalLocalTarget;
-  /** 插件来源（--external_plugins） */
+  /** Plugin sources (--external_plugins) */
   plugins?: string[];
-  /** 「将要执行」直写的附加参数原文（按空白切分追加） */
+  /** Raw extra arguments typed into "will run" (split on whitespace and appended) */
   extraArgs?: string;
 }): Promise<string> {
   const res = await fetch(apiBase() + '/api/eval', {
@@ -118,7 +110,7 @@ export async function stopEval(id: string): Promise<void> {
   if (!res.ok) throw new Error(tStatic('api.stopFailed', { status: res.status }));
 }
 
-/** 重命名：只改 TrainBench 里的显示名，不触碰任务本体与结果文件 */
+/** Rename: only changes the display name in TrainBench; the task itself and result files are untouched */
 export async function renameEval(id: string, name: string): Promise<void> {
   const res = await fetch(`${apiBase()}/api/eval/${encodeURIComponent(id)}`, {
     method: 'PATCH',

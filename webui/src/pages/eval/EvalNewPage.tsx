@@ -1,3 +1,5 @@
+// Copyright (c) ModelScope Contributors. All rights reserved.
+
 import { useEffect, useMemo, useState } from 'react';
 import { useNavigate, useSearchParams } from 'react-router-dom';
 import { FlaskConical } from 'lucide-react';
@@ -22,15 +24,14 @@ import { pushRecent } from '@/store/recent';
 import { prefillIntro, usePrefill } from '@/store/prefill';
 import { useT } from '@/i18n';
 
-/** 已选评测集在侧栏的摘要：带 limit 的标条数，否则标全量 */
+/** Sidebar summary of the selected eval sets: item count when a limit is set, otherwise full */
 function itemSummary(items: EvalItem[]): string {
   return items
     .map((it) => (it.limit ? `${it.dataset}(${it.limit})` : it.dataset))
     .join(' ');
 }
 
-/* 存档任务（datasetArgs 形态）→ 表单项（subsets 形态）的回显归一。
- * 落盘键是 EvalScope 的 subset_list；旧误键 subsets 的存档也认（回显不丢）。 */
+/* Normalize an archived task (datasetArgs shape) into form items (subsets shape). The persisted key is EvalScope's subset_list; archives written with the wrong key subsets are also accepted so nothing is lost on echo. */
 function fromStoredItem(it: EvalItem): EvalItem {
   const inner = (it.datasetArgs as Record<string, { subset_list?: unknown; subsets?: unknown }> | undefined)?.[it.dataset];
   const raw = inner?.subset_list ?? inner?.subsets;
@@ -42,16 +43,10 @@ function fromStoredItem(it: EvalItem): EvalItem {
   };
 }
 
-/* 部署页产出的本机实例在 models.json 里的登记标记；评测的被测模型只认它 */
+/* models.json marker of local instances produced by the deploy page; the only entries eval accepts as target models */
 const DEPLOYED_NOTE = 'swift 部署';
 
-/**
- * 新建评测。评测依附部署：被测模型只能选部署页产出的本机实例（models.json 里
- * note=swift 部署 的条目）——评测走 swift eval 的 api 模式（--eval_url 指向该
- * 实例的端点），本地不加载任何模型。评测集来自 EvalScope 的数据集注册表（可
- * 搜索）；选中即展开首段描述与子集勾选（部分勾选经 --eval_dataset_args 下传），
- * 每集可独立设「只评前 N 条」。
- */
+/** New eval. Evals depend on deployment: the target model can only be a local instance produced by the deploy page (models.json entries carrying the swift deploy note); the eval runs in swift eval api mode (--eval_url points at that instance's endpoint) and loads no model locally. Eval sets come from EvalScope's dataset registry (searchable); selecting one expands its description and subset checkboxes (partial selection is passed down via --eval_dataset_args), and each set can independently limit evaluation to the first N items. */
 export function EvalNewPage() {
   const { t } = useT();
   const navigate = useNavigate();
@@ -60,9 +55,9 @@ export function EvalNewPage() {
   const [models, setModels] = useState<ModelConfig[]>([]);
   const [datasets, setDatasets] = useState<EvalDatasetInfo[]>([]);
   const [modelId, setModelId] = useState('');
-  /** 搜索关键词过滤 290 个基准 */
+  /** Filter the 290 benchmarks by search keyword */
   const [query, setQuery] = useState('');
-  /** 选中项的 limit（key = dataset name；undefined = 全量） */
+  /** limit per selected dataset (key = dataset name; undefined = full) */
   const [items, setItems] = useState<EvalItem[]>([]);
   const [plugins, setPlugins] = useState<string[]>([]);
   const [extraArgs, setExtraArgs] = useState('');
@@ -73,7 +68,7 @@ export function EvalNewPage() {
     listModels()
       .then((configs) => {
         setModels(configs);
-        /* 默认选中第一个部署实例：评测只认部署条目（note=swift 部署） */
+        /* Default to the first deploy instance: eval only accepts deploy entries (note = swift deploy) */
         setModelId((prev) => prev || configs.find((m) => m.note === DEPLOYED_NOTE)?.id || '');
       })
       .catch((e) => toast.error(String(e)));
@@ -83,39 +78,31 @@ export function EvalNewPage() {
     listPlugins()
       .then((ps) => setPluginOptions(ps.map((p) => ({ value: p.source, label: p.id, hint: p.note }))))
       .catch(() => {
-        /* 清单不可达：TagInput 仍接受自由输入 */
+        /* Catalog unreachable: TagInput still accepts free input */
       });
   }, []);
 
-  /*
-   * 「以此为模板新建」入口：?from=<任务 id> 预填被测模型与评测集（含每集的
-   * limit）。任务不存在（TrainBench 重启后内存表清空）时静默退化为普通新建；
-   * listModels 的默认选中不会覆盖这里设的 modelId（它的 setModelId 只在
-   * prev 为空时生效）。
-   */
+  /* 'New from template' entry: ?from=<task id> prefills the target model and eval sets (with per-set limit). If the task no longer exists (in-memory table cleared by a TrainBench restart) it silently falls back to a plain new eval; listModels' default selection does not override the modelId set here (its setModelId only applies when prev is empty). */
   useEffect(() => {
     const from = searchParams.get('from');
-    /* AI 预填与模板克隆是两个互斥入口：带了预填就不回填模板任务 */
+    /* AI prefill and template clone are mutually exclusive entries: with a prefill, the template task is not backfilled */
     if (!from || prefill) return;
     listEvals()
       .then((tasks) => {
         const src = tasks.find((x) => x.id === from);
         if (!src) return;
         setModelId(src.modelId);
-        /* 兼容旧任务的 datasetArgs 形态：反解出 subsets 供表单回显 */
+        /* Legacy datasetArgs shape of old tasks: derive subsets for form echo */
         setItems(src.items.map((it) => ({ ...fromStoredItem(it) })));
         setPlugins(src.plugins ?? []);
         setExtraArgs(src.extraArgs ?? '');
       })
       .catch(() => {
-        /* 后端暂不可达：保持空表单 */
+        /* Backend unreachable: keep the form empty */
       });
   }, [searchParams]);
 
-  /*
-   * 首页 AI 创建工具带来的预填：mount 时读取（读取即清），字段缺失静默忽略。
-   * 评测集项带可选 limit；数据集名不在注册表里的照收——页面提交前自会校验。
-   */
+  /* Prefill from the home-page AI create tool: read on mount (reading clears it), missing fields silently ignored. Eval set items may carry a limit; dataset names not in the registry are accepted and validated before the page submits. */
   useEffect(() => {
     if (!prefill) return;
     const f = prefill.fields;
@@ -165,10 +152,7 @@ export function EvalNewPage() {
       prev.map((it) => (it.dataset === name ? { ...it, limit: limit && limit > 0 ? limit : undefined } : it)),
     );
 
-  /*
-   * 子集勾选：item.subsets 未设 = 全选（整集评测）；点选后存选中清单，回到全集
-   * 时归一化成未设（不传 datasetArgs）。至少保留一个——取消最后一个被忽略。
-   */
+  /* Subset selection: item.subsets unset = all selected (whole-set eval); once toggled, the selected list is stored, and returning to the full set normalizes back to unset (no datasetArgs). At least one is kept: unticking the last one is ignored. */
   const toggleSubset = (name: string, sub: string) => {
     const all = datasets.find((d) => d.name === name)?.subsets ?? [];
     setItems((prev) =>
@@ -185,11 +169,7 @@ export function EvalNewPage() {
   const selectAllSubsets = (name: string) =>
     setItems((prev) => prev.map((it) => (it.dataset === name ? { ...it, subsets: undefined } : it)));
 
-  /*
-   * 部分勾选子集时的 dataset_args 形态（EvalScope 的 {dataset: {subset_list: [...]}}）。
-   * 键名必须是 subset_list：BenchmarkMeta._update 对未知键静默丢弃，写 subsets
-   * 会不报错地评全集。全选不传——整集评测与显式列全部子集语义等价，省一个参数。
-   */
+  /* dataset_args shape for partial subset selection (EvalScope's {dataset: {subset_list: [...]}}). The key must be subset_list: BenchmarkMeta._update silently drops unknown keys, so writing subsets evaluates the full set without error. All-selected passes nothing: whole-set eval is equivalent to explicitly listing every subset. */
   const argsOf = (it: EvalItem): Record<string, unknown> | undefined => {
     const all = datasets.find((d) => d.name === it.dataset)?.subsets;
     if (it.subsets?.length && all && it.subsets.length < all.length) {
@@ -198,7 +178,7 @@ export function EvalNewPage() {
     return undefined;
   };
 
-  /* 提交/预览共用的逐集参数尾（limit + 子集选择） */
+  /* Per-dataset argument tail shared by submit and preview (limit + subset selection) */
   const itemTail = (it: EvalItem): string => {
     const args = argsOf(it);
     return (
@@ -208,14 +188,14 @@ export function EvalNewPage() {
   };
 
   const model = models.find((m) => m.id === modelId);
-  /* 被测模型候选 = 部署页产出的本机实例（评测依附部署，见组件头注释） */
+  /* Target model candidates = local instances produced by the deploy page (eval depends on deployment; see the component header) */
   const deployedModels = models.filter((m) => m.note === DEPLOYED_NOTE);
 
   const preview = useMemo(() => {
     if (!model || !items.length) {
       return t('ev.cmdHintApi');
     }
-    /* 插件与附加参数对每个评测集都生效 */
+    /* Plugins and extra arguments apply to every eval set */
     const tail =
       (plugins.length ? ` \\\n    --external_plugins ${plugins.join(' ')}` : '') +
       (extraArgs.trim() ? ` \\\n    ${extraArgs.trim()}` : '');
@@ -244,7 +224,7 @@ export function EvalNewPage() {
     try {
       const id = await startEval({
         modelId,
-        /* subsets 是表单态；后端只认 datasetArgs（部分勾选时才有） */
+        /* subsets is form state; the backend only reads datasetArgs (present only for partial selection) */
         items: items.map((it) => {
           const args = argsOf(it);
           return {
@@ -270,7 +250,7 @@ export function EvalNewPage() {
     }
   };
 
-  /* 交给 AI 助手的字段 */
+  /* Fields exposed to the AI assistant */
   const fields: ConfigField[] = [
     {
       key: 'model',
@@ -282,7 +262,7 @@ export function EvalNewPage() {
       key: 'eval_dataset',
       label: t('ev.datasets'),
       value: itemSummary(items),
-      /* AI 能引用所选集，但增删以用户在列表里的勾选为准 */
+      /* AI may reference the selected sets, but additions/removals follow the user's checkboxes in the list */
       apply: (v) =>
         setItems(
           v
@@ -318,7 +298,7 @@ export function EvalNewPage() {
       sections={[
         {
           title: t('ev.modelUnderTest'),
-          /* 问号提示（Panel.hint 渲染成标题旁的 CircleHelp）：评测依附部署的硬约束 */
+          /* Hint tooltip (Panel.hint renders a CircleHelp next to the title): the hard constraint that eval depends on deployment */
           hint: t('ev.deployHint'),
           content: (
             <FieldStack>
@@ -367,7 +347,7 @@ export function EvalNewPage() {
               <div className="border-border/60 max-h-96 overflow-auto rounded-lg border">
                 {filtered.map((d) => {
                   const picked = items.find((it) => it.dataset === d.name);
-                  /* 子集选择只在多子集时有意义（单名义子集如 default/main 不展示） */
+                  /* Subset selection only matters with multiple subsets (single nominal subsets such as default/main are not shown) */
                   const subsets = d.subsets && d.subsets.length > 1 ? d.subsets : undefined;
                   const pickedSubs = picked?.subsets ?? subsets ?? [];
                   return (
@@ -408,7 +388,7 @@ export function EvalNewPage() {
                         )}
                       </div>
                       {picked && (
-                        /* 选中即展开：描述 + 子集勾选 + 采样数量 */
+                        /* Selecting expands: description + subset checkboxes + sample count */
                         <div className="bg-muted/30 space-y-2.5 border-t px-3 py-2.5">
                           {d.description && (
                             <p className="text-muted-foreground line-clamp-3 text-[12px]" title={d.description}>

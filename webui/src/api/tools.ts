@@ -1,10 +1,6 @@
-/**
- * agent 工具（文件读写 / shell）的后端客户端。
- *
- * 执行面在 vite 中间件（运行机器）：文件读写限定 ~/.trainbench/workspace，
- * shell 的 cwd 也钉在那里；只读白名单命令直接执行，其余先拿 needApproval
- * 回执——由 ChatPage 弹审批卡片，用户允许后带 ack 重发才真正执行。
- */
+// Copyright (c) ModelScope Contributors. All rights reserved.
+
+/** Backend client for agent tools (file read/write, shell). Execution lives in the vite middleware on the run machine: file access and shell cwd are confined to ~/.trainbench/workspace; whitelisted read-only commands run directly, others require approval (ChatPage shows an approval card; the call is resent with ack after the user allows). */
 
 import { apiBase } from './base';
 import { tStatic } from '../i18n/static';
@@ -21,33 +17,30 @@ export async function fsTool(body: {
   oldString?: string;
   newString?: string;
   replaceAll?: boolean;
-  /**
-   * workspace（默认，可写）| swift（当前 python 环境安装的 swift 包根，只读）|
-   * external（用户登记的外部数据根，只读）
-   */
+  /** workspace (default, writable) | swift (installed swift package root, read-only) | external (user-registered external data root, read-only) */
   root?: 'workspace' | 'swift' | 'external';
-  /* read 的行范围（1-based offset + 行数；不带则整读） */
+  /* Line range for read (1-based offset + line count; omit to read all) */
   offset?: number;
   limit?: number;
-  /* grep：正则 + 命中数上限 */
+  /* grep: regex + max hit count */
   pattern?: string;
   maxResults?: number;
-  /* profile：统计哪个字段的值分布（可选） */
+  /* profile: field whose value distribution to compute (optional) */
   field?: string;
 }): Promise<{
   entries?: FsEntry[];
   content?: string;
   bytes?: number;
   replaced?: number;
-  /* read 行范围形态的元信息 */
+  /* Read line-range metadata */
   lines?: number;
   offset?: number;
   reachedEnd?: boolean;
-  /* grep 结果 */
+  /* grep result */
   matches?: string[];
   truncated?: boolean;
   scanned?: number;
-  /* profile 结果（fieldStats 只在传 field 时给出） */
+  /* profile result (fieldStats only when field is given) */
   rows?: number;
   badRows?: number;
   columns?: string[];

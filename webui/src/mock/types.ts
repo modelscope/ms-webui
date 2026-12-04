@@ -1,20 +1,11 @@
-/**
- * 领域模型的类型定义。
- * 字段刻意对齐设计文档里 meta.json / runtime.json 的约定，
- * 后面接后端时这些类型可以直接复用，页面不用动。
- */
+// Copyright (c) ModelScope Contributors. All rights reserved.
 
-/**
- * 任务状态。由后端从 exit_code + 查活推导，前端只负责显示，不自己算；
- * IDLE 例外——研究会话的「停摆待唤醒」由研究列表适配层从 stallSince 推导。
- */
+/** Domain model types. Fields deliberately follow the meta.json / runtime.json conventions from the design doc, so they can be reused as-is once the backend lands. */
+
+/** Task status. Derived by the backend from exit_code + liveness; the frontend only displays it. IDLE is the exception — the research list adapter derives "stalled, waiting for wake-up" from stallSince. */
 export type TaskStatus = 'RUNNING' | 'IDLE' | 'DONE' | 'FAILED' | 'STOPPED';
 
-/*
- * 后端小写状态 → 前端 TaskStatus 的唯一映射：五模块任务执行器共用这一组
- * 终态语义（deploy 的成功态是 running、starting 属运行中）。列表/详情页
- * 各自写三元链曾让「改一个枚举要动十个文件」——收口在这里，页面一行调用。
- */
+/* Sole mapping from backend lowercase status to frontend TaskStatus: shared terminal-state semantics across the five module task runners (deploy's success state is running; starting counts as running). */
 export function mapTaskStatus(s: string): TaskStatus {
   if (s === 'running' || s === 'starting') return 'RUNNING';
   if (s === 'failed') return 'FAILED';
@@ -24,36 +15,35 @@ export function mapTaskStatus(s: string): TaskStatus {
 
 export type TaskType = 'train' | 'eval' | 'export' | 'deploy' | 'workflow' | 'research' | 'scripts';
 
-/** 拉起方式：只有两种，连不连 server 是 payload 属性而非 runner */
+/** Launch mode: only two kinds; whether it connects to a server is a payload attribute, not the runner's */
 export type RunnerKind = 'local' | 'ray';
 
 export interface TaskItem {
-  /** {type}-{yyyymmdd-HHMMSS}-{short_uuid}，不可变 */
+  /** {type}-{yyyymmdd-HHMMSS}-{short_uuid}, immutable */
   id: string;
   type: TaskType;
-  /** 用户可改的显示名 */
+  /** User-editable display name */
   label: string;
-  /** 用户显式名（不含派生后缀）：改名弹窗预填用它，缺省回落 label */
+  /** Explicit user-given name (without derived suffix): used to prefill the rename dialog, falls back to label when absent */
   name?: string;
-  /** 显示层翻译标题（en 界面下中文 label 的英文译文）：标题渲染点与搜索/
-   * 改名预填/操作确认弹窗都消费 labelTr ?? label，未翻时 undefined 回落 */
+  /** Display-layer translated title (English translation of a zh label in the en UI): title rendering, search, rename prefill and action-confirm dialogs all consume labelTr ?? label; undefined falls back when untranslated */
   labelTr?: string;
-  /** 标题是否参与翻译（false=用户显式命名，豁免翻译显示原文） */
+  /** Whether the title is translated (false = explicitly named by the user, shown verbatim) */
   nameTr?: boolean;
   status: TaskStatus;
   createdAt: string;
   runner: RunnerKind;
-  /** 远端形态任务（mode=remote）的 server 地址：列表/详情如实展示跑在哪 */
+  /** Server address of a remote-mode task (mode=remote): shown as-is in the list/detail to indicate where it runs */
   serverUrl?: string;
   model: string;
-  /** 训练进度，仅 train */
+  /** Training progress, train only */
   step?: number;
   totalSteps?: number;
-  /** deploy 起来后进程写回 runtime.json 的实际地址 */
+  /** Actual address the process writes back to runtime.json once deploy is up */
   endpoint?: string;
-  /** 创建本任务的命令行：详情页展示，复制到终端可直接复现 */
+  /** Command line that created this task: shown on the detail page, copy to a terminal to reproduce */
   createCommand?: string;
-  /** 失败原因摘要 */
+  /** Failure reason summary */
   error?: string;
 }
 
@@ -65,9 +55,9 @@ export interface MetricPoint {
 }
 
 export interface CheckpointItem {
-  /** 目录名 */
+  /** Directory name */
   name: string;
-  /** 所属训练任务 id，即血缘的上一跳 */
+  /** Owning training task id, i.e. the previous hop in the lineage */
   fromTask: string;
   step: number;
   createdAt: string;
@@ -75,7 +65,7 @@ export interface CheckpointItem {
 
 export interface EvalResult {
   name: string;
-  /** 各数据集得分，雷达图的轴 */
+  /** Per-dataset scores, the axes of the radar chart */
   scores: Record<string, number>;
 }
 

@@ -1,3 +1,5 @@
+// Copyright (c) ModelScope Contributors. All rights reserved.
+
 import { defineTool, type AgentTool, type ToolContext } from './tools';
 import { clipFeedback } from './builtin';
 import type { PrefillModule, PrefillPayload } from '../store/prefill';
@@ -7,16 +9,9 @@ import { getExportLog, listExports, renameExport, stopExport } from '../api/expo
 import { listDeploys, getDeployLog, renameDeploy, stopDeploy } from '../api/deploy';
 import { listScripts, renameScript, stopScript } from '../api/scripts';
 
-/**
- * 首页（对话页）的任务工具集：创建四类任务、批量启动消融实验、列出现有任务、停止任务。
- *
- * 三类执行语义：create_* 是填参类（准备好预填载荷上抛给页面，回复区渲染
- * 「前往查看」按钮，跳转与启动都由用户自己决定）；start_train_batch 是立即
- * 执行类（一次审批后逐个 spawn，消融实验一起创建一起跑）；list_tasks 只读；
- * delete_task 立即执行类（审批卡确认后发停止 API）。
- */
+/** Home page (chat page) task toolset: create four kinds of tasks, batch-start ablation experiments, list existing tasks, stop tasks. Three execution semantics: create_* are fill-in tools (prepare a prefill payload raised to the page; the reply area renders a 'go to view' button; navigation and launch are the user's call); start_train_batch executes immediately (spawns one by one after a single approval; ablation experiments are created and run together); list_tasks is read-only; delete_task executes immediately (sends the stop API after approval card confirmation). */
 
-/** 首页场景的 system 注入：引导先收集参数再调工具 */
+/** Home page system injection: guides the model to collect parameters before calling tools */
 export const HOME_SYSTEM =
   '你可以通过工具操作这个 swift 工作台：创建训练/评测/导出/部署任务、批量启动消融实验、列出现有任务、停止任务。' +
   'create_* 是填参类：页面会话里调用后回复区会出现"前往查看"按钮，由用户自己决定点它跳到目标页启动还是继续对话调整——不要代替用户跳转，把按钮的事告诉用户即可。' +
@@ -25,17 +20,17 @@ export const HOME_SYSTEM =
   '调用前先把必要参数收集齐（模型、数据集等），缺的就先问用户，不要拿猜测值填。' +
   '停止任务与批量启动属于立即执行类操作，会先弹审批卡等用户确认。';
 
-/** 参数清洗：字符串数组（容错非数组输入） */
+/** Param sanitization: string array (tolerates non-array input) */
 const strArr = (v: unknown): string[] =>
   Array.isArray(v) ? v.map((x) => String(x ?? '').trim()).filter(Boolean) : [];
 
-/** 参数清洗：非负整数数组（GPU 卡号） */
+/** Param sanitization: non-negative integer array (GPU card indices) */
 const gpuArr = (v: unknown): number[] =>
   Array.isArray(v)
     ? v.map((x) => Number(x)).filter((n) => Number.isInteger(n) && n >= 0)
     : [];
 
-/** 参数清洗：标量 KV（训练旋钮，key = CLI flag 名） */
+/** Param sanitization: scalar KV (training knobs, key = CLI flag name) */
 const scalarKv = (v: unknown): Record<string, string | number | boolean> => {
   if (!v || typeof v !== 'object' || Array.isArray(v)) return {};
   const out: Record<string, string | number | boolean> = {};
@@ -47,7 +42,7 @@ const scalarKv = (v: unknown): Record<string, string | number | boolean> => {
 
 const str = (v: unknown): string => (typeof v === 'string' ? v.trim() : '');
 
-/** 评测任务一行列表文案：完成态带逐集分数与报告路径（事实 + 建议动作同包） */
+/** One-line list text for evaluation tasks: the completed state carries per-dataset scores and the report path (facts + suggested action in one package) */
 function evalTaskLine(t: EvalTaskInfo): string {
   const head = `- ${t.id} · ${t.status} · ${t.name ?? t.modelId}`;
   const scores = (t.report ?? [])
@@ -57,36 +52,29 @@ function evalTaskLine(t: EvalTaskInfo): string {
 }
 
 export interface CreatedLink {
-  /** 目标 New 页的模块（预填通道按模块分键） */
+  /** Module of the target New page (the prefill channel is keyed by module) */
   module: PrefillModule;
-  /** 跳转路由（如 /train/new） */
+  /** Navigation route (e.g. /train/new) */
   to: string;
-  /** 模块名快照（构造时的硬编码中文，仅为兼容落盘的挂起载荷保留；按钮/卡片
-   * 文案已改为渲染层按 module 键经 i18n 出词跟随界面语言，不再读它） */
+  /** Module-name snapshot (hardcoded Chinese at construction, kept only for compatibility with persisted pending payloads; button/card text is now resolved by the rendering layer via i18n on the module key and no longer reads this) */
   label: string;
-  /** 点击按钮时才写入的预填载荷（含会话续聊上下文） */
+  /** Prefill payload written only on button click (including the conversation continuation context) */
   payload: PrefillPayload;
 }
 
 export interface HomeToolOptions {
-  /** 触发本轮工具调用的用户原话（进预填载荷，目标页助手用它做需求复述） */
+  /** The user's original words that triggered this tool call (into the prefill payload; the target page assistant uses it to restate the requirement) */
   userRequest: string;
-  /*
-   * 创建意图挂起入口（引擎传入，唯一构造方）：把 link 上抛给页面渲染「前往
-   * 查看」按钮并挂起等用户决定——点按钮跳转并预填、点「稍后再说」保留意图
-   * 不阻塞后续对话；回传文本即工具结果。页面不在场时挂起等浏览器回来（与
-   * 审批同语义，无超时）。
-   */
+  /* Create-intent suspension entry (passed in by the engine, the only constructor): raises the link to the page to render a 'go to view' button and suspends for the user's decision - clicking navigates and prefills, 'later' keeps the intent without blocking the conversation; the returned text is the tool result. With the page absent it suspends until the browser returns (same semantics as approval, no timeout). */
   onPendingCreate: (link: CreatedLink) => Promise<string>;
-  /** 发起创建的会话 id：随预填带给目标页，助手加载该会话的 turns 桶续聊 */
+  /** Conversation id of the creating turn: passed with the prefill to the target page, whose assistant loads that conversation's turns bucket to continue */
   conv?: string;
-  /** 发起创建的模型 id：turns 按会话 × 模型分桶，续聊要加载对应桶 */
+  /** Model id of the creating turn: turns are bucketed by conversation x model, so continuing needs the matching bucket */
   model?: string;
 }
 
 export function homeTools({ userRequest, onPendingCreate, conv, model }: HomeToolOptions): AgentTool[] {
-  /* create_* 共用骨架：备好预填载荷 → 挂起上抛创建意图（页面渲染按钮）→
-   * 用户决定后回喂结果（含缺参提示）。 */
+  /* Shared skeleton of create_*: prepare the prefill payload -> raise the create intent (page renders the button) -> feed back the result after the user's decision (including missing-param hints). */
   const createTool = (
     name: string,
     module: 'train' | 'eval' | 'export' | 'deploy',
@@ -169,12 +157,7 @@ export function homeTools({ userRequest, onPendingCreate, conv, model }: HomeToo
     },
   );
 
-  /*
-   * 消融实验批量启动：与 create_train 同一套参数清洗，但走立即执行语义——
-   * 一次审批通过后逐个 POST /api/train 真正 spawn。这是与「填参类」的
-   * 分界：多个实验一起创建时页面预填通道只能装一份，逐个跳转亲手启动不可
-   * 行，所以由 agent 直接启动，代价是必须过审批卡。
-   */
+  /* Batch start of ablation experiments: same param sanitization as create_train but immediate execution - after one approval, POST /api/train one by one to really spawn. This is the boundary with the fill-in kind: with several experiments the page prefill channel holds only one and navigating to launch each by hand is impractical, so the agent launches them directly at the cost of the approval card. */
   const startTrainBatch = defineTool(
     {
       type: 'function',
@@ -210,7 +193,7 @@ export function homeTools({ userRequest, onPendingCreate, conv, model }: HomeToo
       },
     },
     async (args, ctx: ToolContext) => {
-      /* base + overrides 合并出一个实验的完整入参：顶层字段覆盖，params 逐键深合 */
+      /* Merges base + overrides into one experiment's complete input: top-level fields override, params merge deep per key */
       const mergeExp = (ov: Record<string, unknown>): Record<string, unknown> => ({
         ...base,
         ...ov,
@@ -233,7 +216,7 @@ export function homeTools({ userRequest, onPendingCreate, conv, model }: HomeToo
       if (!model) return '缺少基础配置里的模型（base.model）；先向用户收集齐再调用。';
       if (!strArr(base.datasets).length) return '缺少基础配置里的训练数据集（base.datasets）；先向用户收集齐再调用。';
       if (!exps.length) return 'experiments 为空；每个实验需要 name 与 overrides（至少给 name）。';
-      /* 把将要启动的实验清单亮给用户审批：差异点列全，用户看得见再确认 */
+      /* Show the experiment list about to start for user approval: every difference listed, confirm only when the user sees it */
       const summary = exps
         .map((it) => {
           const ov = (args.experiments as Record<string, unknown>[]).find(
@@ -436,7 +419,7 @@ export function homeTools({ userRequest, onPendingCreate, conv, model }: HomeToo
       try {
         if (type === 'train') {
           const tasks = await listTrains();
-          /* 进度与续跑提示——事实 + 建议动作同包 */
+          /* Progress and resume hints - facts + suggested action in one package */
           lines.push(
             ...tasks.map((t) => {
               const head = `- ${t.id} · ${t.status} · ${trainTaskLabel(t)}`;
@@ -449,7 +432,7 @@ export function homeTools({ userRequest, onPendingCreate, conv, model }: HomeToo
           );
         } else if (type === 'eval') {
           const tasks = await listEvals();
-          /* 事实 + 建议动作同包：完成态带逐集分数与报告路径，对账不用翻研究页 */
+          /* Facts + suggested action in one package: the completed state carries per-dataset scores and the report path, no need to open the research page to reconcile */
           lines.push(...tasks.map(evalTaskLine));
         } else if (type === 'export') {
           const tasks = await listExports();
@@ -459,7 +442,7 @@ export function homeTools({ userRequest, onPendingCreate, conv, model }: HomeToo
           lines.push(...tasks.map((t) => `- ${t.id} · ${t.status} · ${t.name ?? t.servedName}`));
         } else if (type === 'script') {
           const tasks = await listScripts();
-          /* 运行中带时长，附日志尾一行：一次调用看全在飞脚本（替代反复 read_script_log 轮询） */
+          /* Running state carries duration plus the last log line: one call shows all in-flight scripts (replacing repeated read_script_log polling) */
           lines.push(
             ...tasks.map((t) => {
               const mins = Math.max(1, Math.round((Date.now() - new Date(`${t.startedAt.replace(' ', 'T')}Z`).getTime()) / 60_000));
@@ -479,11 +462,7 @@ export function homeTools({ userRequest, onPendingCreate, conv, model }: HomeToo
     },
   );
 
-  /*
-   * 按需读任务日志：事件里只嵌尾几行，失败归因要深读时从这里拿。四类任务
-   * 的 /log 端点同形态（环形缓冲，截尾 500 行）；脚本任务已有专用
-   * read_script_log，不重复覆盖。
-   */
+  /* On-demand task log reading: events only embed the last few lines; use this for deep failure attribution. The four task kinds share the same /log endpoint shape (ring buffer, last 500 lines); script tasks already have read_script_log and are not duplicated. */
   const readTaskLog = defineTool(
     {
       type: 'function',
@@ -521,7 +500,7 @@ export function homeTools({ userRequest, onPendingCreate, conv, model }: HomeToo
                   : null;
         if (!lines) return `未知任务类型: ${type}`;
         const slice = lines.slice(-tail);
-        /* 训练/评测日志行密且长，500 行上限仍可能上万字符——与 read_script_log 同构套回喂截断 */
+        /* Train/eval log lines are dense and long; 500 lines can still exceed 10k chars - same feedback truncation as read_script_log */
         return slice.length
           ? clipFeedback(
               `${type} 任务 ${id} 日志最近 ${slice.length}/${lines.length} 行：\n${slice.join('\n')}`,
@@ -583,12 +562,7 @@ export function homeTools({ userRequest, onPendingCreate, conv, model }: HomeToo
   return [createTrain, startTrainBatch, createEval, createExport, createDeploy, listTasks, readTaskLog, deleteTask];
 }
 
-/*
- * 任务页（列表/详情）助手的工具集：只作用于本页模块。停止与删除在 TrainBench
- * 任务表里是同一操作（DELETE = SIGTERM 终止进程；已完成任务无进程可杀，
- * 调了也只是标记 stopped），两个名字都注册是有意的语义 affordance——模型
- * 说「停掉它」和「删掉它」都落在同一端点，不要当漂移去合并。
- */
+/* Toolset of the task page (list/detail) assistant: acts only on this page's module. Stop and delete are the same operation in the TrainBench task table (DELETE = SIGTERM to the process; completed tasks have no process to kill, so calling only marks stopped). Registering both names is a deliberate affordance - 'stop it' and 'delete it' land on the same endpoint; do not merge them as drift. */
 export function moduleTaskTools(module: 'train' | 'eval' | 'export' | 'deploy' | 'script'): AgentTool[] {
   const labels: Record<typeof module, string> = {
     train: '训练',

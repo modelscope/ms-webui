@@ -1,21 +1,17 @@
-/**
- * 插件登记的 TrainBench 后端客户端。
- *
- * 后端是 ~/.trainbench/plugins.json（vite 中间件 CRUD）。一条登记 = 一个
- * external_plugins 来源（本地 .py / 本地文件夹 / hub id），训练等页面的
- * 插件选择读它，选中即把 source 放进命令行 --external_plugins。
- */
+// Copyright (c) ModelScope Contributors. All rights reserved.
+
+/** TrainBench backend client for plugin registration. The backend is ~/.trainbench/plugins.json (vite middleware CRUD). One registration = one external_plugins source (local .py / local folder / hub id); the plugin pickers on training and other pages read it, and the selected source goes into --external_plugins on the command line. */
 
 import { apiBase } from './base';
 import { tStatic } from '../i18n/static';
 
-/** 一条插件登记（后端 StoredPlugin 的镜像） */
+/** One plugin registration (mirror of the backend StoredPlugin) */
 export interface StoredPlugin {
-  /** 登记名（缺省取 source） */
+  /** Registration name (defaults to source) */
   id: string;
-  /** 本地 .py / 本地文件夹 / hub id（ms:// 或 hf://） */
+  /** Local .py / local folder / hub id (ms:// or hf://) */
   source: string;
-  /** 类型标注（model/dataset/template/reward/tool/sampler 等自由标签） */
+  /** Type tag (free-form labels such as model/dataset/template/reward/tool/sampler) */
   tags: string[];
   note?: string;
 }
@@ -26,7 +22,7 @@ export async function listPlugins(): Promise<StoredPlugin[]> {
   return (await res.json()).plugins;
 }
 
-/** 新增或按 id 覆盖一条登记 */
+/** Add a registration or overwrite by id */
 export async function savePlugin(input: { id?: string; source: string; tags?: string[]; note?: string }): Promise<void> {
   const res = await fetch(apiBase() + '/api/plugins', {
     method: 'POST',

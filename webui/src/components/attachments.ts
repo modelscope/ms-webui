@@ -1,11 +1,8 @@
+// Copyright (c) ModelScope Contributors. All rights reserved.
+
 import type { MessageKey } from '@/i18n';
 
-/**
- * 会话附件图片的统一入口：长边压到 1120、转 JPEG（透明区域垫白底）。
- * 两个动机——多模态模型的有效分辨率就在这一档，更大的图只是浪费 token；
- * data URL 还要随消息进持久化，原图动辄几 MB 会撞存储配额。
- * 首页 ChatPage 与各页 AI 助手面板（PageAssistant）共用同一条处理路。
- */
+/** Single entry for chat attachment images: longest side compressed to 1120, converted to JPEG (transparent areas on a white background). Multimodal models' effective resolution is around this scale (larger only wastes tokens) and data URLs are persisted with messages (originals of several MB would hit storage quotas). Shared by ChatPage and each page's PageAssistant. */
 export async function normalizeImage(file: File, t: (key: MessageKey) => string): Promise<string> {
   const bitmap = await createImageBitmap(file);
   const scale = Math.min(1, 1120 / Math.max(bitmap.width, bitmap.height));

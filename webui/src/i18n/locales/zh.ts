@@ -1,11 +1,8 @@
-/**
- * 中文文案（源语言）。key 扁平命名：`区域.条目`，新增页面按前缀扩展。
- *
- * 这里是唯一真相源：MessageKey 类型从本文件推导，en.ts 缺译的 key
- * 运行时回落到这里——翻译可以按页面渐进补齐，不会出现空串。
- */
+// Copyright (c) ModelScope Contributors. All rights reserved.
+
+/** zh copy (source language). Flat keys: `area.item`; new pages extend by prefix. This is the single source of truth: the MessageKey type is inferred from this file and keys missing in en.ts fall back here at runtime, so translations can be filled in page by page without empty strings. */
 export const zh = {
-  /* ---------- 模块导航（theme/modules.ts 消费） ---------- */
+  /* ---------- Module navigation (consumed by theme/modules.ts) ---------- */
   'nav.chat': '对话',
   'nav.chatNew': '新建对话',
   'nav.train': '训练',
@@ -26,7 +23,7 @@ export const zh = {
   'nav.scripts.desc': '工作空间脚本的后台执行任务（前处理 / 数据分析）',
   'nav.plugins.desc': '登记 external_plugins 来源，训练等页面直接选用',
 
-  /* ---------- 通用 ---------- */
+  /* ---------- Common ---------- */
   'common.confirm': '确认',
   'common.cancel': '取消',
   'common.save': '保存',
@@ -42,13 +39,13 @@ export const zh = {
   'common.recent': '最近',
   'common.back': '返回',
 
-  /* ---------- 侧栏外壳 ---------- */
+  /* ---------- Sidebar shell ---------- */
   'sidebar.preferences': '偏好设置',
   'sidebar.msToken': 'MS Token',
   'sidebar.msTokenOn': '已配置',
   'sidebar.msTokenOff': '未配置',
 
-  /* ---------- 标题栏 ---------- */
+  /* ---------- Titlebar ---------- */
   'titlebar.collapseSidebar': '收起侧栏',
   'titlebar.expandSidebar': '展开侧栏',
   'titlebar.back': '后退',
@@ -59,12 +56,12 @@ export const zh = {
   'titlebar.pageResult': '结果',
   'titlebar.pageEdit': '编辑',
 
-  /* ---------- 底部 tips 条 ---------- */
+  /* ---------- Bottom tips bar ---------- */
   'tipsbar.next': '下一条',
   'tipsbar.dismissOnce': '暂不显示；可在偏好设置中永久关闭',
   'tipsbar.viewSource': '查看文档',
 
-  /* ---------- 偏好设置页 ---------- */
+  /* ---------- Settings page ---------- */
   'settings.title': '偏好设置',
   'settings.descNormal': '存储在运行机器（~/.trainbench/trainbench-settings.json），TrainBench 停止或更换浏览器后仍然可用；修改立即生效',
   'settings.descExpo': '展览模式：设置仅保留在当前浏览器会话（刷新后恢复默认），不写入运行机器',
@@ -173,7 +170,7 @@ export const zh = {
   'settings.thinkingMid': '低',
   'settings.thinkingHigh': '高',
 
-  /* ---------- 任务通用（列表/详情/状态） ---------- */
+  /* ---------- Task common (list/detail/status) ---------- */
   'task.all': '全部',
   'task.running': '运行中',
   'task.done': '已完成',
@@ -220,7 +217,7 @@ export const zh = {
   'task.metaTaskId': '任务 id',
   'task.metaCommand': '创建命令',
 
-  /* ---------- 状态标签 ---------- */
+  /* ---------- Status labels ---------- */
   'status.running': '运行中',
   'status.runningHint': '进程存活，且尚未写出 exit_code',
   'status.done': '已完成',
@@ -232,7 +229,7 @@ export const zh = {
   'status.idle': '待唤醒',
   'status.idleHint': '30 分钟无在飞任务，处于停摆哨兵的周期唤醒静默期；刚空闲的前 30 分钟仍显示运行中',
 
-  /* ---------- AI 助手面板 ---------- */
+  /* ---------- AI assistant panel ---------- */
   'assistant.toolResult': '[工具结果]',
   'assistant.toolCall': '[调用]',
   'assistant.stopped': '⏹ 已停止',
@@ -252,7 +249,7 @@ export const zh = {
   'assistant.quick8': '引擎选哪个',
   'assistant.quick9': '端口为什么留 0',
 
-  /* ---------- 表单外壳补遗 ---------- */
+  /* ---------- Form shell extras ---------- */
   'shell.askConfig': '问这份配置：字段怎么填、有没有坑',
   'shell.willRun': '将要执行',
   'shell.extraArgsPlaceholder': '--warmup_ratio 0.05 --save_total_limit 2 …（原样追加）',
@@ -261,7 +258,7 @@ export const zh = {
   'shell.extraArgsFormat': "按空白字符进行拆分，并追加到命令末尾；若值中包含空格，请为其加上引号，例如：--system 'You are…'",
   'shell.runScriptHint': '提交后会在任务目录下生成 run.sh 与配置文件，由它负责重定向日志、执行命令、并在结束时写出退出码。',
 
-  /* ---------- AI 对话面板 ---------- */
+  /* ---------- AI chat panel ---------- */
   'chatPanel.placeholder': '问点什么……',
   'chatPanel.demoHint': '回答是本地示意，未接后端模型',
   'chatPanel.thinking': '正在想……',
@@ -274,7 +271,7 @@ export const zh = {
   'chatPanel.discard': '不采纳这条建议',
   'chatPanel.discarded': '已忽略',
 
-  /* ---------- 选卡 ---------- */
+  /* ---------- GPU picker ---------- */
   'gpu.local': '本机选卡',
   'gpu.cluster': '声明卡数',
   'gpu.clusterHint': '；要只声明张数请切到"声明卡数"',
@@ -290,7 +287,7 @@ export const zh = {
   'gpu.noLocal': '未探测到本机 GPU（无 nvidia-smi 或无卡）——本机模式下不设卡限制，由驱动默认分配',
   'gpu.cardsUnit': '张卡',
 
-  /* ---------- 小件 ---------- */
+  /* ---------- Small widgets ---------- */
   'copy.copy': '复制',
   'copy.copied': '已复制',
   'select.removeTag': '移除 {value}',
@@ -306,7 +303,7 @@ export const zh = {
   'approval.headlessBadge': '后台自动研究中挂起的审批（浏览器关闭期间发起，处理后恢复自动迭代）',
 
 
-  /* ---------- RL 双组配卡 ---------- */
+  /* ---------- RL dual-group GPU assignment ---------- */
   'rl.title': 'RL 双组配卡（训练 actor + 采样 sampler）',
   'rl.placement': '放置模式',
   'rl.placementHint': '独立分片：各组各占各卡、可异步重叠；colocate：采样器与训练共卡时间分片，省卡但吞吐打折',
@@ -329,7 +326,7 @@ export const zh = {
   'rl.errTeacherCount': '辅助组段数 {n} 与教师数 {k} 不一致（spread 时每教师一段）',
   'rl.errOverBudget': '合计 {total} 张超出可用 {pool} 张',
 
-  /* ---------- 并行规划器 ---------- */
+  /* ---------- Parallel planner ---------- */
   'planner.desc': '调节各组并行规格：每组卡数由规格的 rank 维乘积自动算出（无需另调 world size）。确认后写入命令，取消或关闭则还原',
   'planner.groupCountSuffix': '（{n} 组）',
   'planner.dimsAvailable': '维度可用：dp / fsdp / ep / ul（tp、pp、cp 等 megatron 专用，已隐藏）',
@@ -404,7 +401,7 @@ export const zh = {
   'planner.titlePlain': '并行规划',
   'planner.cardsPerGroup': '{n} 卡/组',
 
-  /* ---------- 训练预检弹窗 ---------- */
+  /* ---------- Training preflight dialog ---------- */
   'pre.trainableStructure': '可训练结构',
   'pre.selectModelStructure': '选择模型后显示结构与训练区域',
   'pre.finishModelStructure': '完成模型输入后自动显示结构与训练区域',
@@ -415,13 +412,13 @@ export const zh = {
   'pre.datasetSamples': '数据样例',
   'pre.truncated': '仅展示前 {n} 条',
 
-  /* ---------- 页面外壳（列表/详情/表单通用） ---------- */
+  /* ---------- Page shell (list/detail/form common) ---------- */
   'shell.backToList': '返回{module}列表',
   'shell.backTo': '返回{module}',
   'shell.taskNotFound': '找不到任务 {id}',
   'shell.tabsPending': '内容加载中…',
 
-  /* ---------- 训练表单字段（config/trainForm.ts 消费） ---------- */
+  /* ---------- Training form fields (consumed by config/trainForm.ts) ---------- */
   'tf.descSft': '监督微调：数据集是"指令 + 回答"对（messages / query-response）',
   'tf.descPt': '预训练：数据集是纯文本语料，不套对话模板',
   'tf.descRl': '偏好与强化学习：离线族（dpo 等）需偏好数据集，在线族（grpo 等）需 prompt 集 + rollout',
@@ -546,7 +543,7 @@ export const zh = {
   'tf.auxPlacement': '教师布局',
   'tf.auxPlacementHint': 'pack 共享一组卡串行 / spread 各占一组并发',
 
-  /* ---------- 训练创建页 ---------- */
+  /* ---------- Training create page ---------- */
   'tn.cardsList': '卡 {ids}',
   'tn.byLocalType': '按本机卡型 {name}',
   'tn.cmdToken': '<登录 token>',
@@ -617,7 +614,7 @@ export const zh = {
   'tn.launching': '启动中…',
   'tn.launchBtn': '启动训练',
 
-  /* ---------- 训练详情页 ---------- */
+  /* ---------- Training detail page ---------- */
   'tdl.step': '当前 step',
   'tdl.lastLoss': '最新 loss',
   'tdl.progress': '训练进度',
@@ -634,7 +631,7 @@ export const zh = {
   'tdl.progressMeta': '进度',
   'tdl.sourceModel': '基座模型',
 
-  /* ---------- 训练对比页 ---------- */
+  /* ---------- Training compare page ---------- */
   'tcmp.stopped': '已停止',
   'tcmp.codeIdentical': '{target} 与基准 {base} 的代码完全一致',
   'tcmp.base': '基准：',
@@ -665,7 +662,7 @@ export const zh = {
   'tcmp.diffBaseHint': '点上方任务 chip 可切换 diff 基准（对照组）。',
   'tcmp.loadingCode': '正在读取任务代码…',
 
-  /* ---------- 对话页 ---------- */
+  /* ---------- Chat page ---------- */
   'chat.defaultPrompt': '微调一个自我认知的 lora 模型',
   'chat.attachmentAlt': '附件 {i}',
   'chat.attachedImage': '附图 {j}',
@@ -728,7 +725,7 @@ export const zh = {
   'chat.higherBetter': '越高越好',
   'chat.lowerBetter': '越低越好',
 
-  /* ---------- 研究页 ---------- */
+  /* ---------- Research page ---------- */
   'rs.preparing': '准备数据',
   'rs.training': '训练中',
   'rs.evaluating': '评测中',
@@ -780,7 +777,7 @@ export const zh = {
   'rs.evKindStatus': '状态',
   'rs.evKindRecord': '记分',
 
-  /* ---------- 导出页 ---------- */
+  /* ---------- Export page ---------- */
   'exp.cmdModel': '<底座模型：hub id 或本地路径>',
   'exp.cmdAdapters': '<LoRA checkpoint 目录>',
   'exp.cmdCalib': '<校准数据集 id>',
@@ -835,7 +832,7 @@ export const zh = {
   'exp.goDeploy': '去部署',
   'task.stopped': '已停止',
 
-  /* ---------- 评测页 ---------- */
+  /* ---------- Eval page ---------- */
   'ev.cmdHintApi': '# 选择被测模型与至少一个评测集后生成命令\nswift eval --model <模型名> --eval_url <端点> --eval_dataset <数据集>',
   'ev.cmdApiNote': '# 逐评测集串行执行（api 模式，本地不加载模型）',
   'ev.errModel': '先选择被测模型',
@@ -870,7 +867,7 @@ export const zh = {
   'ev.running': '评测进行中，完成后此处展示逐集分数',
   'ev.resultTab': '结果',
 
-  /* ---------- 部署页 ---------- */
+  /* ---------- Deploy page ---------- */
   'dp.cmdComment': '# 实际执行的命令（由 TrainBench 任务执行器拉起，attached 模式）',
   'dp.cmdModel': '<模型 id 或本地路径>',
   'dp.cmdServedName': '<默认取模型名>',
@@ -929,7 +926,7 @@ export const zh = {
   'dp.mergeLoraHint': '勾上后启动时现场把单个 adapter 合并进底座权重（--merge_lora true）：启动慢但请求不走 adapter 路由；不勾则多 adapter 直接挂载、按名字路由。仅挂载 LoRA 断点时可用（全量模型置灰）',
   'dp.tryBtn': '试用',
 
-  /* ---------- 通用补遗 ---------- */
+  /* ---------- Common extras ---------- */
   'common.name': '名称',
   'common.source': '来源',
   'common.note': '备注',
@@ -937,7 +934,7 @@ export const zh = {
   'common.deleted': '已删除：{name}',
   'common.editing': '编辑：{id}',
 
-  /* ---------- 脚本页 ---------- */
+  /* ---------- Scripts page ---------- */
   'sc.cmdHint': '# 填脚本路径后生成命令\n解释器按脚本后缀分派（python/bash/node，其余直接执行）',
   'sc.errPath': '填脚本路径（工作空间内，如 challenger/judge.py）',
   'sc.taskLabel': '脚本 {path}',
@@ -964,7 +961,7 @@ export const zh = {
 'sc.run': '执行',
   'sc.workspace': '工作空间',
 
-  /* ---------- 插件页 ---------- */
+  /* ---------- Plugins page ---------- */
   'pg.desc': '登记 --external_plugins 来源（本地 .py / 文件夹 / hub id），保存后训练等页面即可选用',
   'pg.errSource': '路径必填（.py / 目录或 hub id）',
   'pg.add': '新增插件',
@@ -985,7 +982,7 @@ export const zh = {
   'pg.delTitle': '删除插件"{id}"？',
   'pg.delDesc': '只删登记，不动源文件；训练等页面的选择列表将不再包含它。',
 
-  /* ---------- 模型配置页 ---------- */
+  /* ---------- Model config page ---------- */
   'md.errRequired': '名称、Base URL、模型名三项必填',
   'md.title': '模型配置',
   'md.descExpo': '展览模式：默认模型随登录会话鉴权（key 不落盘），下方机器配置只读',
@@ -1000,7 +997,7 @@ export const zh = {
   'md.delDesc': '对话页下拉与正在进行的对比列将不再包含它。',
 
 
-  /* ---------- workflow：编排 ---------- */
+  /* ---------- workflow: orchestration ---------- */
   'wf.portModel': '模型',
   'wf.portTemplate': '模板',
   'wf.portDataset': '数据集',
@@ -1398,7 +1395,7 @@ export const zh = {
   'wf.listSep': '、',
 
 
-  /* ---------- api 层与杂项 ---------- */
+  /* ---------- api layer and misc ---------- */
   'api.startFailed': '启动失败',
   'api.stopFailed': '停止失败: {status}',
   'api.renameFailed': '重命名失败',
@@ -1498,7 +1495,7 @@ export const zh = {
   'task.stopConfirm': '停止"{label}"？',
   'md.baseUrlHint': 'OpenAI 兼容根地址，如 https://api.openai.com/v1',
 
-  /* ---------- 主题与语言 ---------- */
+  /* ---------- Theme and language ---------- */
   'theme.light': '浅色',
   'theme.dark': '深色',
   'theme.system': '跟随系统',

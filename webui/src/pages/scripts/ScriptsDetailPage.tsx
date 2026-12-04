@@ -1,3 +1,5 @@
+// Copyright (c) ModelScope Contributors. All rights reserved.
+
 import { useCallback, useEffect, useState } from 'react';
 import { useNavigate, useParams } from 'react-router-dom';
 import { RotateCw } from 'lucide-react';
@@ -12,7 +14,7 @@ import { renameRecent } from '@/store/recent';
 import { useT } from '@/i18n';
 import { toast } from 'sonner';
 
-/** 后端脚本状态 -> 详情页任务状态 */
+/** Backend script status -> detail page task status */
 function toTaskItem(t: ScriptTaskInfo): TaskItem {
   const status = mapTaskStatus(t.status);
   return {
@@ -23,10 +25,7 @@ function toTaskItem(t: ScriptTaskInfo): TaskItem {
     createdAt: t.startedAt,
     runner: 'local',
     model: t.script,
-    /*
-     * 创建命令：与执行器 spawn 的形态一致（工作空间根 + 解释器现读 + -u
-     * 无缓冲），复制到终端跑的是同一个脚本。args 含空格时逐个加引号还原。
-     */
+    /* Creation command: same shape the runner spawns (workspace root + interpreter read live + -u unbuffered), so pasting into a terminal runs the same script. args containing spaces are quoted individually. */
     createCommand: [
       `$ python -u ${t.script}`,
       ...t.args.map((a) => (/\s/.test(a) ? `    "${a}"` : `    ${a}`)),
@@ -34,16 +33,16 @@ function toTaskItem(t: ScriptTaskInfo): TaskItem {
   };
 }
 
-/** 脚本任务详情：只有日志一个 Tab（脚本的产物落在工作空间里，由对话里的 agent 继续处理）。 */
+/** Script task detail: only a Logs tab (script artifacts land in the workspace and are handled further by the conversation agent). */
 export function ScriptsDetailPage() {
   const { t } = useT();
   const { id } = useParams();
   const navigate = useNavigate();
   const [tasks, setTasks] = useState<TaskItem[]>([]);
-  /* 原始任务表：重跑要拿 script/args */
+  /* Raw task table: rerun needs script/args */
   const [raw, setRaw] = useState<ScriptTaskInfo[]>([]);
   const [log, setLog] = useState<string[]>([]);
-  /* 页面 AI 助手：任务管理工具（列出/停止/重命名），入口在页头 Bot 按钮 */
+  /* Page AI assistant: task management tools (list/stop/rename), opened from the Bot button in the page header */
   const [assistantOpen, setAssistantOpen] = useState(false);
   const { settings } = useSettings();
 
@@ -93,7 +92,7 @@ export function ScriptsDetailPage() {
         tabs={tabs}
         activeTab="log"
         onAssistant={() => setAssistantOpen(true)}
-        /* 重跑：进新建页预填本任务 script/args，改完参数再启动 */
+        /* Rerun: open the new page prefilled with this task's script/args, edit the args and start again */
         actions={
           current ? (
             <ActionButton
@@ -111,7 +110,7 @@ export function ScriptsDetailPage() {
           id
             ? async (_id, name) => {
                 await renameScript(_id, name);
-                /* 侧栏「最近」存的是启动时的标签快照，改名后同步跟手 */
+                /* The sidebar 'Recent' list stores the label snapshot taken at start; keep it in sync after renames */
                 renameRecent(`scripts:${_id}`, name);
                 await refresh();
               }

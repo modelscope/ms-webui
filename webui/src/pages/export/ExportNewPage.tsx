@@ -1,3 +1,5 @@
+// Copyright (c) ModelScope Contributors. All rights reserved.
+
 import { useEffect, useMemo, useState } from 'react';
 import { useNavigate, useSearchParams } from 'react-router-dom';
 import { Package } from 'lucide-react';
@@ -22,20 +24,12 @@ import { useT } from '@/i18n';
 
 type QuantMethod = 'none' | 'awq' | 'gptq' | 'bnb';
 
-/** 位宽跟着方法走：awq / gptq 是 int4，bnb 是 int8——不单独给一个选项 */
+/** Bit width follows the method: awq / gptq are int4, bnb is int8 - no separate option */
 function quantBits(method: Exclude<QuantMethod, 'none'>): number {
   return method === 'bnb' ? 8 : 4;
 }
 
-/**
- * 新建导出。表单直连 vite 任务执行器（POST /api/export）：一个任务 = 一次
- * `swift export` 子进程，LoRA 合并 / 量化 / 推送 Hub 可组合（CLI 支持链式：
- * 先合并再量化再推送）。产物固定落 ~/.trainbench/export/<任务 id>/output/。
- *
- * 源是单模型输入：hub 模型或训练产物 checkpoint——命中本机 ckpt 时自动分流
- * （full 直接用；LoRA 经 lineage.json 自动配出训练底座，断点路径写进
- * adapters），与部署页的模型输入同风格。
- */
+/** New export. The form posts straight to the vite task runner (POST /api/export): one task = one `swift export` child process; LoRA merge / quantize / push to Hub can be combined (the CLI supports chaining: merge, then quantize, then push). Artifacts always land in ~/.trainbench/export/<task id>/output/. The source is a single model input: a hub model or a training checkpoint - when a local ckpt matches, it is resolved automatically (full is used directly; LoRA gets its training base from lineage.json and the checkpoint path goes into adapters), same style as the deploy page's model input. */
 export function ExportNewPage() {
   const { t } = useT();
   const { mode } = useSettings();
@@ -54,23 +48,17 @@ export function ExportNewPage() {
   const [extraArgs, setExtraArgs] = useState('');
   const [submitting, setSubmitting] = useState(false);
   const [modelOptions, setModelOptions] = useState<SearchOption[]>([]);
-  /* 本机训练 ckpt：path -> 条目（选中时联动填 model/adapters） */
+  /* Local training ckpts: path -> entry (selecting one also fills model/adapters) */
   const [ckptMap, setCkptMap] = useState<Record<string, CkptEntry>>({});
-  /* 选中 ckpt 的回显名（「底座:断点名」，与部署页同病同修）：model 字段落到
-   * 的是底座名，回显 value 分不出选的是哪个断点——SearchSelect 的 display 覆盖 */
+  /* Display name of the selected ckpt ('base: checkpoint', same fix as the deploy page): model holds the base name, so the echoed value cannot tell which checkpoint was chosen - override via SearchSelect's display */
   const [pickedCkpt, setPickedCkpt] = useState('');
   const [pluginOptions, setPluginOptions] = useState<SearchOption[]>([]);
 
   const quantOn = quant !== 'none';
-  /* 合并只在真的挂着 adapter（选中 LoRA ckpt 联动写入）时生效：全量模型时开关自动失效 */
+  /* Merge only applies when an adapter is actually attached (written when a LoRA ckpt is selected); the switch is auto-disabled for full models */
   const merging = mergeLora && Boolean(adapters.trim());
 
-  /*
-   * 模型选中入口（表单与「将要执行」共用）：单模型输入——命中本机训练 ckpt 时
-   * 自动分流，用户不感知：full 断点 model 直接填路径；LoRA 断点经 lineage.json
-   * 自动配出训练底座（model）并把断点路径写进 adapters（无输入框，仅命令预览
-   * 体现）。后改 model 不自动清 adapters。
-   */
+  /* Model picker (shared by the form and the command preview): single model input - when a local training ckpt matches, it is resolved transparently: a full checkpoint fills model with its path; a LoRA checkpoint gets its training base from lineage.json (model) and the checkpoint path goes into adapters (no input box, shown only in the command preview). Changing model afterwards does not clear adapters. */
   const pickModel = (v: string) => {
     const hit = ckptPick(ckptMap, v);
     if (hit) {
@@ -84,11 +72,7 @@ export function ExportNewPage() {
   };
 
   useEffect(() => {
-    /*
-     * 模型候选一次装配：注册表清单（python 探针，秒级）与本机 ckpt（实时扫描，
-     * 毫秒级）各自先行 set 会互相覆盖；两路到齐一次拼接，ckpt 排前——空关键
-     * 词下拉截前 50，排在千余条注册表后面永远轮不到显示。
-     */
+    /* Model candidates are assembled in one pass: the registry list (python probe, seconds) and local ckpts (live scan, milliseconds) would overwrite each other if each set on arrival; both are concatenated once complete, ckpts first - the empty-keyword dropdown truncates to the first 50, where ckpts would never show up behind 1000+ registry entries. */
     void Promise.all([
       listCatalog().then((c) => c.models).catch(() => [] as CatalogEntry[]),
       listCkptCatalog(),
@@ -99,17 +83,14 @@ export function ExportNewPage() {
     listPlugins()
       .then((ps) => setPluginOptions(ps.map((p) => ({ value: p.source, label: p.id, hint: p.note }))))
       .catch(() => {
-        /* 同上 */
+        /* Same as above */
       });
   }, []);
 
-  /*
-   * 「以此为模板新建」入口：?from=<任务 id> 预填该导出的源与操作组合。
-   * 任务不存在（TrainBench 重启后内存表清空）时静默退化为普通新建。
-   */
+  /* 'New from template' entry: ?from=<task id> prefills the export's source and operation combo. If the task no longer exists (in-memory table cleared by a TrainBench restart) it silently falls back to a plain new export. */
   useEffect(() => {
     const from = searchParams.get('from');
-    /* AI 预填与模板克隆是两个互斥入口：带了预填就不回填模板任务 */
+    /* AI prefill and template clone are mutually exclusive entries: with a prefill, the template task is not backfilled */
     if (!from || prefill) return;
     listExports()
       .then((tasks) => {
@@ -127,14 +108,11 @@ export function ExportNewPage() {
         setGpuSel(src.gpus?.length ? { ...EMPTY_GPU_SELECTION, mode: 'local', cards: src.gpus } : EMPTY_GPU_SELECTION);
       })
       .catch(() => {
-        /* 后端暂不可达：保持空表单 */
+        /* Backend unreachable: keep the form empty */
       });
   }, [searchParams]);
 
-  /*
-   * 首页 AI 创建工具带来的预填：mount 时读取（读取即清），字段缺失静默忽略。
-   * 量化字段（quant）只收 none/awq/gptq/bnb 四值，其余丢弃交给页面默认。
-   */
+  /* Prefill from the home-page AI create tool: read on mount (reading clears it), missing fields silently ignored. The quant field accepts only none/awq/gptq/bnb; other values are dropped and the page default applies. */
   useEffect(() => {
     if (!prefill) return;
     const f = prefill.fields;
@@ -225,7 +203,7 @@ export function ExportNewPage() {
     }
   };
 
-  /* 交给 AI 助手的字段（单模型语义：adapter 经 ckpt 联动自动配，不再单独暴露） */
+  /* Fields exposed to the AI assistant (single-model semantics: the adapter is derived from the ckpt and not exposed separately) */
   const fields: ConfigField[] = [
     { key: 'model', label: t('exp.baseModel'), value: model, apply: pickModel },
     { key: 'merge_lora', label: t('exp.mergeLora'), value: merging ? 'on' : 'off', apply: (v) => setMergeLora(v === 'on') },
@@ -256,11 +234,7 @@ export function ExportNewPage() {
       onExtraArgsChange={setExtraArgs}
       warning={t('exp.warn')}
       actions={
-        /*
-         * space(展览)模式创建置灰:导出会在运行机跑合并/量化(重负载),
-         * 服务端已一律 403(vite.config.ts expo 防线);入口保留、悬停说明。
-         * TooltipTrigger 包一层 span——disabled 按钮不冒泡 hover 事件。
-         */
+        /* Create is disabled in expo mode: merging/quantizing is heavy work on the runtime machine and the server already returns 403 for it (expo guard in vite.config.ts). The entry stays, with a hover explanation. TooltipTrigger wraps a span because disabled buttons do not emit hover events. */
         mode === 'expo' ? (
           <Tooltip>
             <TooltipTrigger asChild>
@@ -290,7 +264,7 @@ export function ExportNewPage() {
                   options={modelOptions}
                   placeholder="Qwen/Qwen2.5-0.5B-Instruct"
                   display={pickedCkpt || undefined}
-                  /* 注册表上千条：空输入不弹全量清单，键入后展示搜索结果（与训练页同款） */
+                  /* Registry has 1000+ entries: no full list on empty input; search results appear after typing (same as the train page) */
                   searchOnly
                 />
               </Field>
@@ -313,7 +287,7 @@ export function ExportNewPage() {
           content: (
             <FieldStack>
               <Field label={t('exp.mergeLabel')} hint={t('exp.mergeHint')}>
-                {/* 无 adapter（全量模型）时置灰：checked 显示实际生效值，与部署页同款 */}
+                {/* Disabled without an adapter (full model): checked shows the effective value, same as the deploy page */}
                 <Switch checked={merging} onCheckedChange={setMergeLora} disabled={!adapters.trim()} />
               </Field>
               <Field label={t('exp.quantMethod')} hint={t('exp.quantHint')}>

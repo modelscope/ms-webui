@@ -1,3 +1,5 @@
+// Copyright (c) ModelScope Contributors. All rights reserved.
+
 "use client"
 
 import {
@@ -9,12 +11,7 @@ import {
 } from "lucide-react"
 import { Toaster as Sonner, type ToasterProps } from "sonner"
 
-/*
- * shadcn 给的版本从 next-themes 读当前主题，这里去掉了那个依赖：
- * 本项目的深浅状态由 SettingsContext 管，再挂一个 next-themes 就有两套主题真相。
- * theme 固定给 light 也不影响观感——下面四个 --normal-* 变量已经把配色
- * 接到 popover/border 上了，深色模式下 CSS 变量自己会变。
- */
+/* shadcn's version reads the theme from next-themes; that dependency is removed here: light/dark state is managed by SettingsContext, and a second next-themes would mean two sources of theme truth. theme is fixed to light - the four --normal-* variables below already wire popover/border colors, and the CSS variables follow dark mode on their own. */
 const Toaster = ({ ...props }: ToasterProps) => {
   return (
     <Sonner

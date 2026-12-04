@@ -1,3 +1,5 @@
+// Copyright (c) ModelScope Contributors. All rights reserved.
+
 import { useCallback, useEffect, useState } from 'react';
 import { useParams } from 'react-router-dom';
 import { TaskDetailShell, Panel, StatCell } from '@/components/TaskDetailShell';
@@ -10,7 +12,7 @@ import { mapTaskStatus, type TaskItem } from '@/mock/types';
 import { getEvalLog, listEvals, renameEval, stopEval, type EvalReportRow, type EvalTaskInfo } from '@/api/eval';
 import { useT, type MessageKey } from '@/i18n';
 
-/** 后端评测状态 -> 详情页任务状态 */
+/** Backend evaluation status -> detail page task status */
 function toTaskItem(task: EvalTaskInfo, t: (key: MessageKey, vars?: Record<string, string | number>) => string): TaskItem {
   const status = mapTaskStatus(task.status);
   return {
@@ -21,11 +23,7 @@ function toTaskItem(task: EvalTaskInfo, t: (key: MessageKey, vars?: Record<strin
     createdAt: task.startedAt,
     runner: 'local',
     model: task.modelId,
-    /*
-     * 创建命令：与任务执行器实际 spawn 的参数一致。逐集一条（每集独立的
-     * swift eval 调用是 per-dataset limit 的实现方式），可分别复制执行；
-     * 插件与附加参数对每个评测集都生效。
-     */
+    /* Creation commands: match the arguments actually spawned by the task runner. One per dataset (a separate swift eval call per dataset implements the per-dataset limit), each copyable on its own; plugins and extra arguments apply to every dataset */
     createCommand: task.items
       .map(
         (it) =>
@@ -41,14 +39,11 @@ function toTaskItem(task: EvalTaskInfo, t: (key: MessageKey, vars?: Record<strin
   };
 }
 
-/**
- * 评测详情。结果 Tab 给逐集的分数报告（EvalScope Native 的报告行），
- * 日志 Tab 轮询任务执行器的日志缓冲。
- */
+/** Evaluation detail. The results tab gives a per-dataset score report (EvalScope Native report rows); the log tab polls the task runner's log buffer */
 export function EvalDetailPage({ tab }: { tab: 'result' | 'log' }) {
   const { t } = useT();
   const { id } = useParams();
-  /* 页面 AI 助手：任务管理工具（列出/停止/删除/重命名），入口在页头 Bot 按钮 */
+  /* Page AI assistant: task management tools (list/stop/delete/rename), opened from the header Bot button */
   const [assistantOpen, setAssistantOpen] = useState(false);
   const { settings } = useSettings();
   const [infos, setInfos] = useState<EvalTaskInfo[]>([]);
@@ -91,11 +86,7 @@ export function EvalDetailPage({ tab }: { tab: 'result' | 'log' }) {
   const task = info ? toTaskItem(info, t) : undefined;
   const finished = info?.status === 'done' || info?.status === 'stopped' || info?.status === 'failed';
 
-  /*
-   * 单集报告：EvalScope Native 行的定向渲染——头部给模型名与总分，
-   * 正文按 metric 逐行（name / 样本数 / 分数）。行里的长文本描述与嵌套
-   * categories 不属于分数本体，不渲染。
-   */
+  /* Single-dataset report: targeted rendering of EvalScope Native rows: the header shows the model name and overall score, the body lists metrics one per line (name / sample count / score). Long text descriptions and nested categories in a row are not part of the score itself and are not rendered */
   const datasetPanel = (dataset: string, rows: EvalReportRow[]) => (
     <Panel key={dataset} title={dataset}>
       {rows.map((row, i) => (

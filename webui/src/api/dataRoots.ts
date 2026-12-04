@@ -1,14 +1,11 @@
-/**
- * 外部数据目录登记的 TrainBench 后端客户端（~/.trainbench/data-roots.json）。
- *
- * 登记的是运行机器上的目录，agent 文件工具对它们只读放行——原始数据探查用，
- * 不给写权限。偏好设置的「外部数据目录」组是它的管理界面。
- */
+// Copyright (c) ModelScope Contributors. All rights reserved.
+
+/** TrainBench backend client for external data root registration (~/.trainbench/data-roots.json). Registered roots live on the running machine; agent file tools get read-only access to them for raw data inspection, never write. The "external data roots" group in preferences is its management UI. */
 
 import { apiBase } from './base';
 import { tStatic } from '../i18n/static';
 
-/** 登记根列表（POST 返回登记后的最新列表，前端直接落 state） */
+/** Registered roots list (POST returns the latest list after registering; the frontend stores it in state directly) */
 export async function listDataRoots(): Promise<string[]> {
   const res = await fetch(apiBase() + '/api/data-roots');
   if (!res.ok) throw new Error(tStatic('api.readDataRootsFailed', { status: res.status }));

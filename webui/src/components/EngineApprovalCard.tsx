@@ -1,15 +1,11 @@
+// Copyright (c) ModelScope Contributors. All rights reserved.
+
 import { ShieldAlert } from 'lucide-react';
 import { Button } from '@/components/ui/button';
 import { Checkbox } from '@/components/ui/checkbox';
 import { useT } from '@/i18n';
 
-/**
- * 引擎回合挂起的审批卡（approvals.json 的 pending 面）：server 侧工具
- * （submit_form / flow_control / stop_task 等）等的决定入口——用户点头/
- * 拒绝后 POST 决定，引擎 1s 内恢复回合。拒绝文案会作为工具结果回喂，
- * 模型可以换路走。command 存在 = shell 审批，多给「会话内总是允许此类
- * 命令」勾选。页面助手面板（配置/任务页）与编排页 AI 面板共用。
- */
+/** Approval card for a suspended engine turn (the pending side of approvals.json): the decision entry for server-side tools (submit_form / flow_control / stop_task, etc.) - the decision is POSTed and the engine resumes the turn within 1s. A rejection text is fed back as the tool result so the model can take another route. A present command means a shell approval, with an extra 'always allow this kind of command in this session' checkbox. Shared by page assistant panels (config/task pages) and the orchestrator AI panel. */
 export function EngineApprovalCard({
   approval,
   onResolve,
@@ -17,9 +13,9 @@ export function EngineApprovalCard({
   onCheck,
 }: {
   approval: { id: string; title: string; reason: string; command?: string };
-  /** 决定回调（approve 且勾了总是允许时把命令收进引擎白名单） */
+  /** Decision callback (approve with always-allow adds the command to the engine whitelist) */
   onResolve: (id: string, approve: boolean, allowCommand: boolean) => void;
-  /** 「总是允许」勾选受控值（无 command 时不渲染勾选） */
+  /** Controlled value of the 'always allow' checkbox (not rendered without command) */
   checked?: boolean;
   onCheck?: (v: boolean) => void;
 }) {

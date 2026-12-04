@@ -17,6 +17,8 @@
 </p>
 
 <p align="center">
+        <a href="https://www.modelscope.cn/studios/modelscope/TrainBench">ModelScope 创空间</a> &nbsp｜&nbsp
+        <a href="https://huggingface.co/spaces/modelscope/TrainBench">HuggingFace Space</a> &nbsp｜&nbsp
         <a href="http://64.177.55.167:5180">在线演示</a> &nbsp（展览模式：远端多 LoRA 训练，无需本地 GPU）&nbsp
 </p>
 
@@ -33,6 +35,7 @@ TrainBench 是 [ms-swift](https://github.com/modelscope/ms-swift) 5.x 与
 🤖 <b>Agent 对话</b>：工具调用带会话级审批开关，支持多模型并排对比（各列附 token 用量统计）与流式输出。<br>
 🔬 <b>研究会话</b>：agent 围绕研究目标跨轮次迭代，每轮的工具调用与结论记入研究记录，另有结构化事件流可追溯，会话可继续。<br>
 🕸️ <b>工作流编辑器</b>：把训练、评测、合并、部署步骤拼成节点图；每次运行是独立实例，有自己的日志与定义快照。<br>
+🧭 <b>页面助手</b>：每个页面内的 AI 助手可读写当前表单，查阅文档与技能，启动任务。<br>
 📁 <b>文件即状态</b>：任务状态由 <code>TRAINBENCH_HOME</code>（默认 <code>~/.trainbench</code>）下的文件推导；TrainBench 停止不影响在跑任务，每个任务目录里的 <code>run.sh</code> 可以脱离 TrainBench 直接重放。<br>
 🌍 <b>双语界面</b>：中英文切换，支持浅色 / 深色主题。<br>
 
@@ -60,6 +63,17 @@ cd trainbench/webui
 npm install
 npm run dev
 ```
+
+## 快速上手
+
+1. 进入训练页新建任务：模型选 `Qwen/Qwen3.5-4B`，tuner 选 LoRA。
+2. 数据集填 `swift/self-cognition#600`，BF16，最大长度 2048，学习率 `1e-4`，3 epoch。
+3. 运行位置三选一：`local`（本机选卡）、`cluster`（Ray 集群地址）或 `remote`
+   （训练服务地址），其余参数不变。
+
+表单字段与 `swift` 命令行参数一一对应，每个任务目录里的 `run.sh` 可脱离
+TrainBench 直接重放。完整流程见
+[TrainBench 文档](https://modelscope.github.io/ms-swift-space/zh/webui/quick-start/)。
 
 ## 功能
 
@@ -94,8 +108,9 @@ npm run dev
 [ms-swift](https://github.com/modelscope/ms-swift) 仓库、
 [modelscope-skills](https://github.com/modelscope/modelscope-skills) 仓库与
 [huggingface/skills](https://github.com/huggingface/skills) 仓库拷贝到
-`public/skills/`，三个源仓库保持唯一事实源。`SWIFT_SKILLS_REF`、
-`MODELSCOPE_SKILLS_REF` 与 `HF_SKILLS_REF` 用于选择拉取的 ref；运行时消费
+`public/skills/`，三个源仓库保持唯一事实源。swift 技能默认从 ms-swift 的 `main`
+分支拉取，main 未到 5.0 时自动回退 `dev-swift-v5`。`SWIFT_SKILLS_REF`、
+`MODELSCOPE_SKILLS_REF` 与 `HF_SKILLS_REF` 可覆盖拉取的 ref；运行时消费
 哪一组跟随 hub 开关（默认 ModelScope，开启后走 HuggingFace）。
 
 ## 许可证

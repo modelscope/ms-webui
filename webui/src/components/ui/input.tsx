@@ -1,11 +1,9 @@
+// Copyright (c) ModelScope Contributors. All rights reserved.
+
 import * as React from "react"
 import { cn } from "cn"
 
-/*
- * forwardRef 是必须的（React 18 函数组件收不到 ref）：SearchSelect 把输入框
- * ref 传进来取 getBoundingClientRect 定位 Portal 弹层，ref 断了下拉面板永不
- * 渲染。React 19 起函数组件可直接收 ref，届时可去包壳直写。
- */
+/* forwardRef is required (React 18 function components cannot receive ref): SearchSelect passes the input ref to call getBoundingClientRect for the Portal popover; without it the dropdown never renders. From React 19 on, function components receive ref directly and the wrapper can go. */
 const Input = React.forwardRef<HTMLInputElement, React.ComponentProps<"input">>(
   ({ className, type, ...props }, ref) => (
     <input

@@ -1,10 +1,6 @@
-/**
- * Challenger 组件模板库的 TrainBench 后端客户端。
- *
- * 模板库在服务端只读（TrainBench/challenger-templates/，随 npm 包发布）；
- * install 拷进 workspace/challenger/ 后模型可 read_file/edit_file 可见
- * 可继承。护栏内置在组件里（评测集隔离 / 新目录强制 / schema 校验）。
- */
+// Copyright (c) ModelScope Contributors. All rights reserved.
+
+/** TrainBench backend client for the Challenger component template library. Templates are read-only on the server (TrainBench/challenger-templates/, shipped with the npm package); install copies them into workspace/challenger/ so the model can see and extend them via read_file/edit_file. Guardrails are built into the components (eval-set isolation / forced new directory / schema validation). */
 
 import { apiBase } from './base';
 import { tStatic } from '../i18n/static';
@@ -22,7 +18,7 @@ export async function listChallengers(): Promise<ChallengerTemplate[]> {
   return (await res.json()).challengers;
 }
 
-/** 安装模板到 workspace/challenger/<name>.py；已存在（继承版）返回错误文案 */
+/** Install a template to workspace/challenger/<name>.py; returns an error message if it already exists (extended version) */
 export async function installChallenger(name: string): Promise<string> {
   const res = await fetch(apiBase() + '/api/challenger', {
     method: 'POST',

@@ -1,10 +1,6 @@
-/**
- * 部署并行规划弹窗（训练 ParallelPlanner 的部署版，展示形态一致）：
- * 部署只有一组卡——TP/PP 步进器（上限吃声明卡数，TP×PP ≤ 卡数，余量自动
- * 构成隐式数据并行副本）、EP 布尔开关（MoE 专家并行，旗标随引擎映射）；
- * 右侧 SVG 卡连接拓扑（TP 互联线、PP 流水箭头、副本边界虚线）。弹窗内
- * 草稿态：确认写回表单，取消/关闭还原；引擎切换与页面表单同步。
- */
+// Copyright (c) ModelScope Contributors. All rights reserved.
+
+/** Deployment parallelism planner dialog (deployment counterpart of the training ParallelPlanner, same layout): deployment has a single card group. TP/PP steppers (upper bounds follow the declared card count, TP x PP <= card count, the remainder becomes implicit data-parallel replicas) and an EP boolean toggle (MoE expert parallelism, flag mapped per engine); on the right an SVG card topology (TP interconnects, PP pipeline arrows, dashed replica boundaries). Edits are draft state inside the dialog: confirm writes back to the form, cancel/close restores; the engine selection stays in sync with the page form */
 import { useState } from 'react';
 import { Cpu } from 'lucide-react';
 import { useT } from '@/i18n';
@@ -13,10 +9,10 @@ import { SegmentedControl } from '@/components/FormField';
 import { Switch } from '@/components/ui/switch';
 import { Dialog, DialogContent, DialogDescription, DialogHeader, DialogTitle, DialogTrigger } from '@/components/ui/dialog';
 
-/** 部署并行度抽象值：TP/PP 数字（>1 生效）、EP 布尔（MoE 专家并行） */
+/** Abstract deployment parallelism: TP/PP numbers (effective when >1) and an EP boolean (MoE expert parallelism) */
 export type ParallelValue = { tp: number; pp: number; ep: boolean };
 
-/* ---------- 小步进器（维度行内调节，与训练规划器同形态） ---------- */
+/* ---------- Small steppers (adjusted in the dimension row, same shape as the training planner) ---------- */
 
 function DimStepper({
   label, value, max, disabled, title, onChange,
@@ -44,13 +40,13 @@ function DimStepper({
   );
 }
 
-/* ---------- SVG 卡连接拓扑（部署单组）：TP 互联线 + PP 流水箭头 ---------- */
+/* ---------- SVG card topology (single deployment group): TP interconnects + PP pipeline arrows ---------- */
 
 const CARD_W = 46;
 const CARD_H = 30;
 const CARD_GAP = 10;
 
-/* SVG 文本宽估算（无 DOM 测量）：中文/全角 ≈1em、ASCII ≈0.55em（与训练版同法） */
+/* SVG text width estimate (no DOM measurement): CJK/full-width chars ~1em, ASCII ~0.55em (same method as the training version) */
 const estTextW = (s: string, size: number): number =>
   [...s].reduce((a, ch) => a + (ch.charCodeAt(0) > 0xff ? size : size * 0.55), 0);
 
@@ -58,9 +54,9 @@ function DeployTopology({ tp, pp, ep, n, cards, totalCards, color }: {
   tp: number;
   pp: number;
   ep: boolean;
-  /** 声明卡数（TP×PP world 之外的多余卡 = 隐式数据并行副本） */
+  /** Declared card count (cards beyond the TP x PP world = implicit data-parallel replicas) */
   n: number;
-  /** 本机勾选卡号（CUDA_VISIBLE_DEVICES 顺序即 rank 顺序）；集群为空显示 rank */
+  /** Selected local card ids (CUDA_VISIBLE_DEVICES order = rank order); empty for cluster, which shows ranks */
   cards: number[];
   totalCards: number;
   color: string;
@@ -68,10 +64,10 @@ function DeployTopology({ tp, pp, ep, n, cards, totalCards, color }: {
   const { t } = useT();
   const world = tp * pp;
   const drep = world > 0 ? Math.floor(n / world) : 0;
-  /* 行说明文案：渲染与标签列估宽共用同一函数，保证所见即所测 */
+  /* Row description text: rendering and label-column width estimation share the same function, so what is seen is what is measured */
   const note = `${t('planner.rowCards', { n })}${tp > 1 ? ` · tp${tp}` : ''}${pp > 1 ? ` ×pp${pp}` : ''}${ep ? ' · ep' : ''}`;
   const labelW = Math.max(estTextW(note, 10) + 20, 110);
-  /* 图例：单行整体水平居中，各项按文案宽累积排布（与训练版同法） */
+  /* Legend: the single row is centered horizontally, items laid out by accumulated text width (same method as the training version) */
   const legMarks = [18, 6];
   const legTexts = [t('planner.legendTp'), t('planner.legendPp')];
   const legX: number[] = [];
@@ -83,11 +79,7 @@ function DeployTopology({ tp, pp, ep, n, cards, totalCards, color }: {
   const width = Math.max(Math.max(n, 1) * (CARD_W + CARD_GAP) + labelW + 12, legCursor + 16);
   const height = CARD_H + 52;
   return (
-    /*
-     * 固定像素渲染（width/height = viewBox 尺寸），不用 w-full 等比缩放：
-     * 缩放会让标注字随卡数变大变小，固定后字永远是真实大小，宽了走容器的
-     * overflow-x 滚动（与训练版同法）。
-     */
+    /* Fixed-pixel rendering (width/height = viewBox size) instead of proportional scaling such as w-full: scaling would resize labels with the card count, whereas fixed size keeps text at its real size and wide content scrolls via the container's overflow-x (same method as the training version) */
     <svg viewBox={`0 0 ${width} ${height}`} width={width} height={height}>
       <g>
         <rect x={labelW - 4} y={6} width={Math.max(n, 1) * (CARD_W + CARD_GAP) - CARD_GAP + 8} height={CARD_H + 16} rx={8}
@@ -99,7 +91,7 @@ function DeployTopology({ tp, pp, ep, n, cards, totalCards, color }: {
           const sub = drep > 1 && i < world * drep ? `d${Math.floor(i / world)}` : '';
           return (
             <g key={i}>
-              {/* 隐式数据并行副本边界（虚竖线）：TP×PP world 放不满声明卡数时，多余卡按副本分组 */}
+              {/* Implicit data-parallel replica boundary (dashed vertical line): when the TP×PP world is smaller than the declared GPU count, leftover GPUs are grouped into replicas */}
               {drep > 1 && i > 0 && i % world === 0 && (
                 <line x1={x - CARD_GAP / 2} y1={-2} x2={x - CARD_GAP / 2} y2={CARD_H + 10}
                   stroke="currentColor" strokeDasharray="3 3" strokeWidth={1} opacity={0.25} />
@@ -112,11 +104,11 @@ function DeployTopology({ tp, pp, ep, n, cards, totalCards, color }: {
               {sub && (
                 <text x={x + CARD_W / 2} y={8 + CARD_H / 2 + 7} textAnchor="middle" className="fill-muted-foreground" style={{ fontSize: 7 }}>{sub}</text>
               )}
-              {/* TP 组内互联线：tp 最内分组，跨段/跨副本不画 */}
+              {/* Intra-TP interconnect lines: tp is the innermost group; nothing is drawn across stages or replicas */}
               {tp > 1 && (i + 1) % tp !== 0 && i < n - 1 && (
                 <line x1={x + CARD_W} y1={8 + CARD_H / 2} x2={x + CARD_W + CARD_GAP} y2={8 + CARD_H / 2} stroke={color} strokeWidth={1.6} />
               )}
-              {/* PP 流水箭头：段宽 = tp，段尾且非副本尾处画 */}
+              {/* PP pipeline arrows: stage width = tp, drawn at stage ends except the last stage of a replica */}
               {pp > 1 && (i + 1) % tp === 0 && (i + 1) % world !== 0 && i < n - 1 && (
                 <path d={`M ${x + CARD_W + 2} ${8 + CARD_H / 2} l 6 -3 l 0 6 z`} fill={color} />
               )}
@@ -133,7 +125,7 @@ function DeployTopology({ tp, pp, ep, n, cards, totalCards, color }: {
           </text>
         </g>
       )}
-      {/* 图例：单行整体水平居中（x 居中、y 贴底） */}
+      {/* Legend: a single row centered horizontally (x centered, y at the bottom) */}
       <g transform={`translate(${(width - legCursor) / 2}, ${height - 14})`}>
         <line x1={legX[0]} y1={0} x2={legX[0] + legMarks[0]} y2={0} stroke="currentColor" strokeWidth={1.6} opacity={0.6} />
         <text x={legX[0] + legMarks[0] + 4} y={3} className="fill-muted-foreground" style={{ fontSize: 9 }}>{legTexts[0]}</text>
@@ -144,16 +136,14 @@ function DeployTopology({ tp, pp, ep, n, cards, totalCards, color }: {
   );
 }
 
-/* ---------- 部署并行规划弹窗 ---------- */
+/* ---------- Deployment parallelism planner dialog ---------- */
 
 const PLANNER_COLOR = '#3b82f6';
 
-/* TP 步进上限吃声明卡数；pp 上限跟随 tp（TP×PP ≤ 卡数） */
+/* TP stepper upper bound follows the declared card count; the pp bound follows tp (TP x PP <= card count) */
 const ppMaxOf = (n: number, tp: number): number => Math.max(1, Math.floor(n / Math.max(1, tp)));
 
-/* tp 变化时 pp 自动吸收（自动 worldsize，与训练版同思想）：从上限往下找第一个
- * 能整除 n 的段数（n % (tp×pp) = 0 才组得满完整副本），找不到回落 1——
- * 不整除组合不再硬拦，交由弹窗内告警与确认门禁提示 */
+/* When tp changes, pp absorbs it automatically (auto worldsize, same idea as the training version): find the largest stage count not exceeding the bound that divides the card count (n % (tp x pp) = 0 is required to fill complete replicas), falling back to 1. Non-divisible combinations are no longer hard-blocked; the dialog warning and the confirm gate surface them instead */
 const ppFor = (n: number, tp: number): number => {
   for (let p = ppMaxOf(n, tp); p > 1; p--) {
     if (n % (tp * p) === 0) return p;
@@ -173,27 +163,27 @@ export function ParallelPlanner({
 }: {
   model: string;
   engine: string;
-  /** 引擎切换：与页面表单的引擎选择同步（弹窗内可改，旗标名随引擎映射） */
+  /** Engine switch: stays in sync with the page form's engine selection (changeable in the dialog; flag names map per engine) */
   onEngineChange: (e: string) => void;
   value: ParallelValue;
   onChange: (v: ParallelValue) => void;
-  /** 本机勾选卡号（CUDA_VISIBLE_DEVICES 顺序即 rank 顺序）；集群为空显示 rank */
+  /** Selected local card ids (CUDA_VISIBLE_DEVICES order = rank order); empty for cluster, which shows ranks */
   cards: number[];
-  /** 声明卡数（本机勾选数或集群声明数）：步进上限与拓扑行卡数 */
+  /** Declared card count (local selected count or cluster declared count): stepper upper bound and topology row card count */
   nproc: number;
-  /** 本机探测总卡数：拓扑显示未分配余量；缺省不显示 */
+  /** Total locally detected cards: the topology shows the unallocated remainder; not shown when absent */
   totalCards?: number;
 }) {
   const { t } = useT();
   const [open, setOpen] = useState(false);
-  /* 草稿态：开弹窗时快照，所有调节只改草稿——确认才写回表单，取消/关闭即还原 */
+  /* Draft state: snapshotted when the dialog opens; all adjustments touch only the draft. Confirm writes back to the form, cancel/close restores */
   const [draft, setDraft] = useState<ParallelValue>(value);
   const handleOpenChange = (next: boolean): void => {
     if (next) setDraft({ ...value });
     setOpen(next);
   };
   const n = Math.max(0, nproc);
-  /* 旗标预览：与 api/deploy.ts parallelFlags 同源映射（展示用 · 连接） */
+  /* Flag preview: the same mapping as parallelFlags in api/deploy.ts (for display, joined with a middle dot) */
   const m = engine === 'vllm'
     ? { tp: '--vllm_tensor_parallel_size', pp: '--vllm_pipeline_parallel_size', ep: '--vllm_enable_expert_parallel' }
     : { tp: '--sglang_tp_size', pp: '--sglang_pp_size', ep: '--sglang_enable_ep_moe' };
@@ -205,7 +195,7 @@ export function ParallelPlanner({
   const flagText = flagParts.join(' · ') || t('dp.plannerFlagsNone');
   const world = draft.tp * draft.pp;
   const drep = world > 0 ? Math.floor(n / world) : 0;
-  /* 放不满告警：world 不整除卡数时组不成完整副本（引擎侧无效配置），禁确认 */
+  /* Incomplete-fit warning: when world does not divide the card count, complete replicas cannot be formed (an invalid engine config); confirm is disabled */
   const remainder = n > 0 && world > 0 && n % world !== 0 ? n % world : 0;
   const commit = (): void => {
     onChange(draft);
@@ -223,8 +213,7 @@ export function ParallelPlanner({
           )}
         </Button>
       </DialogTrigger>
-      {/* sm: 变体必须显式覆盖（基类 sm:max-w-lg 与 max-w-* 不同断点，cn 不会互相顶掉），
-          否则桌面端弹窗被钉在 32rem 宽，内容撑破背景框（与训练版同款注释） */}
+      {/* sm: variants must be overridden explicitly (base sm:max-w-lg and max-w-* are at different breakpoints, cn won't cancel them), otherwise the desktop dialog is pinned at 32rem wide and the content breaks out of the background (same note as the training version) */}
       <DialogContent className="max-h-[calc(100vh-4rem)] overflow-y-auto sm:max-w-6xl">
         <DialogHeader>
 <DialogTitle>
@@ -235,7 +224,7 @@ export function ParallelPlanner({
           <DialogDescription>{t('dp.plannerDesc')}</DialogDescription>
         </DialogHeader>
         <div className="space-y-4">
-          {/* 引擎切换（与页面表单同步）：旗标名随引擎映射 */}
+          {/* Engine switch (synced with the page form): flag names are mapped per engine */}
           <div className="flex flex-wrap items-center gap-3">
             <SegmentedControl
               value={engine}
@@ -248,12 +237,12 @@ export function ParallelPlanner({
             <span className="text-muted-foreground text-[11px]">{t('dp.parallelHint')}</span>
           </div>
 
-          {/* 主体两栏：左为调节区、右为卡连接拓扑（窄屏退化为堆叠） */}
+          {/* Two-column body: controls on the left, GPU interconnect topology on the right (stacked on narrow screens) */}
           <div className="grid gap-4 lg:grid-cols-2">
-            {/* 部署服务单组调节区 */}
+            {/* Single control group for the deployment service */}
             <div className="min-w-0 space-y-2.5">
               <div className="border-border/60 rounded-lg border p-3" style={{ borderLeft: `3px solid ${PLANNER_COLOR}` }}>
-                {/* 头部单行自适应：左为组名 + 卡数，右侧旗标预览（超长截断、悬停看全文） */}
+                {/* One-row header: group name + GPU count on the left, flag preview on the right (truncated when long, full text on hover) */}
                 <div className="flex min-w-0 flex-wrap items-baseline justify-between gap-x-3 gap-y-1">
                   <div className="flex min-w-0 flex-wrap items-baseline gap-x-2 gap-y-0.5">
                     <span className="text-[13px] font-semibold">{t('dp.plannerGroup')}</span>
@@ -262,7 +251,7 @@ export function ParallelPlanner({
                   <code className="bg-muted/60 min-w-0 truncate rounded px-1.5 py-0.5 font-mono text-[11px]" title={flagText}>{flagText}</code>
                 </div>
                 <div className="mt-2 grid grid-cols-3 gap-x-3">
-                  {/* tp 步进上限 = 卡数；tp 变大时 pp 自动收敛（TP×PP ≤ 卡数） */}
+                  {/* tp upper bound = GPU count; pp converges automatically as tp grows (TP×PP <= GPU count) */}
                   <DimStepper
                     label="tp"
                     value={draft.tp}
@@ -277,7 +266,7 @@ export function ParallelPlanner({
                     onChange={(v) => setDraft({ ...draft, pp: v })}
                     title="vllm_pipeline_parallel_size / sglang_pp_size"
                   />
-                  {/* EP 布尔维度：MoE 专家并行，不改变卡拓扑（行说明与旗标体现） */}
+                  {/* EP boolean dimension: MoE expert parallel, doesn't change the GPU topology (reflected in the row description and flags) */}
                   <div className="flex items-center gap-1" title={t('dp.parallelEp')}>
                     <span className="w-12 font-mono text-[11px] text-muted-foreground">ep</span>
                     <Switch checked={draft.ep} onCheckedChange={(v) => setDraft({ ...draft, ep: v })} />
@@ -299,7 +288,7 @@ export function ParallelPlanner({
               </div>
             </div>
 
-            {/* SVG 卡连接拓扑（容器内横向滚动）：吃草稿值与卡号清单 */}
+            {/* SVG GPU interconnect topology (horizontal scroll in the container): takes draft values and the GPU id list */}
             <div className="min-w-0">
               <div className="text-muted-foreground mb-1 text-[11px] font-medium tracking-[0.08em] uppercase">{t('planner.topologyTitle')}</div>
               <div className="bg-muted/30 overflow-x-auto rounded-lg border p-2">
@@ -308,7 +297,7 @@ export function ParallelPlanner({
             </div>
           </div>
 
-          {/* 确认 / 取消：草稿写回表单或还原（Esc / 右上角关闭同取消） */}
+          {/* Confirm / cancel: write the draft back to the form or restore (Esc / top-right close behave as cancel) */}
           <div className="border-border/60 flex items-center justify-end gap-2 border-t pt-3">
             <Button variant="outline" size="sm" onClick={() => setOpen(false)}>{t('planner.cancelBtn')}</Button>
             <Button size="sm" disabled={remainder > 0} onClick={commit}>{t('planner.confirmBtn')}</Button>

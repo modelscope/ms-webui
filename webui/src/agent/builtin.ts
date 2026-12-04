@@ -1,3 +1,5 @@
+// Copyright (c) ModelScope Contributors. All rights reserved.
+
 import { fsTool, shellTool, type ShellResult } from '../api/tools';
 import { webSearch, type SearchHit } from '../api/search';
 import { readSkillDoc } from '../api/skills';
@@ -6,36 +8,20 @@ import { envInfo } from '../api/env';
 import { getScriptLog, listScripts, startScript, stopScript } from '../api/scripts';
 import { defineTool, type AgentTool } from './tools';
 
-/**
- * 内置工具集：从 ChatPage 迁来的代码模式四件套与联网搜索。
- * schema 与执行器成对搬家，ChatPage 只保留选择哪些工具的页面语义。
- */
+/** Built-in toolset: the four code-pattern tools migrated from ChatPage plus web search. Schemas and executors moved together; ChatPage keeps only the page semantics of which tools to select. */
 
-/**
- * agent 工具轮上限：防模型无限连环调用（每轮还会各自吃 max_tokens）。
- * 用户定为 100：长链探查/实验任务不设人为瓶颈，失控防护靠上限存在
- * 本身 + runAgentLoop 的耗尽显式提示，而非把值压小。
- */
+/** Cap on agent tool rounds: prevents unbounded chained calls (each round also consumes its own max_tokens). 100 was chosen so long exploration/experiment tasks hit no artificial ceiling; runaway protection comes from the cap existing plus runAgentLoop's explicit exhaustion notice, not from a small value. */
 export const MAX_TOOL_ROUNDS = 100;
 
-/*
- * 「研究」模式的 system 不再是这里的常量：对话的基础/研究两个 prompt 都在
- * 偏好设置的提示词库里管理（src/store/systemPrompts.ts），send() 现读现用。
- */
+/* The 'research' mode system prompt is no longer a constant here: both base and research prompts live in the preference prompt library (src/store/systemPrompts.ts) and send() reads them at use time. */
 
-/** 「联网搜索」模式的 system 注入：引导模型把检索当工具自主使用（可多轮） */
+/** 'Web search' mode system injection: guides the model to use retrieval as a tool on its own (multiple rounds allowed) */
 export const WEB_SEARCH_SYSTEM =
   '你可以随时调用 web_search 工具检索网络信息。时效性、版本号、最新动态这类' +
   '问题先检索再回答；检索词自行提炼，一次结果不够可以换个关键词再搜。' +
   '回答时注明来源编号，检索不到的如实说明。';
 
-/*
- * 「研究」模式的行为引导（代码级注入，不随用户设置里的旧预设文案漂移）：
- * 优先级——bundled skills（索引常驻 + read_skill 按需展开正文）/
- * web_search > 本地文件探查。数据集格式、CLI 参数、组件用法这类「文档里就有」
- * 的问题不该靠翻本地文件来回答，一次研究任务里十几条只读命令 + 审批点是把
- * 用户当批处理跑。
- */
+/* 'Research' mode behavior guide (code-level injection, does not drift with old preset copy in user settings): priority - bundled skills (standing index + read_skill expands bodies on demand) / web_search > local file exploration. */
 export const RESEARCH_GUIDANCE =
   'Prioritize the bundled skills and web_search over local file inspection: dataset ' +
   'formats, CLI flags, component usage and model ids are documented there — do not read local ' +
@@ -47,21 +33,16 @@ export const RESEARCH_GUIDANCE =
   'one decisive command over exploratory ones, and reuse conclusions you already drew instead of ' +
   're-checking the same file.';
 
-/** 检索结果回喂格式：带编号的标题/链接/摘要 */
+/** Search result feedback format: numbered titles/links/summaries */
 function formatSearchHits(hits: SearchHit[]): string {
   if (!hits.length) return '没有检索到相关结果。可以换个关键词再试，或如实说明无法检索到。';
   return hits.map((h, i) => `[${i + 1}] ${h.title}\n${h.url}\n${h.content}`).join('\n\n');
 }
 
-/*
- * 工具输出回喂上限：探查类输出（shell 结果、read_file、脚本日志）超过它就只
- * 保留头尾、中段标注省略量。不截断的代价是结构性的——大输出进对话历史后，
- * agent 循环每一轮都把全部历史重发一遍，一条几万 token 的输出会跟着后续每轮
- * 重复计费；截掉中段模型仍可缩小命令范围（head/tail/grep）再取所需片段。
- */
+/* Cap on tool output fed back: exploration outputs (shell results, read_file, script logs) beyond it keep only head and tail, with the elided size noted in the middle. Large outputs enter conversation history and get resent every round; truncating the middle still lets the model narrow the command (head/tail/grep) to fetch what it needs. */
 const FEEDBACK_LIMIT = 8192;
 
-/** 探查类输出回喂截断：头 6KB + 尾 1.5KB，中段换成省略说明（taskTools 也复用） */
+/** Truncation of exploration outputs: 6KB head + 1.5KB tail, middle replaced with an omission note (also reused by taskTools) */
 export function clipFeedback(text: string, label: string): string {
   if (text.length <= FEEDBACK_LIMIT) return text;
   const head = text.slice(0, 6144);
@@ -73,11 +54,7 @@ export function clipFeedback(text: string, label: string): string {
   );
 }
 
-/**
- * 「研究」模式的文件/shell 工具集（执行面在 vite 中间件，权限限工作空间）。
- * conv/modelId 是脚本唤醒通道的归属：run_script 把它们随任务登记，脚本到达
- * 终态时中间件把事件推回这个对话的这一列（对话页 2s 轮询取走自动续轮）。
- */
+/** 'Research' mode file/shell toolset (execution plane in the vite middleware, permissions limited to the workspace). conv/modelId identify the owning column of the script wakeup channel: run_script registers them with the task, and when the script reaches a terminal state the middleware pushes the event back to this conversation column (the chat page polls every 2s and auto-continues). */
 export function workspaceTools(conv?: string, modelId?: string): AgentTool[] {
   return [
     defineTool(
@@ -113,7 +90,7 @@ export function workspaceTools(conv?: string, modelId?: string): AgentTool[] {
         const limit = Number.isInteger(args.limit) && Number(args.limit) > 0 ? Number(args.limit) : undefined;
         try {
           const r = await fsTool({ op: 'read', path, root, ...(offset ? { offset } : {}), ...(limit ? { limit } : {}) });
-          /* 行范围形态：带范围元信息头，模型知道后面还有多少、怎么续读 */
+          /* Line-range form: carries a range metadata header so the model knows how much remains and how to continue reading */
           if (r.lines !== undefined) {
             const start = r.offset ?? offset ?? 1;
             const end = start + r.lines - 1;
@@ -124,7 +101,7 @@ export function workspaceTools(conv?: string, modelId?: string): AgentTool[] {
           }
           return clipFeedback(r.content ?? '', '文件内容 ');
         } catch (e) {
-          /* 报错顺手指路：技能文档不在工作空间里，模型最常犯的就是拿它查技能 */
+          /* The error points the way: skill docs are not in the workspace, yet using this tool for them is the most common mistake */
           return `${String(e instanceof Error ? e.message : e)}\n提示：技能文档（如 swift-usage/cli-reference.md）用 read_skill 工具读取；` +
             `${root === 'external' ? '外部路径需要用户先在"偏好设置 → 外部数据目录"里登记。' : '原始数据等外部路径走 root="external"（需用户已登记）。'}`;
         }
@@ -381,8 +358,7 @@ export function workspaceTools(conv?: string, modelId?: string): AgentTool[] {
         try {
           const taskId = String(args.task_id ?? '');
           const lines = await getScriptLog(taskId);
-          /* 回执头部带任务状态（事实+建议动作同包）：运行中明说「完成会自动唤醒」，
-           * 终止模型把读日志当唯一进度手段的轮询循环（实测一次研究 83 次轮询） */
+          /* The receipt header carries the task status (facts + suggested action in one package): running tasks state that completion auto-wakes, ending the polling loop where the model treats read logs as its only progress signal */
           let head = '';
           try {
             const task = (await listScripts()).find((t) => t.id === taskId);
@@ -397,7 +373,7 @@ export function workspaceTools(conv?: string, modelId?: string): AgentTool[] {
                   : `[脚本 ${taskId} · ${task.status} · 已结束]\n`;
             }
           } catch {
-            /* 任务表读取失败不影响日志本体 */
+            /* A failing task-table read must not affect the log body */
           }
           const tail = Number.isInteger(args.tail) && Number(args.tail) > 0 ? Number(args.tail) : 0;
           const shown = tail ? lines.slice(-tail) : lines;
@@ -451,11 +427,7 @@ export function workspaceTools(conv?: string, modelId?: string): AgentTool[] {
         const cmd = String(args.cmd ?? '');
         let r = await shellTool(cmd);
         if (r.needApproval) {
-          /*
-           * 用户勾过「会话内总是允许」的直通判定按整条命令的每一段算：
-           * 只记过 ls 就放行「ls && rm -rf …」是漏洞——组合命令必须所有段
-           * 的主命令名都在允许集里才 ack 直通，否则照常弹卡。
-           */
+          /* The 'always allow in conversation' fast path is decided per segment of the whole command: having allowed only ls must not allow 'ls && rm -rf ...' - every segment's main command name must be in the allow set to pass, otherwise the card shows. */
           const heads = cmd
             .split(/&&|\|\||;|\||\n/)
             .map((seg) => seg.trim().split(/\s+/).filter((t) => t && !/^[A-Za-z_][A-Za-z0-9_]*=/.test(t)))
@@ -481,7 +453,7 @@ export function workspaceTools(conv?: string, modelId?: string): AgentTool[] {
         if (r.needApproval) {
           return '命令获批后服务端仍要求审批（异常状态），未执行。';
         }
-        /* strictNullChecks 关闭时可选判别式不收窄，显式落到执行结果形态 */
+        /* With strictNullChecks off the optional discriminant is not narrowed; explicitly fall through to the execution-result shape */
         const done = r as ShellResult;
         return [
           `exit=${done.code}${done.timedOut ? '（超时被终止）' : ''}`,
@@ -495,12 +467,7 @@ export function workspaceTools(conv?: string, modelId?: string): AgentTool[] {
   ];
 }
 
-/**
- * 配置页（新建页助手）专用的精简指引：填表场景窄，不需要工作台 guide
- * 里数据探查/后台脚本/插件那套——指令量大会把推理模型推入「连环查证」
- * 模式（长思考 + 翻源码），而这里 90% 的问题应该直接答。不注入
- * read_swift_source 的引导：CLI 参数细节 skills 的 cli-reference.md 已覆盖。
- */
+/** Compact guide for the config page (new-page assistants): form filling is narrow and does not need the workbench guide's data exploration/background scripts/plugins - long instructions push reasoning models into a chained-verification mode (long thinking + source digging) while here 90% of questions should be answered directly. No read_swift_source guidance: CLI arg details are covered by the cli-reference.md skill. */
 export const CONFIG_ASSISTANT_GUIDE = [
   '## 配置助手行动指引',
   '- 填表问题先直接回答（起手值、字段含义、二选一建议都不要查工具）；需要参数细节时用 read_skill 查技能文档（swift-usage 的 cli-reference.md 列了 CLI 全参数），不要翻安装源码。',
@@ -508,13 +475,7 @@ export const CONFIG_ASSISTANT_GUIDE = [
   '- 答案拿不准才查一次文档；查了还拿不准就如实告诉用户，不要连环查证。',
 ].join('\n');
 
-/**
- * 工作台行动指引（常驻注入）：把「swift 怎么用、数据集哪里找、模型谁定、
- * 卡数怎么定分片」这四类高频问题的正确入口一次性交代清楚——没有这段时
- * 模型会拿 swift --help、nvidia-smi、翻源码这类命令自己找路，每条都要审批。
- * 具体任务的领域知识（如 self-cognition 怎么配）不在此列：skills 文档 +
- * list_catalog + 用户补充覆盖。
- */
+/** Workbench action guide (standing injection): explains the correct entry points for four frequent questions - how to use swift, where to find datasets, who decides the model, how to pick GPU shard counts - without it the model navigates alone via swift --help, nvidia-smi and source digging, each needing approval. Task-specific domain knowledge (e.g. how to configure self-cognition) is not here: skills docs + list_catalog + user input cover it. */
 export const WORKBENCH_GUIDE = [
   '## 工作台行动指引',
   '- swift 的用法以附带技能为准：上下文里是每份技能的一行用途索引，命中后用 read_skill 读主文档（如 swift-usage/SKILL.md）与附属文档（CLI 全参数、组件、插件、server-client）；不要用 swift --help 或翻安装源码来回答用法问题。',
@@ -531,12 +492,7 @@ export const WORKBENCH_GUIDE = [
   '- 本工作台的交互形态：create_train 等工具是"跳转目标页并预填表单"，提交由用户在页面上点启动完成；跳转后页面助手会带着这段对话续聊，不必重复背景。',
 ].join('\n');
 
-/**
- * 技能文档工具：read_skill。上下文里只有各技能的一行用途索引——主文档
- * （SKILL.md）与附属文件（CLI 全参数、组件、插件、server-client 等）都经
- * 它按需展开。文档物理上不在工作空间，read_file/shell 都够不着；没有这个
- * 工具时模型被引导「优先查文档」却查不到，就退化成乱翻工作空间。
- */
+/** Skill docs tool: read_skill. The context only holds a one-line purpose index per skill - the main doc (SKILL.md) and attachments (full CLI args, components, plugins, server-client, etc.) are expanded on demand through it. The docs are physically outside the workspace where read_file/shell cannot reach. */
 export function readSkillDocTool(): AgentTool {
   return defineTool(
     {
@@ -574,10 +530,7 @@ export function readSkillDocTool(): AgentTool {
           ...(offset ? { offset } : {}),
           ...(limit ? { limit } : {}),
         });
-        /*
-         * 行范围元信息头 + 截断守卫，与 read_swift_source 同构：主文档可达
-         * 几万字符，无范围整读一次就占掉小半上下文预算且逐轮重发。
-         */
+        /* Line-range metadata header + truncation guard, same shape as read_swift_source: main docs can reach tens of thousands of chars, and an unbounded full read eats a large share of the context budget and is resent every round. */
         const end = r.offset + r.lines - 1;
         const rangeNote = r.reachedEnd
           ? `（第 ${r.offset}–${end} 行，已到文件尾）`
@@ -590,11 +543,7 @@ export function readSkillDocTool(): AgentTool {
   );
 }
 
-/**
- * 注册表候选搜索工具：list_catalog。数据源与新建页下拉同源（MODEL_MAPPING /
- * DATASET_MAPPING 全量 + 本机缓存模型）——「数据集从哪里找、模型有哪些候选」
- * 的权威答案，替代模型拿 shell 翻缓存目录。
- */
+/** Registry candidate search tool: list_catalog. Same data source as the new-page dropdowns (full MODEL_MAPPING / DATASET_MAPPING + locally cached models) - the authoritative answer to where to find datasets and which models are candidates, replacing the model digging through cache directories with shell. */
 export function listCatalogTool(): AgentTool {
   const format = (entries: CatalogEntry[]): string =>
     entries.length
@@ -630,7 +579,7 @@ export function listCatalogTool(): AgentTool {
         const matched = all.filter(
           (e) => !query || e.id.toLowerCase().includes(query) || e.tags.some((t) => t.toLowerCase().includes(query)),
         );
-        /* 无关键词时优先热门（🔥 / cached / 有标签的），有关键词时保持注册表顺序 */
+        /* Without a keyword, popular first (🔥 / cached / tagged); with a keyword, keep registry order */
         const ranked = query
           ? matched
           : matched.sort((a, b) => Number(b.cached ?? false) - Number(a.cached ?? false) || b.tags.length - a.tags.length);
@@ -642,11 +591,7 @@ export function listCatalogTool(): AgentTool {
   );
 }
 
-/**
- * 模型 id 解析工具：search_models。用户口语/简称（如 "qwen3.5-4b"）→ 分词
- * AND 匹配目录里的真实 hub id。各 New 页配置助手与主对话共用一份目录与同一条
- * 解析路；查不到时回喂建议换短关键词或向用户确认，不把原话直接当 id。
- */
+/** Model id resolution tool: search_models. Colloquial names/abbreviations (e.g. "qwen3.5-4b") -> tokenized AND match against real hub ids in the catalog. Shared by every New page config assistant and the main chat; when nothing matches, the feedback suggests shorter keywords or asking the user instead of using the raw text as an id. */
 export function searchModelsTool(): AgentTool {
   return defineTool(
     {
@@ -676,7 +621,7 @@ export function searchModelsTool(): AgentTool {
       } catch {
         return '模型目录暂不可达，请向用户确认完整 hub id。';
       }
-      /* 分词 AND 匹配（大小写无关）：每个词都要出现在 id 里 */
+      /* Tokenized AND match (case-insensitive): every token must appear in the id */
       const hits = models
         .filter((m) => {
           const id = m.id.toLowerCase();
@@ -693,13 +638,7 @@ export function searchModelsTool(): AgentTool {
   );
 }
 
-/**
- * 运行环境工具：env_info。GPU + swift 版本/路径 + python，规划分片前先查这个。
- * 基准参考分两步：无参报名清单（选基准用），带 benchmark 参数查单个基准的
- * subset 值域（构造 --eval_dataset_args 用）。拆开是因为全量值域上百个基准
- * 约 2 万多字符——一次塞进返回会几轮工具就把单回合上下文预算顶穿，而选
- * 基准时只需要名字、选定后才需要那一个的值域。
- */
+/** Runtime environment tool: env_info. GPU + swift version/path + python; check this before planning shards. Benchmarks are two steps: the no-arg name list (for picking a benchmark) and the benchmark-arg query for one benchmark's subset value ranges (for building --eval_dataset_args). Split because the full ranges span 100+ benchmarks at ~20k chars, which would blow the per-turn context budget within a few tool rounds, while picking only needs names and only the chosen one needs its ranges. */
 export function envInfoTool(): AgentTool {
   return defineTool(
     {
@@ -722,7 +661,7 @@ export function envInfoTool(): AgentTool {
     async (args: { benchmark?: string } = {}) => {
       try {
         const env = await envInfo();
-        /* 带参：单基准的 subset 值域（体积大，按需给） */
+        /* With args: one benchmark's subset value ranges (large, given on demand) */
         if (args.benchmark) {
           const name = String(args.benchmark).trim();
           if (!env.benchmarks) {
@@ -767,12 +706,7 @@ export function envInfoTool(): AgentTool {
   );
 }
 
-/**
- * swift 安装源码工具：read_swift_source。skills 文档查不到、或怀疑文档与
- * 实际安装版本不符时的仲裁通道——文档优先，源码核实是兜底不是首选。
- * 服务端把路径钉死在当前 python 环境的 swift 包根内（只读），模型无须
- * 知道绝对路径、也不能借此读包外的文件。
- */
+/** Installed swift source tool: read_swift_source. The arbitration channel when skill docs come up empty or the docs seem out of step with the installed version - docs first, source verification is a fallback, not the first choice. The server pins the path inside the swift package root of the current python environment (read-only); the model need not know the absolute path and cannot read files outside the package. */
 export function readSwiftSourceTool(): AgentTool {
   return defineTool(
     {
@@ -797,7 +731,7 @@ export function readSwiftSourceTool(): AgentTool {
       },
     },
     async (args) => {
-      /* 模型常拿仓内相对形态 "swift/dev/..." 传进来，剥掉包名前缀 */
+      /* Models often pass repo-relative paths like "swift/dev/..."; strip the package-name prefix */
       let path = String(args.path ?? '').replace(/^\/+/, '');
       if (path === 'swift' || path.startsWith('swift/')) path = path.slice('swift/'.length) || '.';
       const op = args.op === 'list' ? 'list' : 'read';
@@ -810,10 +744,7 @@ export function readSwiftSourceTool(): AgentTool {
             (r.entries ?? []).map((e) => `${e.name}${e.dir ? '/' : ''}`).join('\n') || '(空目录)',
             '包目录清单 ',
           );
-        /*
-         * 行范围元信息头 + 截断守卫，与 read_file 同构：源码文件动辄上千行，
-         * 无范围整读一次上万字符进历史且逐轮重发（实测回执量榜首）。
-         */
+        /* Line-range metadata header + truncation guard, same shape as read_file: source files easily exceed a thousand lines, and an unbounded full read puts 10k+ chars into history and resends them every round. */
         if (r.lines !== undefined) {
           const start = r.offset ?? offset ?? 1;
           const end = start + r.lines - 1;
@@ -830,7 +761,7 @@ export function readSwiftSourceTool(): AgentTool {
   );
 }
 
-/** 联网搜索工具（走 Tavily，服务端转发） */
+/** Web search tool (via Tavily, relayed by the server) */
 export function webSearchTool(): AgentTool {
   return defineTool(
     {

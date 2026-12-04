@@ -1,3 +1,5 @@
+// Copyright (c) ModelScope Contributors. All rights reserved.
+
 import { useEffect, useMemo, useState } from 'react';
 import type { ReactNode } from 'react';
 import { Brain, ChevronDown, ChevronRight, Eye, Layers3, Loader2 } from 'lucide-react';
@@ -26,7 +28,7 @@ const FROZEN: StatusStyle = {
   key: 'wf.structFrozen',
 };
 
-/** 状态 → 树中圆点、详情 chip 与文案的唯一来源；新增状态只改这张表。 */
+/** Single source for status -> tree dot, detail chip and text; adding a status only touches this table. */
 const STATUS_META: Record<string, StatusStyle> = {
   full_trainable: {
     dot: 'bg-emerald-500',
@@ -48,7 +50,7 @@ const STATUS_META: Record<string, StatusStyle> = {
     chip: 'border-violet-500/50 bg-violet-500/10 text-violet-600',
     key: 'wf.structTrainableCopy',
   },
-  /** 冻结规则/可训名单解开了部分底座：既不是全参也不是纯 adapter。 */
+  /** Freezing rules / trainable lists partially unfroze the base: neither full-parameter nor pure adapter. */
   trainable_base: {
     dot: 'bg-teal-500',
     chip: 'border-teal-500/50 bg-teal-500/10 text-teal-600',
@@ -74,7 +76,7 @@ const STATUS_META: Record<string, StatusStyle> = {
   },
 };
 
-/** 图例顺序：从冻结到待测算，同色的状态相邻。 */
+/** Legend order: frozen to pending measurement, same-colored statuses adjacent. */
 const LEGEND_ORDER = [
   'frozen_base',
   'frozen_adapter',
@@ -106,13 +108,7 @@ function errorText(reason: unknown): string {
   return reason instanceof Error ? reason.message : String(reason);
 }
 
-/*
- * 原始报错 → 用户语言的主文案 + 折叠的原始细节。分类只认错误文本里的稳定
- * 模式（python 异常类名、hub 404、连接失败）；服务端超时文案本身已完整，
- * 原样展示不加壳；其余兜底通用文案。分类顺序有讲究：DNS 类错误文本里也含
- * "not found"（Name or service not found），网络判据必须在模型不存在之前。
- * 原始文本始终折叠保留，不丢诊断信息。
- */
+/* Raw error -> user-language main text + collapsed raw detail. Classification only trusts stable patterns in the error text (python exception class names, hub 404, connection failures); server timeout text is already complete and shown as-is without wrapping; everything else falls back to generic text. Order matters: DNS errors also contain 'not found' (Name or service not found), so the network check must precede model-not-found. The raw text is always kept collapsed so no diagnostic info is lost. */
 function wrapStructureError(raw: string, model: string, t: TFn): { message: string; detail: string } {
   if (raw.includes('模型结构检查超时')) return { message: raw, detail: '' };
   if (/No module named|ModuleNotFoundError|webui\.inspection|cannot import name/.test(raw))
@@ -145,7 +141,7 @@ export function ModelStructurePanel({ node }: { node: GraphNode }) {
   const [loading, setLoading] = useState(true);
   const [measuring, setMeasuring] = useState(false);
   const [error, setError] = useState('');
-  /** structure 对应的声明键：meta 只对"配置档已经回来"的声明发起，避免改参数时白跑一次精确测算。 */
+  /** Declaration key for structure: meta is only requested for declarations whose config profile has already come back, avoiding a wasted precise measurement when params change. */
   const [structureKey, setStructureKey] = useState('');
   const [attempt, setAttempt] = useState(0);
   const [selectedId, setSelectedId] = useState('root');
@@ -232,7 +228,7 @@ export function ModelStructurePanel({ node }: { node: GraphNode }) {
         : t('wf.structUnknown');
   const trainable = measurement?.summary.training?.trainable_params;
   const warnings = [...(structure?.warnings ?? []), ...(measurement?.warnings ?? [])];
-  /* 报错呈现：包装后的主文案 + 折叠的原始报错（无错时 null，不引额外 hooks） */
+  /* Error rendering: wrapped main text + collapsed raw error (null when no error, no extra hooks) */
   const model = String(declaration.params.model ?? '');
   const wrapped = error ? wrapStructureError(error, model, t) : null;
   const parallel = Object.entries(structure?.model.parallel ?? {})
@@ -263,7 +259,7 @@ export function ModelStructurePanel({ node }: { node: GraphNode }) {
           <div className="min-w-0 flex-1">
             <div className="break-all">{wrapped.message}</div>
             {wrapped.detail && (
-              /* 原始报错默认收起：主文案说人话，细节给排查（长 traceback 限高滚动） */
+              /* Raw error collapsed by default: main text in plain language, details for troubleshooting (long tracebacks scroll with a max height) */
               <details className="mt-1">
                 <summary className="cursor-pointer select-none text-[10px] opacity-80">{t('wf.structErrDetail')}</summary>
                 <pre className="mt-1 max-h-28 overflow-auto whitespace-pre-wrap break-all text-[10px] opacity-80">{wrapped.detail}</pre>
@@ -291,7 +287,7 @@ export function ModelStructurePanel({ node }: { node: GraphNode }) {
             <div className="min-w-0 flex-1">
               <div className="flex items-center gap-2">
                 <span className="truncate text-xs font-semibold">{structure.model.name || structure.model.source}</span>
-                {/* 徽标跟着 detail 走：精确测算后不应还挂着「配置推导」 */}
+                {/* The badge follows detail: it shouldn't still say 'derived from config' after an exact measurement */}
                 {structure.detail === 'config' && (
                   <span className="rounded-full border border-border bg-background px-1.5 py-0.5 text-[10px] text-muted-foreground">
                     {t('wf.structEstimated')}
@@ -449,7 +445,7 @@ function TreeRow({
           onToggle={onToggle}
         />
       ))}
-      {/* 截断要明说：深模型一层可能有上百个子模块，静默吞掉会让人以为结构不全 */}
+      {/* Truncation must be stated: a deep model layer can have hundreds of submodules, silently dropping them looks like an incomplete structure */}
       {open && children.length > 200 && (
         <div
           className="text-muted-foreground h-6 text-[10px] leading-6"

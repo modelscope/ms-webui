@@ -1,3 +1,5 @@
+// Copyright (c) ModelScope Contributors. All rights reserved.
+
 import { useCallback, useEffect, useState } from 'react';
 import { useNavigate } from 'react-router-dom';
 import { Pencil, Plug, Plus, Trash2 } from 'lucide-react';
@@ -21,15 +23,7 @@ import { useT } from '@/i18n';
 import { useSettings } from '@/settings/SettingsContext';
 import { Tooltip, TooltipContent, TooltipTrigger } from '@/components/ui/tooltip';
 
-/**
- * 插件登记列表。登记 = 一个 `--external_plugins` 来源（本地 .py / 本地
- * 文件夹 / hub id）：插件文件里的 @register 调用（自定义模型、模板、数据集、
- * 奖励、工具、采样器等所有类型）在任务启动前被加载生效。登记存
- * ~/.trainbench/plugins.json，训练等页面的插件选择下拉读这里。
- *
- * 新增与编辑都在独立页面（/plugins/new、/plugins/:id/edit，与脚本模块
- * 同构），这里只列与删。展览模式下登记写接口服务端一律 403，入口置灰。
- */
+/** Plugin registry list. An entry = one `--external_plugins` source (local .py / local directory / hub id): @register calls in the plugin files (custom models, templates, datasets, rewards, tools, samplers, etc.) are loaded before the task starts. Entries are stored in ~/.trainbench/plugins.json, which the plugin dropdowns on the train and other pages read. Create and edit live on separate pages (/plugins/new, /plugins/:id/edit, same shape as the scripts module); this page only lists and deletes. In expo mode the server returns 403 for all registry writes and the entry is disabled. */
 export function PluginsListPage() {
   const { t } = useT();
   const navigate = useNavigate();
@@ -54,9 +48,7 @@ export function PluginsListPage() {
         title={t('nav.plugins')}
         desc={t('nav.plugins.desc')}
         extra={
-          /* 展览模式新增置灰：登记会写运行机器共享面，服务端已一律 403；
-           * 入口保留、悬停说明，与部署/导出同款。TooltipTrigger 包一层 span
-           * ——disabled 按钮不冒泡 hover 事件。 */
+          /* Create disabled in expo mode: registering writes a surface shared by the runtime machine and the server already returns 403; the entry stays with a hover explanation, same as deploy/export. TooltipTrigger wraps a span because disabled buttons do not emit hover events. */
           mode === 'expo' ? (
             <Tooltip>
               <TooltipTrigger asChild>
@@ -84,8 +76,7 @@ export function PluginsListPage() {
         )}
 
         {plugins.map((p) => {
-          /* 工作空间扫描条目（agent 写进 workspace/plugins/ 的文件）：没有登记可删，
-            删除=删文件，不在这个页面做——只展示与被选用 */
+          /* Workspace scan entries (files agents write under workspace/plugins/): nothing registered to delete here; delete = delete the file, which is not done on this page - display and selection only */
           const fromWorkspace = p.tags.includes('workspace');
           return (
           <div
@@ -112,7 +103,7 @@ export function PluginsListPage() {
             {!fromWorkspace && (
             <div className="flex flex-none gap-1">
               {mode === 'expo' ? (
-                /* 展览模式置灰：编辑保存与删除登记都是写接口（403） */
+                /* Disabled in expo mode: saving edits and deleting entries are both write endpoints (403) */
                 <>
                   <Tooltip>
                     <TooltipTrigger asChild>

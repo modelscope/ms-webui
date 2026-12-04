@@ -1,3 +1,5 @@
+// Copyright (c) ModelScope Contributors. All rights reserved.
+
 import { Fragment, useEffect, useMemo, useState } from 'react';
 import { useNavigate, useSearchParams } from 'react-router-dom';
 import { Zap } from 'lucide-react';
@@ -30,30 +32,9 @@ import {
 import { useT } from '@/i18n';
 import { useSettings } from '@/settings/SettingsContext';
 
-/*
- * 关注指标候选集（key = swift 训练侧 metrics.jsonl step record 的指标名，展示
- * 侧直接用它选曲线）：与 twinkle.metric 各组件 calculate() 的输出同文——swift
- * dev 循环把 calculate_metric 全量输出并进 record（recipe/utils.py normalize
- * 后落 metrics.jsonl），TrainBench 优先读它。base 四键来自通用 LossMetric/TrainMetric
- * （grad_norm/learning rate）与 MTP tracker（mtp_loss，非 MTP 模型不打、交集过滤
- * 自动跳过）；偏好系（DPOMetric）键随 ref 有无而异——swift 只给 dpo/kto 建 reference
- * （rlhf/assembly.py _REF_TYPES），dpo 打全 rewards/* + logps/*，cpo/orpo/simpo
- * reference-free 只有 logps/chosen|rejected（has_rewards 恒 False）；在线系 reward 的
- * record 键是 train/total_reward（rewards 渠道 'total' 经 train/{key}_reward 模板
- * 产出；控制台头部的 reward= 只是展示名，jsonl 里没有裸 reward），ppo 另有
- * value_loss/value_grad_norm/train/explained_variance，grpo/ppo 另有 advantage/absmean
- * （策略梯度幅值）、advantage/zero_rows（零梯度行占比，broken run 判别）与
- * GRPOMetric/PPOMetric 的策略诊断五键 train/entropy、train/clip_ratio(_low/high)、
- * train/approx_kl（PPOMetric 继承 GRPOMetric 同键）；更细的 sampler_*、ratio_oob_*、
- * token_kl_max 等不在预选，需要时自由输入即可上图。
- * accuracy 来自 twinkle Accuracy（transformers 组件 _build_metrics 默认挂载，token 级
- * argmax；megatron 后端不挂）：sft/pt 默认 CE forward 有值，故预选。其余算法不预选：
- * 偏好系 pairwise 无 per-token labels、distill/kto/rm 的 forward 形态特殊、liger
- * fused-linear-CE（opt-in 双开关）不物化 logits——这些场景 Accuracy 早退返回空。
- * 后续训练侧往 record 多打一个数值键，这里补一项（或用户自由输入）即可上图。
- */
+/* Watched-metric candidates: keys mirror the swift training-side metrics.jsonl record (twinkle.metric calculate() output merged in by the recipe). Presets cover generic loss/lr keys, preference rewards/logps, online-RL train/reward and GRPO/PPO diagnostics, plus accuracy for sft/pt; add new numeric keys here or type them in. */
 const MODEL_PLACEHOLDER = 'Qwen/Qwen3.8-27B';
-/** 并行规格缺省：复用同一个空对象，避免每次 render 打穿结构面板的 memo。 */
+/** Shared empty object as the parallel-spec default, so each render doesn't break the structure panel's memo. */
 const NO_PARALLEL = {};
 
 const WATCH_METRICS: Record<string, string[]> = {
@@ -73,16 +54,10 @@ const WATCH_METRICS: Record<string, string[]> = {
   mopd: ['loss', 'grad_norm', 'lr'],
 };
 
-/*
- * 附加参数（「将要执行」文本框）里与组规划相关的键白名单。表单对这些键的
- * 暴露随算法而异（beta/ref_model 只在偏好系、calculate_KL 是纯长尾），CLI 用户
- * 经 --flag 直写时 rl_config 会真实改变 *_group_requests 的建组判据——组展示
- * 与分段串必须同源，否则弹窗少显一段、卡数分配与实际运行不符。白名单外
- * 不合并：组规划只消费这些键，其余附加参数与分组无关。
- */
+/* Whitelist of group-planning-related keys in the extra-args ('will execute') box. Form exposure varies by algorithm (beta/ref_model only for preference, calculate_KL is pure long-tail), but values written via --flag really change the *_group_requests criteria, so group display and the segment string must share this source; otherwise the modal misses a segment and card allocation mismatches the actual run. Nothing else is merged: group planning consumes only these keys, the rest of the extra args are unrelated to grouping. */
 const PLANNER_EXTRA_KEYS = ['ref_model', 'beta', 'calculate_KL', 'teacher_model', 'auxiliary_placement', 'orm', 'prm'];
 
-/** 解析附加参数里的白名单 KV（--key value；值省略视为布尔 flag）。 */
+/** Parse whitelisted KV pairs from extra args (--key value; omitted value = boolean flag). */
 function parseExtraKv(extraArgs: string): Record<string, string> {
   const tokens = extraArgs.trim().split(/\s+/).filter(Boolean);
   const out: Record<string, string> = {};
@@ -102,20 +77,13 @@ function parseExtraKv(extraArgs: string): Record<string, string> {
   return out;
 }
 
-/**
- * 新建训练。命令行表单（POST /api/train，核心字段结构化、其余旋钮以
- * params KV 携带）。表单没暴露的参数在「将要执行」的附加参数框直写。
- * 产物固定落 ~/.trainbench/train/<任务 id>/output/。
- */
+/** Create a training run. CLI form (POST /api/train: core fields structured, other knobs carried as params KV). Parameters the form doesn't expose go into the extra-args ('will execute') box. Output lands in ~/.trainbench/train/<task id>/output/. */
 export function TrainNewPage() {
   const navigate = useNavigate();
   const [searchParams] = useSearchParams();
   const { t } = useT();
   const prefill = usePrefill('train');
-  /*
-   * 启动模式：展览模式下训练锁 remote——展览机多人共用，不允许在机器上起
-   * 训练进程。
-   */
+  /* Launch mode: training is locked to remote in demo mode; the demo machine is shared by many, starting training processes on it is not allowed. */
   const { mode: launch, settings } = useSettings();
   const token = settings.msToken;
   const [model, setModel] = useState('');
@@ -128,34 +96,26 @@ export function TrainNewPage() {
   const [plugins, setPlugins] = useState<string[]>([]);
   const [params, setParams] = useState<Record<string, string | number | boolean>>({});
   const [extraArgs, setExtraArgs] = useState('');
-  /*
-   * 关注指标：候选集按任务类型/算法预置（各算法控制台头部行会打出的收敛信号），
-   * 默认全选；切类型/算法时重置为新候选集——旧算法的指标（如 DPO 的
-   * rewards/margins）对新算法是噪声。可自由输入补充：日志行里出现的任意
-   * key=value 都能上图（后端解析器是通用的）。
-   */
+  /* Watched metrics: candidates preset per task type/algorithm (the convergence signals each algorithm's console header emits), all selected by default; switching type/algorithm resets to the new set, since the old algorithm's metrics (e.g. DPO rewards/margins) are noise for the new one. Free input allowed: any key=value appearing in a log line can be charted (the backend parser is generic). */
   const [watchMetrics, setWatchMetrics] = useState<string[]>(WATCH_METRICS.sft);
   useEffect(() => {
     setWatchMetrics(WATCH_METRICS[taskType === 'rl' ? rlType : taskType] ?? WATCH_METRICS.sft);
   }, [taskType, rlType]);
   const [gpuSel, setGpuSel] = useState<GpuSelection>(EMPTY_GPU_SELECTION);
-  /* 在线 RL 的双组配卡（actor/sampler）：groups 是逗号串原文，解析在派生函数 */
+  /* Online RL dual-group GPU assignment (actor/sampler); groups is the raw comma-separated string, parsed in the derived function */
   const [rlPlacement, setRlPlacement] = useState<RlPlacement>({ placement: 'disaggregated', groups: '' });
-  /* 并行计划（「显卡与分片分组」弹窗调节、实时写回命令预览与提交）；缺省 = transformers 纯 DP */
+  /* Parallel plan (adjusted in the GPU & sharding modal, written back live to the command preview and submission); default = pure DP on transformers */
   const [plan, setPlan] = useState<ParallelPlan>(defaultPlan());
-  /* 奖励规则名注册表（判别 orm/prm 条目是规则名还是模型 id，决定是否占组） */
+  /* Reward rule-name registry (decides whether an orm/prm entry is a rule name or a model id, i.e. whether it occupies a group) */
   const [ormRules, setOrmRules] = useState<{ orm: string[]; prm: string[] }>({ orm: [], prm: [] });
   const [submitting, setSubmitting] = useState(false);
-  /** 候选清单：模型/数据集（catalog）、插件（plugins.json 登记名） */
+  /** Candidate lists: models/datasets (catalog), plugins (registered names in plugins.json) */
   const [modelOptions, setModelOptions] = useState<SearchOption[]>([]);
   /* Local training checkpoints: a picked one lands on model/adapters through this hook. */
   const ckptField = useCkptModelField(setModel, (path) => setParam('adapters', path));
   const [datasetOptions, setDatasetOptions] = useState<SearchOption[]>([]);
   const [pluginOptions, setPluginOptions] = useState<SearchOption[]>([]);
-  /*
-   * 训练预检（可视化）状态：模型结构与数据集样例都手动触发（hub 首次要联网/下载）；
-   * gpuList 供显存预估拿对比基准（本机卡显存）。模型/数据集切换后旧结果作废。
-   */
+  /* Visual preflight state: model structure and dataset samples are both manually triggered (first use needs hub network/download); gpuList gives the memory estimate its baseline (local GPU memory). Old results are discarded on model/dataset switch. */
   const [structure, setStructure] = useState<ModelStructure | null>(null);
   const [structureLoading, setStructureLoading] = useState(false);
   const [structureError, setStructureError] = useState<string | null>(null);
@@ -168,7 +128,7 @@ export function TrainNewPage() {
 
   useEffect(() => {
     listGpus().then(setGpuList).catch(() => {
-      /* 无驱动/无卡：显存预估退化为无对比基准 */
+      /* No driver / no GPUs: the VRAM estimate falls back to no baseline for comparison */
     });
   }, []);
 
@@ -209,20 +169,14 @@ export function TrainNewPage() {
     setPreviewError(null);
   }, [datasets[0]]);
 
-  /*
-   * self-cognition 数据集的身份必填门：数据集问答应里的 {{NAME}}/{{AUTHOR}}
-   * 占位符靠 --model_name/--model_author 替换，不填会训出带字面占位符的无效
-   * 身份（模型学不到任何具体名字，推理时回落底座认知）。两个键走 params 字典
-   * （key 即 CLI flag），命令预览与后端拼装同源，零拼装改动。
-   */
+  /* Required-identity gate for self-cognition datasets: {{NAME}}/{{AUTHOR}} placeholders in the QA are replaced via --model_name/--model_author; without them the model trains on literal placeholders and learns no concrete name (falling back to base cognition at inference). Both keys go through the params dict (key = CLI flag), shared by command preview and backend assembly, zero assembly changes. */
   const selfCognition = datasets.some((d) => d.includes('self-cognition'));
-  /* 显存预估的表单输入（未填项取 CLI 默认）：LoRA r / batch / seq / 检查点 */
+  /* Form inputs for the memory estimate (CLI defaults when empty): LoRA r / batch / seq / checkpoint */
   const loraRank = Number(params.lora_rank) > 0 ? Number(params.lora_rank) : 8;
   const mBatch = Number(params.per_device_train_batch_size) > 0 ? Number(params.per_device_train_batch_size) : 1;
   const mSeqLen = Number(params.max_length) > 0 ? Number(params.max_length) : 2048;
   const mGradCkpt = params.gradient_checkpointing === true;
-  /* 对比基准：本机模式取所选卡的最小显存（卡型不均时以窄卡为准）；集群模式按本机卡型估。
-   * GpuInfo.total/used 的单位是 MiB（nvidia-smi 口径），预估是字节——乘 1024² 对齐 */
+  /* Baseline: local mode takes the smallest memory among selected GPUs (the narrowest card wins when card types differ); cluster mode estimates from local card type. GpuInfo.total/used is in MiB (nvidia-smi convention) while the estimate is in bytes; multiply by 1024^2 to align */
   const selectedTotals = gpuSel.mode === 'local'
     ? gpuSel.cards.map((c) => gpuList.find((g) => g.index === c)?.total ?? 0).filter(Boolean)
     : [];
@@ -242,12 +196,7 @@ export function TrainNewPage() {
         : '';
 
   useEffect(() => {
-    /*
-     * 模型候选一次装配到位：注册表清单（python 探针，秒级）与本机 ckpt（实时
-     * 扫描，毫秒级）各自先行 set 会互相覆盖（先到的被后到的整体 set 抹掉）；
-     * 两路到齐一次拼接，ckpt 排前——注册表千余条，空关键词下拉截前 50，
-     * 排后面永远轮不到显示。任一路失败退空数组，不拦另一路。
-     */
+    /* Model candidates assembled in one shot: the registry list (python probe, seconds) and local ckpts (live scan, milliseconds) each setting state on arrival would overwrite one another (the earlier wholesale set is wiped by the later); wait for both and concatenate once, ckpts first. The registry has 1000+ entries and an empty keyword truncates the dropdown to the first 50, so anything later never shows. Either path failing yields an empty array without blocking the other. */
     void Promise.all([
       listCatalog()
         .then((c) => {
@@ -266,29 +215,26 @@ export function TrainNewPage() {
           ps.map((p) => ({
             value: p.source,
             label: p.id,
-            /* 类型标签与备注一起进 hint：下拉里就能看出这个插件是干什么的 */
+            /* Type label and remark go into the hint so the dropdown shows what the plugin does */
             hint: [p.tags.join(' · '), p.note].filter(Boolean).join(' — ') || undefined,
           })),
         ),
       )
       .catch(() => {
-        /* 同上 */
+        /* Same as above */
       });
   }, []);
 
-  /*
-   * 「以此为模板新建」入口：?from=<任务 id> 预填该训练的全部表单字段
-   * （params 只回填表单认识的 key；经附加参数直写的值原样回填）。
-   */
+  /* 'New from this template' entry: ?from=<task id> prefills all form fields of that run (params only refills keys the form knows; values written via extra args are restored as-is). */
   useEffect(() => {
     const from = searchParams.get('from');
-    /* AI 预填与模板克隆是两个互斥入口：带了预填就不回填模板任务 */
+    /* AI prefill and template clone are mutually exclusive: with prefill present, the template task isn't restored */
     if (!from || prefill) return;
     listTrains()
       .then((tasks) => {
         const src = tasks.find((x) => x.id === from) as TrainTaskInfo | undefined;
         if (!src) return;
-        /* 代码任务（已下线形态的历史遗留）没有 CLI 表单字段可回填：保持空表单 */
+        /* Code tasks (legacy of a retired form) have no CLI form fields to restore: keep the form empty */
         if (src.taskType === 'code') return;
         setModel(src.model);
         setTaskType(src.taskType);
@@ -301,11 +247,9 @@ export function TrainNewPage() {
         for (const f of ALL_PARAMS) {
           if (src.params[f.key] !== undefined && src.params[f.key] !== '') known[f.key] = src.params[f.key];
         }
-        /* rl_type 是独立选择器管的，不进 params 表单面 */
+        /* rl_type is managed by a dedicated selector, not part of the params form surface */
         delete known.rl_type;
-        /* adapters/model_name/model_author 是联动字段（不在 ALL_PARAMS 清单），
-         * 必须并进 known 一起回填：setParams(known) 是整体替换，先单独 setParam
-         * 会被它按批处理顺序抹掉。 */
+        /* adapters/model_name/model_author are linked fields (not in ALL_PARAMS) and must be merged into known for restore: setParams(known) is a wholesale replace, an earlier setParam would be wiped by batch order. */
         for (const k of ['adapters', 'model_name', 'model_author'] as const) {
           if (typeof src.params[k] === 'string' && src.params[k]) known[k] = src.params[k];
         }
@@ -320,14 +264,11 @@ export function TrainNewPage() {
         );
       })
       .catch(() => {
-        /* 后端暂不可达：保持空表单 */
+        /* Backend unreachable: keep the form empty */
       });
   }, [searchParams]);
 
-  /*
-   * 首页 AI 创建工具带来的预填：mount 时读取（读取即清），字段缺失静默忽略，
-   * 回命令行表单。
-   */
+  /* Prefill from the home-page AI creation tool: read on mount (reading clears it); missing fields are silently ignored. Lands in the CLI form. */
   useEffect(() => {
     if (!prefill) return;
     const f = prefill.fields;
@@ -348,7 +289,7 @@ export function TrainNewPage() {
     if (Array.isArray(f.gpus) && f.gpus.length) {
       setGpuSel({ ...EMPTY_GPU_SELECTION, mode: 'local', cards: f.gpus.map(Number).filter(Number.isInteger) });
     }
-    /* AI 预填的 Ray 集群地址：独立分支（可与卡数同传），函数式更新不覆盖上面装配的档位 */
+    /* Ray cluster address for AI prefill: a separate branch (may arrive together with card count); functional update doesn't overwrite the tier assembled above */
     if (typeof f.ray_address === 'string' && f.ray_address.trim()) {
       setGpuSel((prev) => ({ ...prev, rayAddress: f.ray_address as string }));
     }
@@ -363,12 +304,7 @@ export function TrainNewPage() {
       return next;
     });
 
-  /*
-   * 切算法 = 换一套参数面板：旧算法的专有 flag（如 mopd 的 teacher_model）
-   * 不能跟着进新算法的命令行——opsd 是自蒸馏、dpo 没有 num_generations，
-   * 残留的 flag 要么被 CLI 拒绝要么语义错位。gkd/mopd 共享 teacher 段、
-   * 偏好族共享 beta，这些 key 在两侧面板都在，互切时自然保留。
-   */
+  /* Switching algorithm = switching parameter panel: the old algorithm's proprietary flags (e.g. mopd teacher_model) must not follow into the new command. opsd is self-distillation and dpo has no num_generations; leftover flags are either rejected by the CLI or semantically wrong. gkd/mopd share the teacher section and the preference family shares beta; those keys exist in both panels and are naturally kept when switching. */
   const changeRlType = (next: string) => {
     setRlType(next);
     const nextKeys = new Set((RL_PARAMS[next] ?? []).map((f) => f.key));
@@ -385,12 +321,7 @@ export function TrainNewPage() {
     });
   };
 
-  /*
-   * 运行模式切换：本地是 CLI 默认形态，选「本地」不落 --mode flag（回到
-   * 未选的默认展示）；切离 remote 时连带清掉 server 两个字段、切离 ray 时
-   * 清掉 ray_exp_name——各自只在所属形态下有意义，残留值会变成命令行里
-   * 被静默忽略的死 flag。
-   */
+  /* Run-mode switch: local is the CLI default, so selecting 'local' drops --mode (back to the unselected default display); leaving remote also clears both server fields, leaving ray clears ray_exp_name. Each only makes sense in its own mode; leftover values become dead flags silently ignored on the command line. */
   const changeMode = (next: string) => {
     setParam('mode', next === 'local' ? undefined : next);
     if (next !== 'remote') {
@@ -403,17 +334,12 @@ export function TrainNewPage() {
     }
     if (next !== 'ray') {
       setParam('ray_exp_name', undefined);
-      /* 集群地址与 ray_exp_name 同属 ray 形态：切离时一并清掉（GPU 区输入框的值） */
+      /* Cluster address and ray_exp_name both belong to ray mode: cleared together on switch (values from the GPU section inputs) */
       setGpuSel((prev) => (prev.rayAddress ? { ...prev, rayAddress: '' } : prev));
     }
   };
 
-  /*
-   * 远端 server 地址预填：展览模式锁定训练只能 remote（mode 钉 remote +
-   * 预填默认地址）；已登录的正常模式同样预填（可改、不钉 mode）。token 都
-   * 不进表单状态——提交时从登录会话注入，避免它出现在命令预览或任何可
-   * 回显的地方。依赖 launch/token（登录状态中途变化时补预填）。
-   */
+  /* Remote server address prefill: demo mode locks training to remote (mode pinned to remote + default address prefilled); logged-in normal mode also prefills (editable, mode not pinned). The token never enters form state; it is injected from the login session on submit so it can't appear in the command preview or anywhere echoable. Depends on launch/token (refills if login state changes mid-way). */
   useEffect(() => {
     if (launch === 'expo') {
       setParams((prev) => ({
@@ -428,59 +354,43 @@ export function TrainNewPage() {
     }
   }, [launch, token]);
 
-  /*
-   * 运行位置与显卡分配联动：local（缺省）= 本机选卡/声明卡数两档；ray = 只声明
-   * 卡数（实际落卡由 ray 调度器分配，本机卡号 CUDA_VISIBLE_DEVICES 不适用）；
-   * remote（Twinkle Server）= 训练在远端 server 执行，本机无卡可分配，整组隐藏。
-   */
+  /* Run location drives GPU allocation: local (default) = pick local GPUs / declare card count; ray = declare count only (actual placement by the ray scheduler; local CUDA_VISIBLE_DEVICES doesn't apply); remote (Twinkle Server) = training runs on the remote server, no local GPUs to assign, whole group hidden. */
   const isRemoteMode = params.mode === 'remote';
   const isRayMode = params.mode === 'ray';
-  /* 切运行模式时收敛 GPU 档位：ray 强制 cluster、local 强制 local，残留的另一档
-   * 选择（卡号/张数）一并清空——否则不可见的旧值会串台进命令预览与提交。
-   * 只挂运行模式依赖：local 下两档本就自由切换，监听 gpuSel.mode 会把用户
-   * 手动切到「声明卡数」的档位立即拉回（等于点不动） */
+  /* Converge the GPU tier when run mode changes: ray forces cluster, local forces local, and the other tier's leftover selection (card ids/count) is cleared, otherwise invisible stale values leak into the command preview and submission. Depends only on run mode: under local both tiers are freely switchable, and watching gpuSel.mode would immediately snap the user's manual switch to 'declare count' back (making it unclickable). */
   useEffect(() => {
     if (isRemoteMode) return;
     const wanted = isRayMode ? 'cluster' : 'local';
     if (gpuSel.mode !== wanted) setGpuSel({ ...EMPTY_GPU_SELECTION, mode: wanted });
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [isRemoteMode, isRayMode]);
-  /* 卡池总量：remote 恒 0（远端执行本机不占卡）；本机档取勾选数，声明档取张数 */
+  /* Total GPU pool: always 0 for remote (remote execution uses no local cards); local tier takes the checked count, declare tier takes the declared number */
   const totalGpus = isRemoteMode
     ? 0
     : gpuSel.mode === 'local'
       ? gpuSel.cards.length
       : (gpuSel.count ?? 0);
-  /* 在线 RL（rollout 走独立采样器的 6 个算法）需要 actor/sampler 双组配卡；
-   * 离线族与 sft/pt 仍是单组：进程数 = 卡池全部 */
+  /* Online RL (the 6 algorithms whose rollout uses a separate sampler) needs actor/sampler dual-group placement; the offline family and sft/pt stay single-group: process count = whole pool */
   const isOnlineRl = taskType === 'rl' && ONLINE_RL_TYPES.includes(rlType);
-  /* distill 族（gkd/opsd/mopd）与 grpo 的 RLSD/SDAR 教师组走 teacher_parallel_spec。
-   * teacher_model 经表单（gkd/mopd 字段）或附加参数白名单进入，教师判定与
-   * deriveGroups 同源（selfDistill 派生 + mopd 按 auxiliary_placement 定 spread） */
+  /* The distill family (gkd/opsd/mopd) and grpo's RLSD/SDAR teacher group go through teacher_parallel_spec. teacher_model enters via the form (gkd/mopd fields) or the extra-args whitelist; teacher detection shares its source with deriveGroups (selfDistill derivation + mopd spread per auxiliary_placement) */
   const plannerExtra = parseExtraKv(extraArgs);
   const teacherList = (() => {
     const v = params.teacher_model ?? plannerExtra.teacher_model;
     return typeof v === 'string' && v.trim() ? v.trim().split(/\s+/).filter(Boolean) : [];
   })();
   const selfDistill = teacherList.length === 1 && teacherList[0] === model.trim() && tuner !== 'full';
-  /* CLI 的 spread/pack 真值是 auxiliary_placement 参数（缺省 pack）：spread 时 K 教师
-   * 各占一段（段数与教师数一一对应）、pack 时恰 1 组（多段被 CLI 拒绝，配卡校验
-   * 按 clamp 后的 1 走）；gkd/opsd 恰 0/1 个教师（多教师被 single_teacher_id 拒绝） */
+  /* The CLI's spread/pack truth is the auxiliary_placement parameter (default pack): spread gives each of K teachers a segment (segment count = teacher count), pack gives exactly 1 group (multiple segments are rejected by the CLI; placement validation follows the clamped 1); gkd/opsd have exactly 0/1 teachers (multiple are rejected by single_teacher_id) */
   const mopdSpread = rlType === 'mopd'
     && String(params.auxiliary_placement ?? plannerExtra.auxiliary_placement ?? '').trim().toLowerCase() === 'spread';
   const teacherCount = isOnlineRl && teacherList.length > 0 && !selfDistill
     ? (rlType === 'mopd' ? (mopdSpread ? teacherList.length : 1) : 1)
     : 0;
-  /* 教师段数约束只对蒸馏族生效：parseRlPlacement 的校验模型是「辅助段全是教师段」，
-   * 仅蒸馏族（辅助段=教师段）满足；grpo 的辅助段=ref+teacher 混合（RLSD/SDAR 教师
-   * 恒 1 组、组数由 deriveGroups 决定），若同样传约束会把 ref 段误当教师段，
-   * k=1 时 ref+teacher 两个辅助段直接触发 errTeacherSingle（浏览器实测坐实） */
+  /* The teacher-segment constraint only applies to the distill family: parseRlPlacement's validation model is 'all auxiliary segments are teacher segments', satisfied only by distill. grpo's auxiliary segments mix ref+teacher (RLSD/SDAR teacher is always 1 group, count from deriveGroups); passing the same constraint would mistake ref segments for teacher segments, and at k=1 the two auxiliary segments trigger errTeacherSingle (confirmed in browser). */
   const teacherOpts: RlTeacherOpts = isOnlineRl && teacherCount > 0 && ['gkd', 'opsd', 'mopd'].includes(rlType)
     ? { teacherCount, teacherRequired: true }
     : {};
   const rlInfo = parseRlPlacement(rlPlacement, totalGpus, teacherOpts, t);
-  /* 分段串失配/为空时的兜底形态（训练组吃余量、其余每段 1 卡）：组清单恒取完整结构，
-   * 否则弹窗与段数校验会随降级清单漂移；失配由下方重置效应修复 */
+  /* Fallback shape when the segment string mismatches or is empty (training group takes the remainder, 1 card per other segment): the group list always takes the full structure, otherwise the modal and segment-count validation drift with the degraded list; the mismatch is repaired by the reset effect below */
   const fallbackInfo: RlPlacementInfo = {
     valid: false,
     actorCards: Math.max(1, totalGpus - (rlPlacement.placement === 'disaggregated' ? 1 : 0)),
@@ -489,10 +399,7 @@ export function TrainNewPage() {
     auxCards: 0,
     totalCards: totalGpus,
   };
-  /* 组清单（算法/字段推导，对齐各 recipe 的 group_requests）与并行计划 → CLI flag：
-   * 「显卡与分片分组」弹窗（确认后落盘）、命令预览、提交三处同源；非在线 RL 退化为单训练组。
-   * params 并入附加参数白名单 KV：CLI 用户经 --flag 直写的 beta/ref_model/teacher_model/
-   * calculate_KL 等会真实改变 *_group_requests 建组判据，展示与命令同源 */
+  /* Group list (derived from algorithm/fields, aligned with each recipe's group_requests) + parallel plan -> CLI flags: the GPU & sharding modal (persisted on confirm), command preview and submission all share this source; non-online RL degrades to a single training group. params merges the extra-args whitelist KV: beta/ref_model/teacher_model/calculate_KL written via --flag really change the *_group_requests criteria, so display and command share this source. */
   const groups = deriveGroups({
     taskType,
     rlType: isOnlineRl ? rlType : undefined,
@@ -504,16 +411,12 @@ export function TrainNewPage() {
     ormRules: ormRules.orm,
     prmRules: ormRules.prm,
   });
-  /* remote 下并行布局由 server 侧部署配置全权拥有（CLI 的 build_dp_mesh 只服务
-   * local/ray，辅助 spec 如 teacher_parallel_spec 在 remote 下 fail-loud 拒绝）——
-   * 并行计划 flag 一律不进 remote 命令，切回本地时 plan 状态原样恢复 */
+  /* Under remote the parallel layout is owned entirely by the server-side deployment config (the CLI's build_dp_mesh only serves local/ray; auxiliary specs like teacher_parallel_spec are rejected fail-loud under remote). Parallel-plan flags never enter a remote command, and plan state restores as-is when switching back to local. */
   const planFlagMap = isRemoteMode ? {} : planFlags(plan, groups);
-  /* 用户需填的物理段数（RlGpuPlanner 对齐校验）：colocate = 训练 1 段，独立分片 = 训练+采样；
-   * 辅助组按 count 展开（spread K 教师 / N orm 模型各占一段） */
+  /* Physical segment count the user must fill (RlGpuPlanner alignment check): colocate = 1 training segment, disaggregated = train + sampler; auxiliary groups expand by count (spread K teachers / N orm models, one segment each) */
   const expectedSegments = (rlPlacement.placement === 'colocate' ? 1 : 2)
     + groups.filter((g) => g.key !== 'model' && g.key !== 'sampler').reduce((a, g) => a + g.count, 0);
-  /* 初次进入/算法或放置切换后段数与组结构失配时，回填默认分配：训练组拿余量、
-   * 其余每段 1 卡（组卡数的常规来源是弹窗确认时由 spec 派生的分段串） */
+  /* Backfill the default allocation when segments and group structure mismatch on first entry or after an algorithm/placement switch: training group takes the remainder, 1 card per other segment (the usual source of per-group card counts is the segment string derived from spec on modal confirm) */
   useEffect(() => {
     if (!isOnlineRl) return;
     const segmentCount = rlInfo.valid ? (rlPlacement.placement === 'colocate' ? 1 : 2) + rlInfo.auxSegments.length : 0;
@@ -522,30 +425,24 @@ export function TrainNewPage() {
     const defaultGroups = [Math.max(1, totalGpus - others), ...Array.from({ length: others }, () => 1)].join(',');
     if (rlPlacement.groups !== defaultGroups) setRlPlacement((prev) => ({ ...prev, groups: defaultGroups }));
   }, [isOnlineRl, rlInfo, expectedSegments, rlPlacement.placement, rlPlacement.groups, totalGpus]);
-  /* orm/prm 规则名注册表：一次拉取缓存（失败降级空清单——条目将全按模型 id 处理） */
+  /* orm/prm rule-name registry: fetched once and cached (falls back to an empty list on failure; entries are then all treated as model ids) */
   useEffect(() => {
     let alive = true;
     listOrmRules().then((r) => { if (alive) setOrmRules(r); }).catch(() => {});
     return () => { alive = false; };
   }, []);
-  /* 进程数（--nproc_per_node）：在线 RL 取训练组卡数，其余取卡池全部；>1 时才给 flag */
+  /* Process count (--nproc_per_node): online RL takes the training group's card count, everything else the whole pool; flag only when >1 */
   const nproc = isOnlineRl && rlInfo.valid ? rlInfo.actorCards : totalGpus;
 
-  /*
-   * 当前形态生效的参数键集（paramFieldsFor 与页面渲染条件同源）：params KV
-   * 跨形态残留（页面切走字段时不回清值），命令预览与提交两处统一丢弃
-   * 「条件键里不属于当前生效面」的——否则残留 flag 会进命令行，被 CLI
-   * 拒绝或静默失义（AI 恒全集可写面让这类残留更容易出现，终态过滤是它
-   * 的对侧闸门）。
-   */
+  /* Parameter keys active in the current mode (paramFieldsFor shares its source with the page render conditions): params KV persists across modes (values aren't cleared when the page hides fields), so command preview and submission both drop condition keys outside the active surface. Otherwise leftover flags reach the command line and get rejected or silently lose meaning (the AI's always-full writable set makes such leftovers likelier; this final filter is its opposite-side gate). */
   const effectiveKeys = new Set(paramFieldsFor(taskType, rlType, tuner).map((f) => f.key));
   const dropScoped = (k: string) => SCOPED_PARAM_KEYS.has(k) && !effectiveKeys.has(k);
 
   const preview = useMemo(() => {
-    /* rl 的算法以 --rl_type 携带（params 的 key 就是 flag 名），sft/pt 无此项 */
+    /* rl algorithms are carried via --rl_type (params key = flag name); sft/pt have none */
     const effectiveParams: Record<string, string | number | boolean> =
       taskType === 'rl' ? { ...params, rl_type: rlType } : { ...params };
-    /* 会话 token 作 server 凭据：占位符展示（真实值提交时注入）。展览钉 remote */
+    /* Session token as server credential: shown as a placeholder (real value injected on submit). Demo mode pins remote */
     if (launch === 'expo') {
       effectiveParams.mode = 'remote';
       effectiveParams.server_api_key = t('tn.cmdToken');
@@ -559,13 +456,13 @@ export function TrainNewPage() {
       `--tuner ${tuner}`,
       ...(plugins.length ? [`--external_plugins ${plugins.join(' ')}`] : []),
       ...(nproc > 1 ? [`--nproc_per_node ${nproc}`] : []),
-      /* 在线 RL 的双组放置：CLI 缺省是 colocate，独立分片必须显式声明 */
+      /* Online RL dual-group placement: the CLI default is colocate, disaggregated must be declared explicitly */
       ...(isOnlineRl && rlInfo.valid ? [`--sampler_mode ${rlPlacement.placement}`] : []),
-      /* 并行计划 flag（弹窗实时调节写回）：后端选择与各组 spec / vllm 引擎形状 */
+      /* Parallel-plan flags (written back live from the modal): backend choice and per-group spec / vllm engine shape */
       ...Object.entries(planFlagMap).map(([k, v]) => `--${k} ${v}`),
-      /* 运行位置字段与实际拼装同源过滤（见后端 buildTrainArgs）：异 mode 的残留值不进预览 */
+      /* Run-location fields filtered by the same source as assembly (see backend buildTrainArgs): stale values from other modes don't enter the preview */
       ...Object.entries(effectiveParams).flatMap(([k, v]) => {
-        /* 终态过滤（与提交同源）：非当前形态的残留键不进预览，预览即命令 */
+        /* Final filter (same as submission): stale keys from other modes don't enter the preview; the preview is the command */
         if (dropScoped(k)) return [];
         if ((k === 'server_base_url' || k === 'server_api_key') && effectiveParams.mode !== 'remote') return [];
         if (k === 'ray_exp_name' && effectiveParams.mode !== 'ray') return [];
@@ -576,13 +473,11 @@ export function TrainNewPage() {
     ];
     return [
       t('tn.cmdComment'),
-      /* 本机卡号只对本机直跑有意义：ray 由集群调度器分卡、remote 在远端执行，
-       * 两种模式下残留的本机选卡不进命令 */
+      /* Local GPU ids only matter for local runs: ray is placed by the cluster scheduler and remote runs elsewhere, so leftover local picks don't enter the command in either mode */
       ...(gpuSel.mode === 'local' && gpuSel.cards.length && !isRemoteMode && !isRayMode
         ? [`CUDA_VISIBLE_DEVICES=${gpuSel.cards.join(',')} \\`]
         : []),
-      /* ray 模式指定了集群地址：spawn 经 RAY_ADDRESS 注入（预览如实展示）。留空不显示
-       * ——后端同样只在有值时注入，CLI 缺省连本机集群（auto） */
+      /* ray mode with a cluster address: spawn injects it via RAY_ADDRESS (preview shows it as-is). Empty -> not shown; the backend also injects only when set, and the CLI default connects to the local cluster (auto) */
       ...(isRayMode && gpuSel.rayAddress.trim() ? [`RAY_ADDRESS=${gpuSel.rayAddress.trim()} \\`] : []),
       `USE_SWIFT_V5=1 swift ${taskType} \\`,
       ...flagLines.map((l) => `    ${l}`),
@@ -590,11 +485,7 @@ export function TrainNewPage() {
   }, [model, taskType, rlType, datasets, valDatasets, tuner, plugins, nproc, params, extraArgs, gpuSel, launch, token,
     isOnlineRl, rlPlacement, planFlagMap, isRemoteMode, isRayMode, t]);
 
-  /*
-   * 提交：失败时返回原因文案（供 AI 助手的 submit_form 回喂模型，它能据此
-   * 自治修正后重提）；null = 成功。页面侧的拦截点与 CLI 校验同源（GRPO
-   * 必须有奖励通道是 CLI validate 的硬规则，前移到提交门省一次 spawn）。
-   */
+  /* Submit: returns a failure reason on failure (fed back to the model by the AI assistant's submit_form so it can self-correct and retry); null = success. Page-side gates mirror CLI validation (GRPO requiring a reward channel is a hard CLI validate rule, moved to the submit gate to save a spawn). */
   const submit = async (): Promise<string | null> => {
     if (!model.trim()) {
       toast.error(t('tn.errModel'));
@@ -604,22 +495,17 @@ export function TrainNewPage() {
       toast.error(t('tn.errDataset'));
       return t('tn.errDataset');
     }
-    /* self-cognition 身份必填：不填训出的是字面 {{NAME}} 占位符，详见字段旁提示 */
+    /* self-cognition identity required: without it the model trains on literal {{NAME}} placeholders; see the hint beside the field */
     if (selfCognition && (!String(params.model_name ?? '').trim() || !String(params.model_author ?? '').trim())) {
       toast.error(t('tn.errCognition'));
       return t('tn.errCognition');
     }
-    /* 在线 RL：双组配卡不合法（未填/超卡数/不能整分）时拒绝提交并点名原因 */
+    /* Online RL: reject submission and name the reason when dual-group placement is invalid (empty / exceeds card count / not evenly divisible) */
     if (isOnlineRl && !rlInfo.valid) {
       toast.error(rlInfo.error ?? t('tn.errRlFirst'));
       return rlInfo.error ?? t('tn.errRlFirst');
     }
-    /*
-     * GRPO 无奖励通道：CLI validate 必拒（ValueError: needs at least one
-     * reward channel），前移到提交门——否则 spawn 后才 traceback，AI 侧
-     * 还拿不到失败原因只能瞎猜。奖励通道也可经附加参数直写（--orm/--prm），
-     * 校验吃合并视图与组规划同源。
-     */
+    /* GRPO without a reward channel: CLI validate always rejects (ValueError: needs at least one reward channel), moved to the submit gate. Otherwise the traceback appears only after spawn and the AI side gets no reason to work with. Reward channels may also come via extra args (--orm/--prm); validation uses the merged view, same as group planning. */
     if (
       taskType === 'rl' &&
       rlType === 'grpo' &&
@@ -629,30 +515,26 @@ export function TrainNewPage() {
       toast.error(t('tn.errNoReward'));
       return t('tn.errNoReward');
     }
-    /* RFT 不消费 prm 通道：CLI fail-loud（ValueError: RFT does not consume a
-     * --prm channel），前移到提交门与组展示（不建 prm 组）对齐 */
+    /* RFT doesn't consume a prm channel: CLI fail-loud (ValueError: RFT does not consume a --prm channel), moved to the submit gate, aligned with group display (no prm group) */
     if (taskType === 'rl' && rlType === 'rft' && String(params.prm ?? plannerExtra.prm ?? '').trim()) {
       toast.error(t('tn.errRftPrm'));
       return t('tn.errRftPrm');
     }
-    /* 展览模式的独占校验：remote 凭据来自登录会话，没登录就没有可用的 server token */
+    /* Demo-mode-only check: remote credentials come from the login session; no login means no usable server token */
     if (launch === 'expo' && !token) {
       toast.error(t('tn.errLoginExpo'));
       return t('tn.errLoginExpo');
     }
     setSubmitting(true);
     try {
-      /*
-       * 会话 token 作 server 凭据（表单里不存）：展览钉 remote；已登录的
-       * 正常模式在 remote 下同样注入，未登录手填值原样透传。
-       */
+      /* Session token as server credential (never stored in the form): demo mode pins remote; logged-in normal mode injects it under remote too; a manually typed value passes through as-is when not logged in. */
       const submitParams =
         launch === 'expo'
           ? { ...params, mode: 'remote', server_api_key: token }
           : token && params.mode === 'remote'
             ? { ...params, server_api_key: token }
             : params;
-      /* 终态过滤（与命令预览同源）：非当前形态的残留键不随任务落盘 */
+      /* Final filter (same as command preview): stale keys from other modes aren't persisted with the task */
       const filteredParams = Object.fromEntries(
         Object.entries(submitParams).filter(([k]) => !dropScoped(k)),
       );
@@ -663,23 +545,22 @@ export function TrainNewPage() {
         ...(valDatasets.length ? { valDatasets } : {}),
         tuner,
         plugins,
-        /* rl 时算法并入 params（key=rl_type → --rl_type）；sft/pt 原样 */
+        /* For rl the algorithm is merged into params (key=rl_type -> --rl_type); sft/pt as-is */
         ...(taskType === 'rl'
           ? {
               params: {
                 ...filteredParams,
                 rl_type: rlType,
-                /* 在线 RL 的双组放置 flag（与命令预览同源） */
+                /* Online RL dual-group placement flags (same source as command preview) */
                 ...(isOnlineRl && rlInfo.valid ? { sampler_mode: rlPlacement.placement } : {}),
-                /* 并行计划 flag（弹窗调节实时写回，与命令预览同源） */
+                /* Parallel-plan flags (written back live from the modal, same source as command preview) */
                 ...planFlagMap,
               },
             }
           : { params: filteredParams }),
         ...(extraArgs.trim() ? { extraArgs: extraArgs.trim() } : {}),
         ...(watchMetrics.length ? { watchMetrics } : {}),
-        /* 展览模式不占本机卡（训练在远端 server 上跑）；Twinkle Server 模式同理，
-         * 本机的卡号/张数对远端训练无意义，不随任务提交 */
+        /* Demo mode uses no local GPUs (training runs on the remote server); same for Twinkle Server mode. Local card ids/count are meaningless for remote training and aren't submitted. */
         ...(launch !== 'expo' && !isRemoteMode && gpuSel.mode === 'local'
           ? gpuSel.cards.length
             ? { gpus: gpuSel.cards }
@@ -687,7 +568,7 @@ export function TrainNewPage() {
           : launch !== 'expo' && !isRemoteMode && gpuSel.count
             ? { gpuCount: gpuSel.count }
             : {}),
-        /* ray 模式的集群地址：任务级快照字段（env 通道注入，不进 params/args） */
+        /* ray mode cluster address: task-level snapshot field (injected via the env channel, not in params/args) */
         ...(launch !== 'expo' && !isRemoteMode && isRayMode && gpuSel.rayAddress.trim()
           ? { rayAddress: gpuSel.rayAddress.trim() }
           : {}),
@@ -708,18 +589,7 @@ export function TrainNewPage() {
     }
   };
 
-  /*
-   * 交给 AI 助手的字段（恒全集）：结构化核心项 + 参数注册表的全部键。
-   * 页面只渲染当前形态生效的字段，但 AI 的可写面不随形态裁剪——pageTools
-   * 的 schema 是回合级快照，按形态裁剪会让模型在切换前判断「字段不在清单
-   * 里」而连试都不试（出过：让用户先手动点两张切换卡再回来补配，一次配置
-   * 拆成两轮往返）。生效性由 active 判据表达：提议校验按「本批应用后」的
-   * 虚拟形态评估，不满足时回执点名缺什么条件字段。task_type/rl_type 必须
-   * 在列（否则模型切算法时会把算法名写进 tuner 等不相干枚举字段，出过：
-   * grpo 写进训练方式）；password 类（server 凭据）不给 AI；bool 字段以
-   * true/false 枚举表达，应用时转回布尔。命令拼装的终态过滤（dropScoped）
-   * 与这里的恒全集互为对侧：什么都能写，但只有生效形态下的值进命令。
-   */
+  /* Fields handed to the AI assistant (always the full set): structured core items + every parameter-registry key. The page only renders fields active in the current mode, but the AI's writable surface isn't trimmed by mode: the pageTools schema is a per-turn snapshot, and trimming would make the model judge a field 'not in the list' and not even try (has happened: the user had to manually click two tier switches first, splitting one config into two round-trips). Activity is expressed by the active predicate: proposal validation evaluates against the virtual mode 'after this batch applies' and the receipt names the missing condition fields otherwise. task_type/rl_type must be listed (otherwise the model writes the algorithm name into unrelated enum fields like tuner; has happened: grpo written into training method). Password-like fields (server credentials) aren't exposed to the AI; bool fields are expressed as true/false enums and converted back on apply. The final command-assembly filter (dropScoped) and this full set are opposite gates: everything is writable, but only values active in the current mode reach the command. */
   const paramCfg = (
     f: ParamField,
     active?: ConfigField['active'],
@@ -737,25 +607,19 @@ export function TrainNewPage() {
     ...(scopeNote ? { scopeNote } : {}),
     apply: (v: string) => setParam(f.key, f.kind === 'bool' ? v === 'true' : v),
   });
-  /* 在线族判据与条件说明：sampler_mode / 奖励通道 / vLLM 显存占比共用 */
+  /* Online-family predicate and condition text: shared by sampler_mode / reward channels / vLLM memory ratio */
   const onlineRlActive = (v: Record<string, string>) => v.task_type === 'rl' && ONLINE_RL_TYPES.includes(v.rl_type ?? '');
   const ONLINE_RL_SCOPE = 'task_type=rl 且 rl_type 为在线族（grpo/ppo/rft/gkd/opsd/mopd）';
   const fields: ConfigField[] = [
     { key: 'task_type', label: 'task_type（任务类型）', value: taskType, options: ['sft', 'pt', 'rl'], apply: (v) => setTaskType(v as TaskType) },
-    /* 与页面算法选择器同一条链路（changeRlType 连带清算法残留值） */
+    /* Same path as the page's algorithm selector (changeRlType also clears leftover algorithm values) */
     { key: 'rl_type', label: 'rl_type（RL 算法，task_type=rl 时生效）', value: rlType, options: RL_TYPE_OPTIONS.flatMap((g) => g.items.map((i) => i.value)), apply: changeRlType },
     { key: 'model', label: t('tn.modelLabel'), value: model, apply: ckptField.onChange },
     { key: 'adapters', label: t('tn.adaptersLabel'), value: String(params.adapters ?? ''), apply: (v) => setParam('adapters', v.trim()) },
     { key: 'dataset', label: t('tn.fDataset'), value: datasets.join(' '), apply: (v) => setDatasets(v.split(/[\s,]+/).filter(Boolean)) },
     { key: 'tuner', label: t('tn.tunerLabel'), value: tuner, options: ['lora', 'full', 'trainable_tokens'], apply: (v) => setTuner(v as Tuner) },
     { key: 'external_plugins', label: 'external_plugins（插件文件/目录/hub id，多个用空格分隔）', value: plugins.join(' '), apply: (v) => setPlugins(v.split(/[\s,]+/).filter(Boolean)) },
-    /*
-     * 显卡与 RL 放置：AI 只写两个粗粒度旋钮（卡号/卡数、colocate/独立分片），
-     * parallel_spec/分段串不用它写——卡数或放置变化时既有自愈链会把失配的
-     * 段串重置为默认分配；精细 mesh 维度仍归「显卡与分片分组」弹窗。
-     * 不接这两项时 AI 改了 task_type=rl 而卡池不变，校验报「合计 N 张超出
-     * 可用 M 张」它也救不了（GpuPicker/rlPlacement 都不在它可写面里）。
-     */
+    /* GPUs and RL placement: the AI only writes two coarse knobs (card ids/count, colocate/disaggregated); parallel_spec/segment string aren't written by it. The existing self-heal chain resets a mismatched segment string to the default allocation when card count or placement changes; fine mesh dimensions stay in the GPU & sharding modal. Without these two, if the AI switches task_type=rl while the pool stays unchanged, validation reports 'N cards exceed M available' and the AI can't fix that (GpuPicker/rlPlacement aren't in its writable surface). */
     {
       key: 'gpus',
       label: `gpus（${gpuSel.mode === 'local' ? '本机卡号，逗号分隔，如 0,2,3；避开被占用的卡' : '声明卡数，如 4'}）`,
@@ -786,14 +650,7 @@ export function TrainNewPage() {
       scopeNote: ONLINE_RL_SCOPE,
       apply: (v: string) => setRlPlacement((prev) => ({ ...prev, placement: v as RlPlacement['placement'] })),
     },
-    /*
-     * 奖励通道与 vLLM 显存占比（与页面奖励通道区同源）：GRPO 必须至少
-     * 一条奖励通道（CLI 校验 fail-loud，提交门也拦）。组规划 (deriveGroups)
-     * 读 params.orm/prm 展开奖励组；规则名清单来自 ormRules 注册表探测，
-     * 也可写模型 id（每 id 独占一组）——候选拼进 orm 的 label 给模型看。
-     * 三个需要给模型额外指引的字段显式覆盖 label；generation_batch_size
-     * 走 paramCfg 缺省（i18n label/hint 已备）。
-     */
+    /* Reward channels and vLLM memory ratio (same source as the page's reward-channel section): GRPO needs at least one reward channel (CLI fail-loud, also gated at submit). Group planning (deriveGroups) reads params.orm/prm to expand reward groups; the rule-name list comes from the ormRules registry probe, and model ids are also accepted (one group per id); candidates go into orm's label for the model. The three fields needing extra guidance explicitly override label; generation_batch_size uses paramCfg defaults (i18n label/hint already present). */
     ...ONLINE_RL_PARAMS.map((f) => {
       const cfg = paramCfg(f, onlineRlActive, ONLINE_RL_SCOPE);
       if (f.key === 'orm') {
@@ -805,12 +662,7 @@ export function TrainNewPage() {
       }
       return cfg;
     }),
-    /*
-     * 通用与 LoRA/RL 专有参数：运行位置字段（server_base_url、ray_exp_name）的
-     * 生效条件挂 active（mode 值判据）而非从可写面剔除——剔除会让模型
-     * 「同批切 mode=remote + 填 server_base_url」时后者在清单里找不到，
-     * 又是快照滞后那类两轮往返。
-     */
+    /* Common and LoRA/RL-specific params: run-location fields (server_base_url, ray_exp_name) carry their condition via active (mode predicate) instead of being removed from the writable surface. Removal would make the model unable to find server_base_url when switching mode=remote and filling it in the same batch, another two-round-trip from snapshot lag. */
     ...TRAIN_PARAMS.flatMap((g) => g.fields)
       .filter((f) => f.kind !== 'password')
       .map((f) =>
@@ -821,7 +673,7 @@ export function TrainNewPage() {
             : paramCfg(f),
       ),
     ...LORA_PARAMS.map((f) => paramCfg(f, (v) => v.tuner === 'lora', 'tuner=lora')),
-    /* RL 专有参数的全算法并集：生效判据 = 任一持有算法被选中 */
+    /* Union of RL-specific params across algorithms: active when any owning algorithm is selected */
     ...RL_PARAM_UNION.map(({ field, algos }) =>
       paramCfg(
         field,
@@ -834,11 +686,7 @@ export function TrainNewPage() {
   const paramInput = (f: ParamField) => {
     const value = params[f.key];
     if (f.key === 'target_modules') {
-      /*
-       * 目标模块点选：候选 = 常见模块名预设 + 「模型结构」探测出的本模型
-       * 真实模块名（loraModules，模型切换后旧结果作废）。值仍空格分隔进
-       * --target_modules，手输任意模块名兼容——候选是捷径不是白名单。
-       */
+      /* Target-module picker: candidates = common module-name presets + this model's real module names from the model-structure probe (loraModules; old results discarded on model switch). Values are still space-joined into --target_modules and arbitrary names are accepted: candidates are a shortcut, not a whitelist. */
       const values = typeof value === 'string' ? value.split(/\s+/).filter(Boolean) : [];
       const probed = Object.keys(structure?.loraModules ?? {});
       const options = [...new Set([...COMMON_TARGET_MODULES, ...probed])].map((m) => ({ value: m, label: m }));
@@ -856,7 +704,7 @@ export function TrainNewPage() {
     if (f.kind === 'bool') {
       return (
         <Field label={t(f.label)} hint={f.hint && t(f.hint)}>
-          {/* 开关带状态字：一格网格里只放一枚 Switch 会显得空 */}
+          {/* Switch with a status label: a lone Switch in a grid cell looks empty */}
           <div className="flex h-8 items-center gap-2.5">
             <Switch checked={value === true} onCheckedChange={(c) => setParam(f.key, c)} />
             <span className="text-muted-foreground text-[12px]">{value === true ? t('tn.switchOn') : t('tn.switchOff')}</span>
@@ -865,10 +713,7 @@ export function TrainNewPage() {
       );
     }
     if (f.kind === 'list') {
-      /*
-       * List[str] 型 flag：值以空格 join 存 params，chip 输入。候选按字段给：
-       * orm/prm 用奖励规则注册表（模型 id 走自由输入），teacher_model 用模型清单。
-       */
+      /* List[str] flags: value stored space-joined in params, chip input. Candidates per field: orm/prm use the reward-rule registry (model ids via free input), teacher_model uses the model list. */
       const vals = typeof value === 'string' ? value.split(/\s+/).filter(Boolean) : [];
       const ruleCandidates = f.key === 'orm' || f.key === 'prm' ? (ormRules[f.key] ?? []) : [];
       return (
@@ -885,7 +730,7 @@ export function TrainNewPage() {
     if (f.kind === 'number') {
       return (
         <Field label={t(f.label)} hint={f.hint && t(f.hint)}>
-          {/* 默认值直接灰字显示在框里：留空 = 走 CLI 默认，不用猜 */}
+          {/* Defaults are shown as gray text in the input: empty = CLI default, no guessing */}
           <NumberInput
             value={typeof value === 'number' ? value : undefined}
             placeholder={f.placeholderKey ? t(f.placeholderKey) : f.placeholder}
@@ -895,7 +740,7 @@ export function TrainNewPage() {
       );
     }
     if (f.kind === 'select') {
-      /* mode 是独占入口：切换要走 changeMode（连带隐藏/清理 server 字段） */
+      /* mode is an exclusive entry: switching must go through changeMode (which also hides/clears server fields) */
       const onChange = f.key === 'mode' ? changeMode : (v: string) => setParam(f.key, v);
       return (
         <Field label={t(f.label)} hint={f.hint && t(f.hint)}>
@@ -909,10 +754,7 @@ export function TrainNewPage() {
       );
     }
     if (f.kind === 'password') {
-      /*
-       * 已登录时 server token 不走输入框：凭据来自登录会话，提交时注入。
-       * 这里渲染的是状态行（已登录/未登录），避免把 token 放进可回显的表单值。
-       */
+      /* When logged in, the server token bypasses the input: the credential comes from the login session and is injected on submit. This renders a status row (logged in / not logged in) to keep the token out of echoable form values. */
       if (token && f.key === 'server_api_key') {
         return (
           <Field
@@ -949,10 +791,7 @@ export function TrainNewPage() {
     );
   };
 
-  /*
-   * 参数组布局：wide（长输入）独占一行，其余进自适应网格（约三列，窄屏自动
-   * 折成两列）。数值参数一格一枚，比逐字段整行堆叠紧凑得多。
-   */
+  /* Parameter-group layout: wide (long input) takes a full row, the rest go into an auto-fit grid (~3 columns, 2 on narrow screens). One numeric param per cell, far more compact than stacking a full row per field. */
   const paramGrid = (list: ParamField[]) => {
     const rows: ParamField[][] = [];
     let cur: ParamField[] = [];
@@ -979,12 +818,7 @@ export function TrainNewPage() {
     );
   };
 
-  /*
-   * 运行位置：server 两字段只服务 remote 形态、ray_exp_name 只服务 ray
-   * 形态，本地（默认）下都隐藏。展览模式锁 remote——mode 选择框与
-   * ray_exp_name 都不渲染（无本地/集群可选），server 字段恒显。
-   * 整组上提到训练配置最上面：先定在哪跑，再填跑什么。
-   */
+  /* Run location: the two server fields serve remote only and ray_exp_name serves ray only; all hidden under local (default). Demo mode locks remote: neither the mode selector nor ray_exp_name renders (no local/cluster choice), server fields always shown. The group is hoisted to the top of the training config: decide where to run first, then what. */
   const runLocationSection = {
     title: t('tf.groupRun'),
     content: (
@@ -1006,11 +840,8 @@ export function TrainNewPage() {
     ),
   };
 
-  /* 命令行形态的分区（原有表单面） */
-  /*
-   * 关注指标小节：候选随任务类型/算法切换（state 的 useEffect 同步重置）；
-   * TagInput 支持删减与自由输入——后端解析器对日志行里任意 key=value 通用。
-   */
+  /* Sections of the CLI form (the original form surface) */
+  /* Watched-metrics section: candidates follow task type/algorithm (synced and reset by a state effect); TagInput supports removal and free input. The backend parser is generic over any key=value in a log line. */
   const watchMetricsSection = {
     title: t('tn.secMetrics'),
     hint: t('tn.watchHint'),
@@ -1031,7 +862,7 @@ export function TrainNewPage() {
   };
 
   const cliSections = [
-    /* 运行位置：训练配置最上面的模块（先定在哪跑，再填跑什么） */
+    /* Run location: the module at the top of the training config (decide where to run first, then what) */
     runLocationSection,
     {
       title: t('tn.secType'),
@@ -1048,7 +879,7 @@ export function TrainNewPage() {
               ]}
             />
           </Field>
-          {/* 当前类型的一句话说明：先告诉用户该喂什么样的数据集，再去填 */}
+          {/* One-line description of the current type: tell the user what dataset to feed before they fill it in */}
           <p className="text-muted-foreground text-[12px] leading-relaxed">{t(TASK_TYPE_DESC[taskType])}</p>
           {taskType === 'rl' && (
             <div className="bg-muted/40 border-border/60 rounded-lg border p-3.5">
@@ -1064,7 +895,7 @@ export function TrainNewPage() {
                   )}
                 />
               </Field>
-              {/* 该算法的专有参数（RLConfig 对应分段）：切算法即换一套面板 */}
+              {/* Algorithm-specific params (the matching RLConfig section): switching algorithm swaps the panel */}
               {(RL_PARAMS[rlType]?.length ?? 0) > 0 && (
                 <>
                   <div className="text-muted-foreground/80 mt-3.5 mb-2.5 text-[11px] font-medium tracking-[0.08em] uppercase">
@@ -1073,7 +904,7 @@ export function TrainNewPage() {
                   {paramGrid(RL_PARAMS[rlType])}
                 </>
               )}
-              {/* 奖励通道（在线族）：GRPO 必须至少一条是 CLI 硬校验，缺了提交门也会拦 */}
+              {/* Reward channels (online family): GRPO requiring at least one is a CLI hard check; the submit gate also blocks when missing */}
               {isOnlineRl && (
                 <>
                   <div className="text-muted-foreground/80 mt-3.5 mb-2.5 text-[11px] font-medium tracking-[0.08em] uppercase">
@@ -1099,14 +930,11 @@ export function TrainNewPage() {
               placeholder={MODEL_PLACEHOLDER}
               display={ckptField.display}
               onEditingChange={setModelEditing}
-              /* 注册表上千条：空输入不弹全量清单，键入后展示搜索结果 */
+              /* The registry has 1000+ entries: empty input doesn't pop the full list, search results appear after typing */
               searchOnly
             />
           </Field>
-          {/*
-           * LoRA 断点继续训：--adapters 指向训练产出的 checkpoint 目录，在原
-           * adapter 上继续训练。params 键即 CLI flag（命令预览与后端拼装同源）。
-           */}
+          {/* LoRA resume: --adapters points at the checkpoint dir produced by training to continue on top of the original adapter. Params keys are CLI flags (command preview and backend assembly share the source). */}
           <Field label={t('tn.adaptersLabel')} hint={t('tn.adaptersHint')}>
             <Input
               value={String(params.adapters ?? '')}
@@ -1124,7 +952,7 @@ export function TrainNewPage() {
           </Field>
           {selfCognition && (
             <>
-              {/* 联动身份字段：选了 self-cognition 数据集才出现，不填不让提交（见 submit 门） */}
+              {/* Linked identity field: only appears when a self-cognition dataset is selected; empty blocks submit (see the submit gate) */}
               <Field label={t('tn.cognitionNameLabel')} hint={t('tn.cognitionNameHint')}>
                 <Input
                   value={String(params.model_name ?? '')}
@@ -1180,7 +1008,7 @@ export function TrainNewPage() {
             />
           </Field>
           {tuner === 'lora' && (
-            /* LoRA 专有参数收进浅底子块：与通用参数拉开层次，切到全参时整体消失 */
+            /* LoRA-specific params live in a light-tinted sub-block: separated from common params, disappears entirely when switching to full-parameter */
             <div className="bg-muted/40 border-border/60 rounded-lg border p-3.5">
               <div className="text-muted-foreground/80 mb-2.5 text-[11px] font-medium tracking-[0.08em] uppercase">
                 {t('tn.loraSpecific')}
@@ -1191,7 +1019,7 @@ export function TrainNewPage() {
         </FieldStack>
       ),
     },
-    /* 运行位置组已上提到 cliSections 首位，这里只渲染其余参数组 */
+    /* The run-location group was hoisted to the head of cliSections; only the remaining groups render here */
     ...TRAIN_PARAMS.filter((g) => g.group !== 'tf.groupRun').map((g) => ({
       title: t(g.group),
       content: <FieldStack>{paramGrid(g.fields)}</FieldStack>,
@@ -1215,17 +1043,9 @@ export function TrainNewPage() {
         </FieldStack>
       ),
     },
-    /*
-     * 关注指标候选集：key 与训练日志行的指标名同文。各算法的头部收敛信号——
-     * rl 家族按算法分档（偏好系有 margins/accuracies，在线系有 reward，ppo 另有
-     * critic 面板）；未来训练行多打的指标可自由输入补进来，前端解析器是通用的。
-     */
+    /* Watched-metric candidates: keys identical to metric names in training log lines, each algorithm's header convergence signal. The rl family is tiered by algorithm (preference has margins/accuracies, online has reward, ppo also a critic panel); metrics the training side adds later can be typed in, the frontend parser is generic. */
     watchMetricsSection,
-    /*
-     * 显卡分配：展览模式整组隐藏（训练锁 remote，本机无卡可分配）；运行模式选
-     * Twinkle Server 时同样整组隐藏（训练在远端 server 执行，本机卡号/张数无效）。
-     * 本地档位 = 本机选卡 + 声明卡数两档；ray 只留声明卡数（落卡由集群调度器分配）。
-     */
+    /* GPU allocation: hidden entirely in demo mode (training locked to remote, no local GPUs to assign); also hidden when run mode is Twinkle Server (training runs on the remote server, local card ids/count are void). Local tier = pick local GPUs + declare card count; ray keeps declare count only (placement by the cluster scheduler). */
     ...(launch !== 'expo' && !isRemoteMode
       ? [
           {
@@ -1259,7 +1079,7 @@ export function TrainNewPage() {
                     gradCheckpoint: mGradCkpt,
                     cardBytes: estCardBytes,
                     cardLabel: estCardLabel,
-                    /* spec → 显存口径：fsdp>1 ≈ ZeRO3；cp 并入激活缩减 */
+                    /* spec -> memory: fsdp>1 ~= ZeRO3; cp folds into activation reduction */
                     estimate: (spec, zero) => structure
                       ? estimateMemorySharded(
                           { structure, tuner, loraRank, batch: mBatch, seqLen: mSeqLen, gradCheckpoint: mGradCkpt, dtypeBytes: 2, optimizerBytes: 8 },

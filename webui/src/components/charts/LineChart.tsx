@@ -1,10 +1,9 @@
+// Copyright (c) ModelScope Contributors. All rights reserved.
+
 import { useId } from 'react';
 import { neutral } from '@/theme/theme';
 
-/**
- * 极简折线图。刻意不引图表库：原型阶段只要能看出趋势，
- * 后续要换 echarts 只替换这一个组件，调用方 props 不变。
- */
+/** Minimal line chart. Deliberately no chart library: only trends are needed, and swapping to echarts later means replacing this one component without changing caller props. */
 export function LineChart({
   points,
   color,
@@ -20,29 +19,22 @@ export function LineChart({
   height?: number;
   yLabel?: string;
   xLabel?: string;
-  /** 目标线（如研究达标阈值）：并入 y 域保证可见，虚线横线 + 端点标签 */
+  /** Target line (e.g. research pass threshold): merged into the y domain so it stays visible; dashed horizontal line + end label */
   thresholdY?: number;
   thresholdLabel?: string;
-  /** x 为离散整数（轮次/步数）时传 true：整数步长刻度落在数据点上，不再均匀近似错位 */
+  /** Pass true when x is discrete integers (rounds/steps): integer-step ticks land on data points instead of drifting off evenly approximated ones */
   xInteger?: boolean;
 }) {
   const W = 720;
   const H = height;
   const pad = { top: 16, right: 16, bottom: 28, left: 48 };
-  /**
-   * 渐变的 id 必须是 useId 算出来的，不能拿颜色拼。
-   *
-   * 原来写的是 `grad-${color.replace('#','')}`，在色值是十六进制时没问题；
-   * 但现在色值是 var(--chart-1) 这种 CSS 函数，id 就变成了 grad-var(--chart-1)，
-   * fill="url(#grad-var(--chart-1))" 引用不到任何节点——SVG 里 fill 引用失败会退回初始值
-   * 也就是纯黑，于是整张图被填成一块黑疴。这类错误 tsc 和 build 都查不出来。
-   */
+  /** The gradient id must come from useId, not the color. With var(--chart-1) a color-derived id becomes grad-var(--chart-1) and url(#...) resolves to nothing - a failed SVG fill reference falls back to black, filling the whole chart black. tsc and build cannot catch this. */
   const gradId = `chart-grad-${useId().replace(/:/g, '')}`;
 
   if (points.length === 0) return null;
 
   const xs = points.map((p) => p.x);
-  /* 阈值线并入 y 域：线永远落在图内（分数远低于阈值时曲线压扁但目标可见） */
+  /* Threshold line merged into the y domain: the line always lands inside the chart (curve flattens when scores are far below, but the target stays visible) */
   const ys = points.map((p) => p.y).concat(thresholdY !== undefined ? [thresholdY] : []);
   const xMin = Math.min(...xs);
   const xMax = Math.max(...xs);
@@ -58,11 +50,7 @@ export function LineChart({
   const path = points.map((p, i) => `${i === 0 ? 'M' : 'L'}${sx(p.x)},${sy(p.y)}`).join(' ');
   const area = `${path} L${sx(xMax)},${H - pad.bottom} L${sx(xMin)},${H - pad.bottom} Z`;
 
-  /*
-   * y 轴漂亮刻度：步长圆整到 1/2/5×10ⁿ，刻度落在整网格上——粒度粗、值干净，
-   * 显示精度由圆整后的步长决定，相邻刻度不会撞成同一个值（旧行为：五等分均分
-   * 刻度 + 固定两位小数，窄域时步长 < 0.01 相邻刻度同撞成「0.49」）。
-   */
+  /* Nice y ticks: step rounded to 1/2/5 x 10^n so ticks land on whole grid lines - coarse granularity, clean values, precision derived from the rounded step, and adjacent ticks never collide (old behavior: five equal parts + fixed two decimals collided into '0.49' on narrow ranges). */
   const rawYStep = (yMax + yPad - (yMin - yPad)) / 4;
   const yMag = Math.pow(10, Math.floor(Math.log10(rawYStep)));
   const yNorm = rawYStep / yMag;
@@ -73,8 +61,7 @@ export function LineChart({
     { length: Math.floor((yMax + yPad - yStart) / yStep) + 1 },
     (_, i) => yStart + i * yStep,
   );
-  /* x 轴：整数模式按整数步长取刻度（跨幅 ≤ 9 时逐点全标，大跨幅自动放大步长），
-   * 刻度与数据点对齐；非整数模式保持旧的五等分近似（与训练页现状兼容） */
+  /* x axis: integer mode takes ticks at integer steps (every point labeled when span <= 9, step grows automatically for larger spans), aligned with data points; non-integer mode keeps the old five-way approximation (compatible with the training page) */
   const xSpan = xMax - xMin;
   const xStep = Math.max(1, Math.ceil(xSpan / 4));
   const xRelaxed = xStep <= 2 ? 1 : xStep;
@@ -85,10 +72,7 @@ export function LineChart({
   return (
     <svg viewBox={`0 0 ${W} ${H}`} style={{ width: '100%', height: 'auto', display: 'block' }}>
       <defs>
-        {/*
-          颜色走 style 而不是 stopColor 属性：stop-color 作为属性写时对 var() 的支持
-          各引擎不一致，当成 CSS 声明写则是确定生效的。
-        */}
+        {/* Color goes through style rather than the stopColor attribute: attribute-form stop-color has inconsistent var() support across engines, while a CSS declaration reliably works. */}
         <linearGradient id={gradId} x1="0" y1="0" x2="0" y2="1">
           <stop offset="0%" style={{ stopColor: color, stopOpacity: 0.16 }} />
           <stop offset="100%" style={{ stopColor: color, stopOpacity: 0 }} />
@@ -133,7 +117,7 @@ export function LineChart({
         style={{ fill: color }}
       />
 
-      {/* 目标线（虚线）与端点标签：画在数据层之上、文案层之下 */}
+      {/* Target line (dashed) and endpoint labels: drawn above the data layer, below the text layer */}
       {thresholdY !== undefined && (
         <g>
           <line

@@ -1,3 +1,5 @@
+// Copyright (c) ModelScope Contributors. All rights reserved.
+
 import * as React from "react"
 import { cva, type VariantProps } from "class-variance-authority"
 import { cn } from "cn"
@@ -25,13 +27,7 @@ const badgeVariants = cva(
   }
 )
 
-/**
- * 这里对 shadcn 原始代码做了一处改动：包了 forwardRef，理由和 ui/button.tsx 顶部
- * 那段完全一样（本项目是 React 18，函数组件收不到 ref）。
- *
- * Badge 需要这层是因为它会被放进 `<TooltipTrigger asChild>`——不 forwardRef 的话
- * Radix 拿不到节点，提示气泡会飘到页面左上角。`npx shadcn add badge` 覆盖之后要补回来。
- */
+/** One change from shadcn's original: wrapped in forwardRef (this project is React 18, where function components cannot receive ref). Badge needs it because it sits inside <TooltipTrigger asChild> - without forwardRef Radix cannot get the node and the tooltip floats to the page's top-left. Re-add after `npx shadcn add badge` overwrites it. */
 const Badge = React.forwardRef<
   HTMLSpanElement,
   React.ComponentProps<"span"> &

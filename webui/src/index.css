@@ -1,16 +1,13 @@
+/* Copyright (c) ModelScope Contributors. All rights reserved. */
+
 @import 'tailwindcss';
 @import 'tw-animate-css';
 
 @custom-variant dark (&:is(.dark *));
 
-/* 中性灰工作区配 SWIFT logo 的蓝紫强调色；布局、字号、圆角保持原样。
- * 彩色令牌仍来自 #4063a1 → #3e4773 → #54447a。
- * 状态、图表与端口色保持各自语义；--titlebar 仍是独立深色画布/代码底。
- * 此处保留冰蓝启动回退；Settings 的预设与自定义装饰色由 theme/palettes.ts 管理。
- * 系统字栈支持离线使用。
- */
+/* Neutral grey workspace with the SWIFT logo's blue-purple accents; layout, font sizes and radii unchanged. Accent tokens still come from #4063a1 → #3e4773 → #54447a. Status, chart and port colors keep their own semantics; --titlebar remains a separate dark canvas/code background. Ice-blue boot fallback kept here; Settings presets and custom accent colors are managed by theme/palettes.ts. System font stack supports offline use. */
 :root {
-  /* 卡片比工作区提亮一档，浮层通过阴影与卡片分层。 */
+  /* Cards one step lighter than the workspace; overlays are layered from cards by shadow. */
   --background: #f6f7f9;
   --foreground: #252a36;
   --card: #ffffff;
@@ -20,7 +17,7 @@
 
   --primary: #3e4773;
   --primary-foreground: #f8f5f0;
-  /* 次级底色只带少量蓝紫，用于选择态，不染色整个工作区。 */
+  /* Secondary background carries only a hint of blue-purple, used for the selected state without tinting the whole workspace. */
   --secondary: #edf0f8;
   --secondary-foreground: #353e5b;
   --muted: #eef1f5;
@@ -33,7 +30,7 @@
   --input: #cbd3df;
   --ring: #4063a1;
 
-  /* 外壳与内容区同轴浅色，激活项保留主色靛蓝。 */
+  /* Shell and content area share the same light tone; the active item keeps the indigo primary. */
   --sidebar: #eef1f5;
   --sidebar-foreground: #252a36;
   --sidebar-primary: #3e4773;
@@ -42,7 +39,7 @@
   --sidebar-accent-foreground: #353e5b;
   --sidebar-border: #dde2ea;
   --sidebar-ring: #4063a1;
-  /* 彩色端口线仍以独立深色画布为底，不随外壳浅化。 */
+  /* Colored port lines still sit on a separate dark canvas and do not lighten with the shell. */
   --titlebar: #181527;
   --titlebar-accent: #8a6a1c;
 
@@ -57,7 +54,7 @@
   --radius-md: calc(var(--radius) - 2px);
   --radius-lg: var(--radius);
   --radius-xl: calc(var(--radius) + 4px);
-  /* 静态表面轻、浮层重，深色模式独立覆盖。 */
+  /* Static surfaces are light, overlays are heavy; dark mode overrides separately. */
   --shadow-2xs: 0 1px 2px rgb(25 35 55 / 0.025);
   --shadow-xs: 0 1px 2px rgb(25 35 55 / 0.035);
   --shadow-sm: 0 1px 3px rgb(25 35 55 / 0.055);
@@ -72,14 +69,14 @@
   --font-mono: 'SF Mono', 'JetBrains Mono', Menlo, Consolas, 'Liberation Mono', monospace;
   --font-serif: var(--font-sans);
 
-  /* 状态色承担运行语义，与装饰配色独立。 */
+  /* Status colors carry run-state semantics, independent of the decorative palette. */
   --state-idle: #8a8397;
   --state-running: #4063a1;
   --state-done: #2e7d32;
   --state-failed: #c62828;
   --state-paused: #a16207;
 
-  /* 端口色承担数据类型语义，不统一染成蓝紫。 */
+  /* Port colors carry data-type semantics; do not unify them into blue-purple. */
   --port-model: #7c3aed;
   --port-data: #0e7490;
   --port-sampler: #0369a1;
@@ -98,7 +95,7 @@
 }
 
 .dark {
-  /* 中性蓝灰深底，靠表面明度区分外壳、内容与浮层。 */
+  /* Neutral blue-grey dark base; shell, content and overlays are told apart by surface lightness. */
   --background: #141720;
   --foreground: #e8edf6;
   --card: #1b202c;
@@ -222,7 +219,7 @@
   --radius-lg: var(--radius-lg);
   --radius-xl: var(--radius-xl);
 
-  /* Tailwind 工具类从 @theme 读取阴影，映射到主题令牌。 */
+  /* Tailwind utilities read shadows from @theme, mapped to theme tokens. */
   --shadow-2xs: var(--shadow-2xs);
   --shadow-xs: var(--shadow-xs);
   --shadow-sm: var(--shadow-sm);
@@ -246,11 +243,7 @@
     padding: 0;
   }
 
-  /*
-   * 外壳自管滚动（滚动收敛在 main 内），文档层不允许出现第二条滚动链：
-   * 任何 absolute 元素逃出裁剪链把 html 撑高时（如 sr-only legend 无
-   * positioned 祖先），滚轮会滚走整个 AppLayout，露出 body 底色成「蓝屏」。
-   */
+  /* The shell owns scrolling (converged inside main) and the document layer must not grow a second scroll chain: when an absolute element escapes the clipping chain and grows html (e.g. an sr-only legend without a positioned ancestor), the wheel scrolls the whole AppLayout away and exposes the body background as a "blue screen". */
   html,
   body {
     overflow: hidden;
@@ -260,13 +253,13 @@
     @apply bg-background text-foreground font-sans antialiased;
   }
 
-  /* 数字等宽对齐，避免指标更新时宽度抖动。 */
+  /* Tabular numbers avoid width jitter when metrics update. */
   .tabular {
     font-variant-numeric: tabular-nums;
   }
 }
 
-/* 保留滚动条尺寸，仅用主题文字色透明叠加。 */
+/* Keep the scrollbar size; only overlay it with a translucent theme text color. */
 ::-webkit-scrollbar {
   width: 8px;
   height: 8px;
@@ -291,7 +284,7 @@
   opacity: 1;
 }
 
-/* 无 hover 的设备不能依赖鼠标悬停才能发现行操作。 */
+/* Devices without hover must not require hovering to discover row actions. */
 @media (hover: none), (pointer: coarse) {
   .task-row .row-actions {
     opacity: 1;
@@ -313,7 +306,7 @@
   animation: pulseDot 1.4s ease-in-out infinite;
 }
 
-/* 浮层保留既有动画方式，只统一时长和缓动，不影响 Radix 定位。 */
+/* Overlays keep their existing animation; only unify duration and easing, without affecting Radix positioning. */
 :is([data-slot='select-content'], [data-slot='popover-content'],
     [data-slot='dropdown-menu-content'], [data-slot='dropdown-menu-sub-content'],
     [data-slot='dialog-content'], [data-slot='dialog-overlay'],

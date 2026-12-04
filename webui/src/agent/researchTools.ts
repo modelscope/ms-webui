@@ -1,3 +1,5 @@
+// Copyright (c) ModelScope Contributors. All rights reserved.
+
 import {
   createResearch,
   getResearch,
@@ -12,31 +14,15 @@ import { pruneCheckpoints, startTrain } from '../api/train';
 import { defineTool, type AgentTool } from './tools';
 import { apiBase } from '../api/base';
 
-/*
- * 训练执行器的属地 flag（output_dir/model/dataset/tuner 等）：TrainBench 启动任务时
- * 自己拼这些 CLI 键，params 里再带同名键会产出双份 argv 被 parser 以冲突拒收。
- * start_train 合并快照与调用参数时一律剥掉——存量脏快照也在这层自愈。
- */
+/* Flags owned by the training executor (output_dir/model/dataset/tuner etc.): TrainBench composes these CLI keys itself when starting a task; same-named keys in params produce duplicated argv that the parser rejects as a conflict. start_train strips them when merging the snapshot and call args - legacy dirty snapshots self-heal at this layer too. */
 const TRAIN_OWNED_KEYS = new Set([
-  /* 与 vite.config.ts 的同名集合必须同步改（前后端无法共享 import，漏一边
-   * 属地键防御就静默失效） */
+  /* Must be updated in sync with the same-named set in vite.config.ts (front/back cannot share imports; missing either side silently disables the owned-key defense) */
   'model', 'dataset', 'val_dataset', 'tuner', 'external_plugins', 'nproc_per_node', 'output_dir',
 ]);
 
-/**
- * Research 的 agent 工具面：访谈收敛（create_research）、记录维护
- * （update_research）、断点查询（list_checkpoints）、循环内启动训练
- * （start_train，带审批）、Challenger 组件库（list/install）。
- *
- * 与 WORKBENCH_GUIDE 并列的 RESEARCH_GUIDE 在下方导出，由 ChatPage
- * 在Auto Research 模式注入。执行面全部走 vite 中间件；watcher 负责状态跃迁与事件。
- */
+/** Research agent tool surface: interview convergence (create_research), record maintenance (update_research), checkpoint query (list_checkpoints), in-loop training start (start_train, with approval), Challenger component library (list/install). RESEARCH_GUIDE, a peer of WORKBENCH_GUIDE, is exported below and injected by ChatPage in Auto Research mode. The execution plane all goes through vite middleware; the watcher handles state transitions and events. */
 
-/*
- * Research 行为指引（Auto Research 模式常驻注入）。访谈四步 + 护栏——metric
- * 不设限但必须机械可执行（冻结数据 + 判分方式 + 阈值 + 方向），评测耗时
- * 是设计义务；Challenger 组件优先、继承次之、现写最后。
- */
+/* Research behavior guide (standing injection in Auto Research mode). Four interview steps + guardrails - metrics are unrestricted but must be mechanically executable (frozen data + scoring method + threshold + direction); evaluation cost is a design obligation; Challenger components first, inheritance second, writing from scratch last. */
 export const RESEARCH_GUIDE = [
   '## Auto Research 指引',
   '- 访谈四步收敛：①目标与数据现状（原始数据在哪、什么格式）②达标标准量化为 metric——必须机械可执行：冻结的 held-out 评测数据 + 判分方式（evalscope 基准或自定义判分脚本）+ 阈值 + 方向；主观标准就提议 rubric 让用户确认。评测耗时是设计义务：样本量（limit）、评测时机、基准大小都要权衡，宁可小而快。③评测时机三选一：during=训练自带评测省一次起卡（数据量小时）；parallel=有空卡时边训边评看中期趋势；checkpoint=训完对最新 ckpt 评（默认）。④预算（迭代轮数上限）与决策规则：达标收工 / 未达标 Challenger 迭代 / 预算耗尽或平台期上报用户。',
@@ -54,7 +40,7 @@ export const RESEARCH_GUIDE = [
   '- 上报与收工同样走对话：达标总结（最终 checkpoint 路径、各轮分数、数据版本谱系），并可用 deploy_checkpoint 把最佳 checkpoint 直接部署成可对话服务（LoRA 免合并，就绪后对话页即可与它对话）或 export_checkpoint 固化/推 Hub；预算耗尽给出判断（数据问题还是方案上限）。Auto Research 随时可在"Auto Research"页停止。',
 ].join('\n');
 
-/** Research 工具集（首页Auto Research 模式挂载；conv/model 来自当前会话与所选模型列） */
+/** Research toolset (mounted by the home page in Auto Research mode; conv/model come from the current conversation and selected model column) */
 export function researchTools(conv: string, model: string): AgentTool[] {
   const str = (v: unknown): string => String(v ?? '').trim();
 
@@ -125,7 +111,7 @@ metric_name: {
         const session = await createResearch({
           convId: conv,
           modelId: model,
-          /* 短名必传（schema required）：漏透传的话模型取的名会静默丢弃，列表回落长 goal */
+          /* Short name is required (schema required): without pass-through the model's chosen name is silently dropped and the list falls back to the long goal */
           name: str(args.name),
           goal: str(args.goal),
           baseModel: str(args.base_model),
@@ -240,17 +226,15 @@ metric_name: {
                 ...(str(x.eval_task_id) ? { evalTaskId: str(x.eval_task_id) } : {}),
                 ...(Number.isFinite(Number(x.score)) ? { score: Number(x.score) } : {}),
                 ...(str(x.note) ? { note: str(x.note) } : {}),
-                /* watcher 防重字段透传：丢了 watcher 会对同一 ckpt/step 重复起评 */
+                /* Watcher dedup field pass-through: a lost watcher would start duplicate evaluations for the same ckpt/step */
                 ...(str(x.evaluated_ckpt) ? { evaluatedCkpt: str(x.evaluated_ckpt) } : {}),
                 ...(Number.isInteger(x.last_eval_step) ? { lastEvalStep: Number(x.last_eval_step) } : {}),
               }))
           : current.iterations;
-        /* 终态保存提醒：server 在置终态且有关联脚本时随响应带回（自驱研究的
-         * 唯一送达通道），拼进回执让模型当轮回复就带脚本页签链接 */
+        /* Terminal-state save reminder: the server returns it in the response when entering a terminal state with a linked script (the only delivery channel for self-driven research); spliced into the receipt so the model's reply carries the script page link in the same turn */
         let saveHint = '';
         const s = await updateResearch(id, {
-          /* 绑定跟随维护动作：本工具挂在当前会话/列上，改绑让训练/脚本完成事件
-           * 投到这里（用户换会话续Auto Research 时唤醒不再投给旧会话） */
+          /* Binding follows maintenance actions: this tool is attached to the current conversation/column; rebinding routes training/script completion events here (when the user switches conversations, wakeups no longer go to the old one) */
           convId: conv,
           modelId: model,
           ...(typeof args.status === 'string' ? { status: args.status as never } : {}),
@@ -305,7 +289,7 @@ metric_name: {
     },
     async (args) => {
       try {
-        /* 引擎（node）侧同用此工具：相对路径在 node fetch 不可解析，必须过 apiBase */
+        /* The engine (node) side uses this tool too: relative paths are not resolvable in node fetch, so apiBase is mandatory */
         const res = await fetch(
           `${apiBase()}/api/train/${encodeURIComponent(str(args.train_task_id))}/checkpoints`,
         );
@@ -322,7 +306,7 @@ metric_name: {
         if (!checkpoints.length) {
           return '（还没有 checkpoint——检查 save_steps/save_strategy 配置或训练是否已跑到保存点）';
         }
-        /* 事实 + 建议动作同包返回：清单带路径与年龄，末尾附可直接复制的续跑模板 */
+        /* Facts + suggested action in one return: the list carries paths and ages, with a copy-paste resume template at the end */
         const now = Date.now();
         const lines = checkpoints.map((c) => {
           const days = (now - c.mtimeMs) / 86_400_000;
@@ -402,7 +386,7 @@ metric_name: {
         const sessionId = str(args.session_id);
         const session = await getResearch(sessionId);
         const tc = session.trainConfig;
-        /* 快照 + 调用参数合并后剥属地键：执行器自拼这些 flag，params 带了就是双份 argv */
+        /* Strip owned keys after merging snapshot + call args: the executor composes these flags itself, so params carrying them yields duplicated argv */
         const params: Record<string, string | number | boolean> = {};
         for (const [k, v] of Object.entries({ ...(tc?.params ?? {}) })) {
           if (TRAIN_OWNED_KEYS.has(k)) continue;
@@ -427,7 +411,7 @@ metric_name: {
         const iterationIndex = Number.isInteger(args.iteration_index) ? Number(args.iteration_index) : session.iterations.length;
         const dataVersion = str(args.data_version) || datasets[0];
 
-        /* 授权：审批卡（command=start_train，勾「总是允许」后循环内免审批） */
+        /* Authorization: approval card (command=start_train; 'always allow' skips approval inside the loop) */
         const command = 'start_train';
         if (!ctx.allowedCommands?.has(command)) {
           const ok = await ctx.requestApproval(
@@ -451,7 +435,7 @@ metric_name: {
           ...(rayAddress ? { rayAddress } : {}),
           ...(tc?.plugins?.length ? { plugins: tc.plugins } : {}),
         });
-        /* 挂接Auto Research 记录：已有条目原样带回 + 本条 */
+        /* Attached to the Auto Research record: existing entries returned as-is + this one */
         const iterations = [
           ...session.iterations.filter((x) => x.index !== iterationIndex),
           {
@@ -518,12 +502,7 @@ metric_name: {
     },
   );
 
-  /*
-   * Auto Research 收口工具（达标后）：deploy 让最佳 checkpoint 直接变成可对话的服务
-   * （LoRA 以 adapter 挂载、免合并），export 把它固化成完整模型（merge /
-   * 量化 / 推 Hub）。Auto Research 产出从「报告一段文字」变成「可分享的模型」。
-   * 与 start_train 同一套审批门（勾「总是允许」后免审批）。
-   */
+  /* Auto Research wrap-up tools (after the target is met): deploy turns the best checkpoint directly into a chat-capable service (LoRA mounted as adapter, no merge), export solidifies it into a complete model (merge / quantize / push to Hub). Same approval gate as start_train ('always allow' skips approval). */
   const deployCheckpoint = defineTool(
     {
       type: 'function',
@@ -560,7 +539,7 @@ metric_name: {
           isFull = s.trainConfig?.tuner === 'full';
         }
         if (!isFull && !base) return 'LoRA checkpoint 部署需要底座模型：传 model 或 session_id。';
-        /* 可选部署名：随任务传给部署侧，models.json 以它登记（留空则取 checkpoint 目录名） */
+        /* Optional deployment name: passed to the deployment side with the task and registered in models.json under it (empty = checkpoint directory name) */
         const servedName = str(args.served_name);
         const command = 'deploy_checkpoint';
         if (!ctx.allowedCommands?.has(command)) {

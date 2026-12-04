@@ -1,3 +1,5 @@
+// Copyright (c) ModelScope Contributors. All rights reserved.
+
 import { useEffect, useState } from 'react';
 import { toast } from 'sonner';
 import { ExternalLink, KeyRound } from 'lucide-react';
@@ -7,18 +9,13 @@ import { Input } from '@/components/ui/input';
 import { useT } from '@/i18n';
 import { useSettings } from '@/settings/SettingsContext';
 
-/** 「已提示过」标记（非敏感，落 localStorage；token 本身永不落浏览器） */
+/** 'Already prompted' flag (non-sensitive, stored in localStorage; the token itself never reaches the browser) */
 const INTRO_KEY = 'trainbench.token-intro';
 
-/** ModelScope 个人访问令牌的获取页 */
+/** Page to obtain a ModelScope personal access token */
 const TOKEN_URL = 'https://modelscope.cn/my/myaccesstoken';
 
-/**
- * 展览模式的令牌引导（本地模式走 TourDialog 导览、不弹这个）：token 为空
- * 且未提示过时弹出——说清 PAT 的用途（research 对话的默认模型、Tinker
- * 服务）、给获取入口、并明确「不填也完全可用」。仅第一次；可跳过；
- * 后续随时在设置页配置。
- */
+/** Token guidance for demo mode (local mode uses the TourDialog tour, not this): shown when the token is empty and it has not been prompted before - explains what the PAT is for (default model for research chats, Tinker service), gives the link, and states that everything works without one. First time only; skippable; configurable later in settings. */
 export function TokenIntroDialog() {
   const { t } = useT();
   const { settings, update, loaded, mode } = useSettings();
@@ -30,7 +27,7 @@ export function TokenIntroDialog() {
     try {
       if (localStorage.getItem(INTRO_KEY)) return;
     } catch {
-      /* 存储受限：本次会话内不再弹（内存标记由 open 状态自身承担） */
+      /* Storage restricted: don't show again in this session (the in-memory flag is the open state itself) */
     }
     setOpen(true);
   }, [mode, loaded, settings.msToken]);
@@ -39,7 +36,7 @@ export function TokenIntroDialog() {
     try {
       localStorage.setItem(INTRO_KEY, '1');
     } catch {
-      /* 同上 */
+      /* Same as above */
     }
     setOpen(false);
   };

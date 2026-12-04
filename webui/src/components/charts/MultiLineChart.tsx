@@ -1,16 +1,11 @@
+// Copyright (c) ModelScope Contributors. All rights reserved.
+
 import { useId } from 'react';
 import { neutral } from '@/theme/theme';
 
-/**
- * 多序列折线图（对比页用）：与单序列 LineChart 同一套极简 SVG 路线，
- * 差异是 y 域取全部序列的并集（消融实验的 loss 量级接近，共用一个
- * 刻度才能看出谁收敛得快）、每条线一个颜色并在图例里点任务名。
- *
- * 每个序列独立取点：step 不对齐的实验（不同 max_steps / logging_steps）
- * 各画各的曲线，不做插值对齐——对齐会制造不存在的数据。
- */
+/** Multi-series line chart (compare page): same minimal SVG route as LineChart, except the y domain is the union of all series (ablation losses share a scale so convergence speed is comparable), one color per line, task names in the legend. Each series is sampled independently: experiments with unaligned steps (different max_steps / logging_steps) each draw their own curve with no interpolation - interpolation would fabricate data. */
 export interface ChartSeries {
-  /** 图例名（任务显示名） */
+  /** Legend name (task display name) */
   label: string;
   points: Array<{ x: number; y: number }>;
   color: string;
@@ -31,7 +26,7 @@ export function MultiLineChart({
   const H = height;
   const pad = { top: 16, right: 16, bottom: 28, left: 52 };
 
-  /* 全序列点数并集（含仅 1 个点的序列：画不出线但画得出点） */
+  /* Union of all series' points (including single-point series: no line, but a dot) */
   const all = series.flatMap((s) => s.points);
   if (all.length === 0) return null;
 
@@ -86,7 +81,7 @@ export function MultiLineChart({
         ))}
 
         {series.map((s) => {
-          /* 单点序列只画点不画线（两点才有路径） */
+          /* Single-point series draw only a dot (a path needs two points) */
           if (s.points.length === 1) {
             return (
               <circle key={s.label} cx={sx(s.points[0].x)} cy={sy(s.points[0].y)} r={3.5} style={{ fill: s.color }} />
@@ -113,7 +108,7 @@ export function MultiLineChart({
         </text>
       </svg>
 
-      {/* 图例：图下方一行排开，色点 + 任务名（消融实验一般 2-5 个，够放） */}
+      {/* Legend: one row under the chart, color dot + task name (ablations typically have 2-5, which fits) */}
       <div className="mt-1.5 flex flex-wrap gap-x-4 gap-y-1">
         {series.map((s) => (
           <span key={`${legendId}-${s.label}`} className="flex items-center gap-1.5 text-[12px]">

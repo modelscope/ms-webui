@@ -1,3 +1,5 @@
+// Copyright (c) ModelScope Contributors. All rights reserved.
+
 import { useCallback, useEffect, useMemo, useState } from 'react';
 import { useNavigate, useParams } from 'react-router-dom';
 import { toast } from 'sonner';
@@ -17,10 +19,10 @@ import {
 } from '@/api/train';
 import { useT } from '@/i18n';
 
-/** 后端训练状态 -> 详情页任务状态 */
+/** Backend train status -> detail page task status */
 function toTaskItem(t: TrainTaskInfo): TaskItem {
   const status = mapTaskStatus(t.status);
-  /* 远端形态（mode=remote）显示 server 地址：如实展示这轮训练跑在哪 */
+  /* Remote shape (mode=remote) shows the server address: where this training run actually executes */
   const serverUrl =
     t.params.mode === 'remote' && t.params.server_base_url ? String(t.params.server_base_url) : undefined;
   return {
@@ -32,26 +34,18 @@ function toTaskItem(t: TrainTaskInfo): TaskItem {
     runner: 'local',
     model: t.model,
     ...(serverUrl ? { serverUrl } : {}),
-    /*
-     * 创建命令：args 是后端创建时拼好的完整 spawn 参数（spawn 与展示同源），
-     * CLI 形态把首个 -m swift.dev.cli.<taskType> 换成用户可读的命令形态展示；
-     * 代码形态就是 `python <落盘文件>`。拼装逻辑见 trainCreateCommand。
-     */
+    /* Creation command: args are the complete spawn arguments assembled by the backend at creation (spawn and display share the source); CLI shape replaces the leading -m swift.dev.cli.<taskType> with a user-readable command; code shape is `python <file>`. See trainCreateCommand for assembly. */
     createCommand: trainCreateCommand(t),
     ...(t.step !== undefined && t.totalSteps ? { step: t.step, totalSteps: t.totalSteps } : {}),
   };
 }
 
-/**
- * 训练详情。两个 Tab：指标 / 日志。曲线与进度来自任务执行器对训练日志的
- * 实时解析（tqdm 帧 -> step/totalSteps，logging 行 -> loss/lr/gradNorm），
- * 日志 Tab 轮询任务执行器的日志缓冲。
- */
+/** Train detail. Two tabs: metrics / logs. Curves and progress come from the task runner's live parsing of the training log (tqdm frames -> step/totalSteps, logging lines -> loss/lr/gradNorm); the Logs tab polls the task runner's log buffer. */
 export function TrainDetailPage({ tab }: { tab: 'metrics' | 'log' }) {
   const { t } = useT();
   const { id } = useParams();
   const navigate = useNavigate();
-  /* 页面 AI 助手：任务管理工具（列出/停止/删除/重命名），入口在页头 Bot 按钮 */
+  /* Page AI assistant: task management tools (list/stop/delete/rename), opened from the Bot button in the page header */
   const [assistantOpen, setAssistantOpen] = useState(false);
   const { settings } = useSettings();
   const [infos, setInfos] = useState<TrainTaskInfo[]>([]);
@@ -95,10 +89,7 @@ export function TrainDetailPage({ tab }: { tab: 'metrics' | 'log' }) {
   const metrics = info?.metrics ?? [];
   const last = metrics.at(-1);
 
-  /*
-   * 一键续跑：取最新断点，以原任务同参数 + resume_from_checkpoint 起新任务
-   * （parentTaskId 把血缘指回原任务）。代码形态没有结构化参数可复用，不提供。
-   */
+  /* One-click resume: takes the latest checkpoint and starts a new task with the original args + resume_from_checkpoint (parentTaskId links lineage back to the original). Not offered for code-mode tasks, which have no structured args to reuse. */
   const resumeFromCheckpoint = useCallback(
     async (taskId: string) => {
       const { resumeFrom } = await listTrainCheckpoints(taskId);
@@ -133,10 +124,7 @@ export function TrainDetailPage({ tab }: { tab: 'metrics' | 'log' }) {
 
   const pct = info?.totalSteps ? Math.round(((info.step ?? 0) / info.totalSteps) * 100) : 0;
 
-  /*
-   * 指标序列抽提：固定键（loss/gradNorm/lr）与 extra KV 统一收进「指标名 → 点列」
-   * 的 Map——日志行里出现的任意 key=value 都是一张候选曲线，不维护算法名单。
-   */
+  /* Metric series extraction: fixed keys (loss/gradNorm/lr) and extra KVs are collected into a 'metric name -> point list' Map - any key=value in a log line is a candidate curve; no algorithm list is maintained. */
   const seriesOf = useMemo(() => {
     const out = new Map<string, Array<{ x: number; y: number }>>();
     for (const m of metrics) {
@@ -154,7 +142,7 @@ export function TrainDetailPage({ tab }: { tab: 'metrics' | 'log' }) {
     }
     return out;
   }, [metrics]);
-  /* 关注指标 ∩ 实际出现；未配 watchMetrics = 全部实际键。顺序：loss 优先，其余按出现序 */
+  /* watchMetrics intersected with keys actually seen; without watchMetrics = all seen keys. Order: loss first, the rest in order of appearance */
   const chartKeys = useMemo(() => {
     const keys = [...seriesOf.keys()];
     const watch = info?.watchMetrics;
@@ -164,9 +152,7 @@ export function TrainDetailPage({ tab }: { tab: 'metrics' | 'log' }) {
 
   const metricsTab = (
     <>
-      {/* 四枚指标：软底方块，不套 Card（lr 在 v5 控制台行里现在会打印；没有时诚实显 —）。
-          列表「指标曲线」入口 #metrics 锚点的落点在 TaskDetailShell 面板容器层
-          （id={tab.key}，全模块通用），这里不再自设 id。 */}
+      {/* Four metric tiles: soft-background squares, not Card-wrapped (lr now prints in the v5 console lines; honestly show - when absent). The landing for the list's 'metric curves' entry #metrics anchor is at the TaskDetailShell panel container level (id={tab.key}, shared by all modules), so no id is set here. */}
       <div className="mb-3.5 flex flex-wrap gap-3">
         <StatCell label={t('tdl.step')} value={info?.step ?? 0} suffix={`/ ${info?.totalSteps ?? 0}`} />
         <StatCell label={t('tdl.lastLoss')} value={last?.loss !== undefined ? last.loss.toFixed(4) : '—'} />
@@ -177,7 +163,7 @@ export function TrainDetailPage({ tab }: { tab: 'metrics' | 'log' }) {
         />
       </div>
 
-      {/* 进度条：细一条，不用现成的进度条组件——它只需要是一条线 */}
+      {/* Progress bar: a thin line, not the stock progress component; it only needs to be a line */}
       {info?.totalSteps ? (
         <div className="mb-5">
           <div className="text-muted-foreground mb-1.5 flex justify-between text-[12.5px]">
@@ -185,7 +171,7 @@ export function TrainDetailPage({ tab }: { tab: 'metrics' | 'log' }) {
             <span>{pct}%</span>
           </div>
           <div className="bg-border/60 h-1 overflow-hidden rounded-full">
-            {/* 用 logo 的靛色而不是 --primary：跟下面那条 loss 曲线是同一件事 */}
+            {/* Uses the logo's indigo rather than --primary: it is the same thing as the loss curve below */}
             <div
               className="h-full rounded-full transition-[width] duration-300"
               style={{ width: `${pct}%`, background: logo.indigo }}
@@ -225,11 +211,7 @@ export function TrainDetailPage({ tab }: { tab: 'metrics' | 'log' }) {
 
   const tabs = [
     { key: 'metrics', label: t('tdl.metricsTab'), content: metricsTab },
-    /*
-     * height 放宽到整屏（默认 contentHeight(192) 会让「头部 + 日志」刚好贴满
-     * 一屏、页面没有滚动空间，#log 锚点定位无从谈起）：放开后页头可以滚出
-     * 视口，scroll-mt 让 tab 条留在视口里。
-     */
+    /* height is relaxed to the full screen (the default contentHeight(192) makes 'header + log' exactly fill one screen with no room to scroll, so the #log anchor cannot scroll into view); with the limit lifted the page header can scroll out of the viewport and scroll-mt keeps the tab bar in view. */
     { key: 'log', label: t('task.logs'), content: <LogViewer lines={log} height={contentHeight(0)} /> },
   ];
 
@@ -266,7 +248,7 @@ export function TrainDetailPage({ tab }: { tab: 'metrics' | 'log' }) {
               }
             : undefined
         }
-        /* 续跑：失败/被停的 CLI 形态任务才传（shell 侧非 RUNNING 即显示按钮） */
+        /* Resume: only passed for CLI-mode tasks that failed or were stopped (the shell shows the button when not RUNNING) */
         onResume={
           id && info && (info.status === 'failed' || info.status === 'stopped') && info.taskType !== 'code'
             ? resumeFromCheckpoint

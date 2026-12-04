@@ -1,33 +1,20 @@
-/**
- * 底部轮换 tips。
- *
- * 借的是游戏读条时那块小字的路子：反正要等，不如顺手讲点有用的。
- * 所以每条都尽量做到两件事——读着有意思，而且说的是真事。
- *
- * 本文件是 tips 的唯一维护面。写的是模型和训练方面的小知识，一句话能看懂，
- * 太专业、要解释半天的不放（没人会点进去）。每条提炼自 ms-swift 文档站的一页，
- * `doc(...)` 生成中英文页面地址（站点：modelscope.github.io/ms-swift-space）；
- * 底部提示条会把它渲染成可点击的链接（新开标签页），en 语种用 enUrl。
- * 新增一条 = 从文档里提炼一句话 + 写上来源页 + 顺手写 en；没有对应页面的
- * 条目不填 url，保持纯文本。只写文档原文能支撑的事实，数字照原文。
- */
+// Copyright (c) ModelScope Contributors. All rights reserved.
+
+/** Rotating tips at the bottom. This file is the only place to maintain them: one-liners about models and training (no deep-dive topics). Each tip is distilled from one ms-swift docs page; doc(...) builds the zh/en URLs (modelscope.github.io/ms-swift-space) and the bottom bar renders them as clickable links in a new tab (enUrl for en). Adding a tip = one sentence supported by the docs + source page + en text; entries without a page leave url empty. State only facts the docs support, numbers verbatim. */
 
 export interface Tip {
   text: string;
-  /** 英文文案；缺省 = 未翻译，en 语种回落 text */
+  /** English text; default = untranslated, en falls back to text */
   en?: string;
-  /** 来源页面的地址；缺省 = 无对应页面，纯文本展示 */
+  /** Source page URL; default = no page, plain text only */
   url?: string;
-  /** 英文页面地址；缺省 = en 语种回落 url */
+  /** English page URL; default = en falls back to url */
   enUrl?: string;
 }
 
 const SITE = 'https://modelscope.github.io/ms-swift-space';
 
-/**
- * 文档页（/zh 与 /en 两套），path 相对 docs/5.0.0.dev。hash / enHash 是两套页面各自的
- * 小节锚点（标题翻译后 id 不同，须分别从构建页面的 id 核对），可省略。
- */
+/** Docs pages (/zh and /en), path relative to docs/5.0.0.dev. hash / enHash are the section anchors of each page (ids differ after title translation; verify against the built page), optional. */
 function doc(path: string, hash = '', enHash = hash): Pick<Tip, 'url' | 'enUrl'> {
   return {
     url: `${SITE}/zh/docs/5.0.0.dev/${path}/${hash}`,
@@ -35,13 +22,13 @@ function doc(path: string, hash = '', enHash = hash): Pick<Tip, 'url' | 'enUrl'>
   };
 }
 
-/** TrainBench 自己的页面（不在 docs 路由下） */
+/** TrainBench's own pages (not under the docs route) */
 function webui(path: string): Pick<Tip, 'url' | 'enUrl'> {
   return { url: `${SITE}/zh/webui/${path}/`, enUrl: `${SITE}/en/webui/${path}/` };
 }
 
 export const TIPS: Tip[] = [
-  /* ---- 心态类：等的时候最需要的其实是这个 ---- */
+  /* ---- Mindset ---- */
   {
     text: '炼丹需要有耐心，这次不行还有下次。',
     en: 'Model training takes patience; there is always a next run.',
@@ -64,7 +51,7 @@ export const TIPS: Tip[] = [
     en: 'Once you have stared at an eval set too many times, it slowly becomes a training set.',
   },
 
-  /* ---- 数据与模板 ---- */
+  /* ---- Data & templates ---- */
   {
     text: 'loss 降不下去，先别急着换模型，去看看数据里有没有把答案抄在 prompt 里。',
     en: 'Before swapping models when loss stalls, check whether the data copied the answers into the prompt.',
@@ -128,7 +115,7 @@ export const TIPS: Tip[] = [
     ...doc('interfaces/custom-dataset', '#-ppo--grpo', '#-ppo--grpo'),
   },
 
-  /* ---- 参数类 ---- */
+  /* ---- Parameters ---- */
   {
     text: '学习率是最值得先调的参数，比换模型架构划算得多。',
     en: 'The learning rate is the parameter worth tuning first — far more cost-effective than swapping architectures.',
@@ -150,7 +137,7 @@ export const TIPS: Tip[] = [
     en: 'Gradient accumulation buys a larger effective batch, not faster training — the step count is unchanged, only the updates are merged.',
   },
 
-  /* ---- 显存类 ---- */
+  /* ---- GPU memory ---- */
   {
     text: '显存不够的处理顺序：先降 batch，再开梯度累积，再开 gradient checkpointing，最后才考虑换卡。',
     en: 'Out of memory? Lower the batch first, then gradient accumulation, then gradient checkpointing — only then consider more cards.',
@@ -168,7 +155,7 @@ export const TIPS: Tip[] = [
     en: 'bf16 is usually the safer pick: same number of exponent bits as fp32, far less likely to overflow in training.',
   },
 
-  /* ---- 出错类 ---- */
+  /* ---- Errors ---- */
   {
     text: 'loss 突然变成 NaN，先怀疑学习率，再怀疑数据里混进了空样本。',
     en: 'When loss suddenly goes NaN, suspect the learning rate first, then empty samples mixed into the data.',
@@ -183,7 +170,7 @@ export const TIPS: Tip[] = [
     en: 'A long, polite answer is not a correct one — be extra careful with length-correlated rewards.',
   },
 
-  /* ---- 强化学习类 ---- */
+  /* ---- Reinforcement learning ---- */
   {
     text: 'reward hacking 不是模型学坏了，是奖励函数写漏了。',
     en: 'Reward hacking is not the model turning evil; it is the reward function leaking.',
@@ -252,7 +239,7 @@ export const TIPS: Tip[] = [
     en: 'Ten times the parameters means ten times the inference cost, often for a small gain. Squeeze the data and prompts dry first.',
   },
 
-  /* ---- 蒸馏类 ---- */
+  /* ---- Distillation ---- */
   {
     text: '蒸馏先定 prompt 集合再选教师：只在 GSM8K 上生成的数据在 GSM8K 上管用，在 MMLU 上可能还不如原模型。',
     en: 'Choose the distillation prompt set before the teacher: data generated only on GSM8K helps on GSM8K and may fall below the base model on MMLU.',
@@ -289,7 +276,7 @@ export const TIPS: Tip[] = [
     ...doc('algorithms/offline-distillation', '#-评估', '#-evaluation'),
   },
 
-  /* ---- 插件类 ---- */
+  /* ---- Plugins ---- */
   {
     text: '调外部 API 的奖励写成 async，并设好超时和失败处理，一个不返回的评分请求会把整批 rollout 卡住。',
     en: 'Write external-API rewards as async with timeouts and failure handling; one hanging request stalls the whole rollout batch.',
@@ -301,7 +288,7 @@ export const TIPS: Tip[] = [
     ...doc('interfaces/plugins'),
   },
 
-  /* ---- 训练服务类 ---- */
+  /* ---- Training services ---- */
   {
     text: 'swift deploy 是采样服务命令，twinkle-server 才是训练服务，两者不是一回事。',
     en: 'swift deploy starts a sampling service; twinkle-server is the training service. They are different things.',
@@ -333,7 +320,7 @@ export const TIPS: Tip[] = [
     ...doc('interfaces/server-client'),
   },
 
-  /* ---- 硬件平台类 ---- */
+  /* ---- Hardware platforms ---- */
   {
     text: '昇腾上版本不配套，常见就是 import torch_npu 失败、NPU 设备看不见；修复时把 CANN、PyTorch、torch_npu 整套重装，别只升一个包。',
     en: 'On Ascend, mismatched versions often show up as a failing torch_npu import or invisible NPUs; fix by reinstalling CANN, PyTorch and torch_npu as a set.',
@@ -367,7 +354,7 @@ export const TIPS: Tip[] = [
     ...webui('features'),
   },
 
-  /* ---- 工程类 ---- */
+  /* ---- Engineering ---- */
   {
     text: 'checkpoint 的保存间隔，按"你能接受重跑多久"来定，不是按整数好看来定。',
     en: 'Set the checkpoint interval by how much rerun you can tolerate, not by what looks like a round number.',

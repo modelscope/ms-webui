@@ -1,4 +1,6 @@
-/** 装饰配色；状态、图表、端口和深色画布不进入此映射。 */
+// Copyright (c) ModelScope Contributors. All rights reserved.
+
+/** Decorative palette; status, charts, ports and the dark canvas are not in this mapping. */
 export const PALETTE_IDS = ['ice', 'warm', 'teal', 'violet', 'rose'] as const;
 export type PaletteId = (typeof PALETTE_IDS)[number];
 export type ColorMode = 'light' | 'dark';
@@ -18,7 +20,7 @@ export const DECORATIVE_TOKENS = [
 ] as const;
 export type Palette = Record<(typeof DECORATIVE_TOKENS)[number], string>;
 
-/** 默认值每次独立创建，浅深两组不会共享可变对象。 */
+/** Defaults are created fresh each time, so light and dark never share mutable objects. */
 export function defaultColorSchemes(): ColorSchemes {
   return {
     light: { preset: 'ice', primary: null, background: null },
@@ -26,7 +28,7 @@ export function defaultColorSchemes(): ColorSchemes {
   };
 }
 
-/** 只接受不透明 HEX；短格式展开，非法输入不能进入 CSS。 */
+/** Only opaque HEX accepted; short form is expanded, and invalid input must not reach CSS. */
 export function normalizeHex(value: unknown): string | null {
   if (typeof value !== 'string') return null;
   const hex = value.trim().toLowerCase();
@@ -40,7 +42,7 @@ function record(value: unknown): Record<string, unknown> {
     : {};
 }
 
-/** 旧配置和手写配置逐字段回退，保留另一模式及同组的有效字段。 */
+/** Legacy and hand-written configs fall back field by field, keeping the valid fields of the other mode and of the same group. */
 export function normalizeColorSchemes(value: unknown): ColorSchemes {
   const saved = record(value);
   const read = (mode: ColorMode): ColorScheme => {
@@ -68,7 +70,7 @@ function mix(from: string, to: string, amount: number): string {
     .toString(16).padStart(2, '0')).join('')}`;
 }
 
-/** WCAG 的 sRGB 相对亮度，不能直接对 8 位 RGB 做加权。 */
+/** WCAG sRGB relative luminance; 8-bit RGB must not be weighted directly. */
 function luminance(hex: string): number {
   const [r, g, b] = rgb(hex).map((c) => {
     const s = c / 255;
@@ -88,7 +90,7 @@ function contrastEndpoint(backgrounds: string[]): string {
   return minimum(BLACK) >= minimum(WHITE) ? BLACK : WHITE;
 }
 
-/** 最大程度柔化文字，但每次按最终取整后的 HEX 检查 4.5:1。 */
+/** Softens text as much as possible, but checks 4.5:1 each time against the final rounded HEX. */
 function readableText(background: string): string {
   const endpoint = contrastEndpoint([background]);
   let passing = endpoint;
@@ -105,7 +107,7 @@ function readableText(background: string): string {
   return passing;
 }
 
-/** 焦点色只向黑或白调整，针对实际相邻表面而非主色按钮内底。 */
+/** Focus color is adjusted only toward black or white, against the actual adjacent surface rather than inside a primary button. */
 function focusColor(primary: string, backgrounds: string[]): string {
   const passes = (color: string) => backgrounds.every((bg) => contrast(color, bg) >= 3);
   if (passes(primary)) return primary;
@@ -124,7 +126,7 @@ function focusColor(primary: string, backgrounds: string[]): string {
   return passing;
 }
 
-/** 冰蓝与 index.css 的启动回退逐项一致；不要用生成器近似当前外观。 */
+/** Ice blue matches the index.css boot fallback item by item; do not approximate the current look with the generator. */
 const ICE: Record<ColorMode, Palette> = {
   light: {
     background: '#f6f7f9', foreground: '#252a36', card: '#ffffff', 'card-foreground': '#252a36',
@@ -146,7 +148,7 @@ const ICE: Record<ColorMode, Palette> = {
   },
 };
 
-/** 暖黄：纸色表面与文字整体转暖，主色换琥珀（生成器派生，与 teal/violet/rose 同构）。 */
+/** Warm yellow: paper surface and text turn warm as a whole, primary switches to amber (generator-derived, same structure as teal/violet/rose). */
 const WARM: Record<ColorMode, Palette> = {
   light: presetPalette('light', {
     background: '#f8f5f0', card: '#fdfbf7', popover: '#fffdfa', sidebar: '#f0ebe4',
@@ -168,7 +170,7 @@ interface PresetSurfaces {
   mutedForeground: string;
 }
 
-/** 新主题分别指定浅深表面，选择态与焦点色复用同一生成逻辑。 */
+/** New themes specify light and dark surfaces separately; selection and focus colors reuse the same generation logic. */
 function presetPalette(mode: ColorMode, surfaces: PresetSurfaces): Palette {
   const { mutedForeground, ...tokens } = surfaces;
   const p: Palette = {
@@ -237,7 +239,7 @@ function applyEmphasis(p: Palette, primaryChanged = true): void {
   p['sidebar-ring'] = focusColor(p['sidebar-primary'], [p.sidebar, p['sidebar-accent']]);
 }
 
-/** 返回完整新映射；修改、恢复和切换都不会改变预设或留下旧变量。 */
+/** Returns the complete new mapping; edits, resets and switches never mutate presets or leave stale variables. */
 export function resolvePalette(mode: ColorMode, scheme: ColorScheme): Palette {
   const p = { ...PALETTES[scheme.preset][mode] };
   if (scheme.background !== null) {

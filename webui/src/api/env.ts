@@ -1,8 +1,6 @@
-/**
- * 运行环境（GET /api/env）的前端客户端：GPU 清单 + swift 版本/安装路径 +
- * python 解释器。agent 的 env_info 工具用——规划训练/部署的用卡与分片前
- * 一次拿全环境事实，免得模型拿 shell 命令一条条试探。
- */
+// Copyright (c) ModelScope Contributors. All rights reserved.
+
+/** Frontend client for the runtime environment (GET /api/env): GPU list + swift version/install path + python interpreter. Used by the agent's env_info tool: one call gets all environment facts before planning GPU/shard usage for training or deployment, instead of probing with shell commands one by one. */
 
 import { apiBase } from './base';
 import { tStatic } from '../i18n/static';
@@ -11,12 +9,9 @@ export interface EnvInfo {
   gpus: { index: number; name: string; used: number; total: number }[];
   python: string;
   swift: { version: string; path: string } | null;
-  /** evalscope 安装探测（null = 未装）：模型搭评测链前先看这里 */
+  /** evalscope install probe (null = not installed): check here before building an eval pipeline on the model */
   evalscope: { version: string } | null;
-  /**
-   * evalscope 基准注册表：名 → subset 值域（--eval_dataset 的合法名 +
-   * subset_list 可选值；null = 探测不可达）。subset 经 --eval_dataset_args 透传。
-   */
+  /** evalscope benchmark registry: name -> subset domain (valid names for --eval_dataset + optional subset_list values; null = probe unreachable). subset is passed through --eval_dataset_args. */
   benchmarks: Record<string, string[]> | null;
 }
 

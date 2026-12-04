@@ -1,21 +1,10 @@
+// Copyright (c) ModelScope Contributors. All rights reserved.
+
 import registryData from './registry.json';
 import type { GraphEdge, GraphFrame, GraphNode, NodeParam } from './nodeTypes';
 import type { MessageKey } from '@/i18n';
 
-/**
- * 示例图（v6 契约版）：轨迹是唯一样本载荷——driver/generate 的数据口是
- * trajectory；评分列写回轨迹（score 出 trajectory）；训练目标由 advantage 写回轨迹，
- * advantage.trajectory 直接接管 train_step 的 batch。前向汇成单一 MODEL_OUTPUT 出口
- * （out），参考/教师信号接 advantage 的 ref_out 或 train_step 的 reference/teacher 口。
- * 离线算法的数据一律经 encode 节点：格式是节点参数（conversation / preference_pairs /
- * kto / seq_cls / embedding / reranker / decision），编出的 features 同时喂训练步与前向。
- *
- * 同一个预设按训练类型生成两种拓扑（新建编排时选）：
- * - lora：全图一个模型节点；参考/自教师就是策略模型自身，model_forward 的 disable_lora
- *   关掉 adapter（recipe 的 has_adapter → reference is model 分支）；产物经 merge 折进底座。
- * - full：参考是独立冻结模型节点（PPO 另加 weight_average 的 EMA 参考）；无 adapter 可合，
- *   checkpoint 的 model profile 直接作为产物。
- */
+/** Example graphs (v6 contract): trajectories are the only sample payload—driver/generate data ports are trajectory; scoring writes back into trajectories (score outputs trajectory); advantage writes training targets back into trajectories and advantage.trajectory feeds train_step's batch directly. Forwards collapse into a single MODEL_OUTPUT port (out); reference/teacher signals go to advantage's ref_out or train_step's reference/teacher ports. Offline algorithms always encode via the encode node: format is a node param (conversation / preference_pairs / kto / seq_cls / embedding / reranker / decision), and encoded features feed both the train step and forwards. Each preset builds two topologies by training type (chosen when creating a workflow): lora = one model node for the whole graph, the reference/self-teacher is the policy model itself with model_forward's disable_lora turning off the adapter (recipe's has_adapter → reference is model branch), output merged into the base via merge; full = the reference is a separate frozen model node (PPO adds a weight_average EMA reference), no adapter to merge, the checkpoint's model profile is the output directly */
 export type TrainType = 'lora' | 'full';
 
 export interface Preset {
@@ -25,7 +14,7 @@ export interface Preset {
   nodes: GraphNode[];
   edges: GraphEdge[];
   frames?: GraphFrame[];
-  /** 画布真实的声明版本（preset 自身即当前版本，留空按 6 记；载入旧图时被覆盖） */
+  /** Declaration version actually written by the canvas (presets are the current version; '' defaults to 6; overwritten when loading old graphs) */
   version?: number;
 }
 
@@ -55,28 +44,22 @@ interface Spec {
 
 const P = (label: string, value: string) => ({ label, value });
 
-/* 布局规范（契约测试断言）：环成员主链从 x=262 起每列 262px、y=0 横向排开；只向主链供信号的
- * stage（帧成员）自下而上叠在消费者同列的上方（卡间 40px）；主链消费的资源（loss / scorer /
- * rollout，不是帧成员）放在消费者同列、帧顶之上；其余非环节点一律在左侧资源列（x=0，第二列
- * x=-262）按卡高自上而下排布；环外后处理接在主链末列之后。帧矩形由成员卡位置算出（frameOf），
- * 成员永远画在帧内，非成员永远在帧外。资源→消费者的边走顶部空带，CTRL 回环沿底部走，主链边只在
- * 相邻列之间。 */
+/* Layout contract (asserted by contract tests): the loop-member main chain starts at x=262 with 262px columns, y=0 horizontally; stages that only feed signals to the main chain (frame members) stack bottom-up above their consumer's column (40px between cards); resources consumed by the main chain (loss / scorer / rollout, not frame members) sit in the consumer's column above the frame top; other non-loop nodes go in the left resource column (x=0, second column x=-262) top-down by card height; post-processing outside the loop follows the last main-chain column. The frame rect is computed from member card positions (frameOf); members are always drawn inside, non-members always outside. Resource→consumer edges route through the top band, CTRL loop-backs along the bottom, main-chain edges only between adjacent columns */
 const COL = 262;
 const GAP = 40;
 const NODE_W = 208;
-/* 卡高：画布的名义高度公式（NodeCanvas.nominalHeight：头部 + 端口行 + 参数行，按 registry 的
- * 全部参数数），列间距与帧矩形都按它算；契约测试用同一公式从 registry.json 复算。 */
+/* Card height: the canvas's nominal height formula (NodeCanvas.nominalHeight: header + port rows + param rows, over all registry params); column spacing and frame rects derive from it, contract tests recompute with the same formula from registry.json */
 const cardH = (s: { type: string }) => {
   const c = (registryData.components as Record<string, { ports_in: unknown[]; ports_out: unknown[]; params: unknown[] }>)[s.type];
   return 72 + Math.max(c.ports_in.length, c.ports_out.length) * 20 + c.params.length * 19;
 };
 
-/** 不能进帧的节点类型（后端：Resource 不能进入循环）；above 栈里它们排在信号 stage 之上 */
+/** Node types that can't enter a frame (backend: Resource can't be in a loop); in the above stack they rank above signal stages */
 const RESOURCE_TYPES = new Set(['loss', 'scorer', 'model', 'dataset', 'sampler', 'toolset', 'sandbox_env', 'rollout', 'group_rule']);
 
 interface Layout {
   chain: Spec[];
-  /** 消费者列上方的栈：信号 stage 按层贴近主链，资源统一抬到帧顶之上 */
+  /** Stack above a consumer column: signal stages layer near the main chain, resources sit above the frame top */
   above?: Record<string, Spec[]>;
   left?: Spec[];
   left2?: Spec[];
@@ -94,7 +77,7 @@ function layout(spec: Layout): GraphNode[] {
     if (index < 0) throw new Error(`layout: signal stack for unknown chain node ${consumer}`);
     return COL * (index + 1);
   };
-  /* 自下而上叠：下一张卡贴着上一张卡的顶再留 GAP */
+  /* Stack bottom-up: the next card sits on top of the previous one plus GAP */
   const stackUp = (x: number, top: number, list: Spec[]) => {
     let cursor = top;
     for (const s of list) {
@@ -123,31 +106,28 @@ function layout(spec: Layout): GraphNode[] {
   return nodes;
 }
 
-/* 帧矩形：包住全部成员卡（上下各留空带），右边界落在后处理列之前。 */
+/* Frame rect: encloses all member cards (band above and below), right edge ends before the post-processing column */
 function frameOf(id: string, label: MessageKey, note: MessageKey, nodes: GraphNode[], memberIds: string[]): GraphFrame {
   const members = nodes.filter((n) => memberIds.includes(n.id));
   if (members.length !== memberIds.length) throw new Error(`frameOf ${id}: unknown member`);
   const top = Math.min(...members.map((n) => n.y)) - GAP;
   const bottom = Math.max(...members.map((n) => n.y + cardH(n))) + 60;
-  // 与 NodeCanvas.frameBox 同式：帧包住成员卡的包围盒，右边界落在后处理列之前
+  // Same formula as NodeCanvas.frameBox: frame wraps the member bbox, right edge ends before the post-processing column
   const right = Math.max(...members.map((n) => n.x)) + NODE_W + GAP;
   return { id, label, note, x: 222, y: top, w: right - 222, h: bottom - top, memberIds };
 }
 
 const TOKENIZER = 'Qwen/Qwen3.5-4B';
 const MATH_SET = '["AI-MO/NuminaMath-TIR"]';
-// 编码模板显式钉在 qwen3_5（Qwen3_5Template）；loader 的 model_type→template
-// 自动解析同样命中，显式声明只是防 registry 演进漂移。
+// Encode template pinned explicitly to qwen3_5 (Qwen3_5Template); the loader's model_type→template
+// auto-resolve hits the same; the explicit declaration only guards against registry drift.
 const TEMPLATE = '{"template": "qwen3_5"}';
-/*
- * 思考体实测 2K token 上下：补全上限 3072（RL 的 rl_config.max_completion_length、
- * 生成的 max_tokens），vLLM 序列上限 4096（prompt ~150 + completion 3072）。
- */
+/* Thinking body measured around 2K tokens: completion cap 3072 (rl_config.max_completion_length for RL, max_tokens for generation), vLLM sequence cap 4096 (prompt ~150 + completion 3072) */
 const COMPLETION = '{"max_completion_length": 3072}';
 const GEN_ARGS = '{"max_tokens": 3072, "temperature": 1.0}';
 const SAMPLING = '{"temperature": 1.0}';
-// vLLM 引擎参数用引擎自己的参数名（gpu_memory_utilization）；拼错的名字
-// 会被 VLLMEngine 当无效参数滤掉，静默落回默认 0.7。
+// vLLM engine args use the engine's own names (gpu_memory_utilization); misspelled ones
+// are filtered as invalid by VLLMEngine and silently fall back to the default 0.7.
 const ENGINE_ARGS = '{"max_model_len": 4096, "gpu_memory_utilization": 0.3}';
 
 const modelNode = (id: string, trainType: TrainType, extra: Params = []): Spec => ({
@@ -161,7 +141,7 @@ const trainNode = (id: string, lr: string, extra: Params = []): Spec => ({
   params: [P('lr', lr), P('gradient_accumulation_steps', '1'), P('micro_batch_size', '4'), ...(extra ?? [])],
   portSides: { then: 'left' },
 });
-// 在线 RL 的轨迹已由 rollout 编码：train_step / model_forward 只收已编码输入，不持有 tokenizer 参数。
+// Online RL trajectories are already encoded by rollout: train_step / model_forward only take encoded inputs and hold no tokenizer params.
 const onlineTrain = (id: string, lr: string, extra: Params = []) => trainNode(id, lr, extra ?? []);
 const refForward = (id: string, disableLora: boolean, extra: Params = []): Spec => ({
   id, type: 'model_forward',
@@ -188,7 +168,7 @@ const ckpt = (id: string): Spec => ({ id, type: 'checkpoint', params: [P('profil
 const merge = (id: string): Spec => ({ id, type: 'merge' });
 const infer = (id: string): Spec => ({ id, type: 'infer', params: [P('infer_config', '{"sampler": "vllm"}')] });
 
-/** 离线预设的尾部：LoRA 经 merge 折进底座，全参直接拿 checkpoint；infer 读同一数据集。 */
+/** Offline preset tail: LoRA is merged into the base, full-parameter takes the checkpoint directly; infer reads the same dataset */
 function offlineTail(prefix: string, trainType: TrainType, dataId: string, lastChainId: string) {
   const after = trainType === 'lora' ? [ckpt(`${prefix}_ckpt`), merge(`${prefix}_merge`), infer(`${prefix}_infer`)]
     : [ckpt(`${prefix}_ckpt`), infer(`${prefix}_infer`)];
@@ -202,7 +182,7 @@ function offlineTail(prefix: string, trainType: TrainType, dataId: string, lastC
   return { after, edges };
 }
 
-/* 在线预设共用的 LoRA/全参参考链：返回参考前向节点、参考模型节点（全参）与边。 */
+/* Shared LoRA/full reference chain for online presets: returns the reference forward node, the reference model node (full) and edges */
 function referenceChain(prefix: string, trainType: TrainType, policyId: string, scoreId: string, refTarget: [string, string]) {
   const refsig = refForward(`${prefix}_refsig`, trainType === 'lora');
   const nodes = trainType === 'lora' ? [] : [{ id: `${prefix}_ref`, type: 'model', params: [P('model', TOKENIZER), P('train_type', 'full'), P('freeze', 'true')] }];
@@ -214,12 +194,7 @@ function referenceChain(prefix: string, trainType: TrainType, policyId: string, 
   return { refsig, refModel: nodes[0], edges };
 }
 
-/**
- * GRPO：dataset→dataloader→driver→score→advantage→train→ckpt→infer；参考前向的 logps 接
- * advantage.ref_out（估计器把 ref_logps 写回轨迹，KL 锚在训练目标里）。loss 的 beta 显式
- * 给值：GRPOLoss 只在 beta>0 时读 ref_logps，缺省 0 会让整条参考链白算。
- * 温度一致：采样 1.0 与 train_step / model_forward 的 temperature 同值（环内校验）。
- */
+/** GRPO: dataset→dataloader→driver→score→advantage→train→ckpt→infer; the reference forward's logps feed advantage.ref_out (the estimator writes ref_logps back into trajectories, KL anchor in the training target). loss beta is explicit: GRPOLoss reads ref_logps only when beta>0, the default 0 would waste the whole reference chain. Temperature consistency: sampling 1.0 matches train_step / model_forward temperature (validated in-loop) */
 const GRPO: PresetDef = {
   key: 'grpo', label: 'wf.presetGrpo', desc: 'wf.presetGrpoDesc',
   build(t) {
@@ -266,12 +241,7 @@ const GRPO: PresetDef = {
   },
 };
 
-/**
- * PPO（双模型）：在 GRPO 骨架上加 critic 线——独立 value 模型前向读 values（接 advantage 的
- * value_out，GAE 递推）。critic 的训练目标（returns/old_values）同样由 advantage 写回轨迹。
- * 全参另有 weight_average 把训练权重 EMA 进冻结参考（recipe 的 sync_ref_model）；LoRA 的参考
- * 就是禁 adapter 的策略自身，base 冻结即参考，没有 EMA 这一步。
- */
+/** PPO (two models): adds a critic line on the GRPO skeleton—an independent value model forward reads values (into advantage's value_out, GAE recursion). The critic's training targets (returns/old_values) are also written back into trajectories by advantage. Full adds weight_average to EMA training weights into the frozen reference (recipe's sync_ref_model); LoRA's reference is the policy itself with the adapter disabled, the frozen base is the reference, no EMA step */
 const PPO: PresetDef = {
   key: 'ppo', label: 'wf.presetPpo', desc: 'wf.presetPpoDesc',
   build(t) {
@@ -335,10 +305,7 @@ const PPO: PresetDef = {
   },
 };
 
-/**
- * RFT（拒绝采样微调）：generate→score→select（整组 best_of_n）→CE 训练。
- * select 同时切批与对齐信号，不是零方差过滤（那是组规则的事）。
- */
+/** RFT (rejection sampling fine-tuning): generate→score→select (whole-group best_of_n)→CE training. select slices batches and aligns signals; it is not zero-variance filtering (that's the group rule's job) */
 const RFT: PresetDef = {
   key: 'rft', label: 'wf.presetRft', desc: 'wf.presetRftDesc',
   build(t) {
@@ -385,12 +352,7 @@ const RFT: PresetDef = {
   },
 };
 
-/**
- * OPSD（单教师在线蒸馏）：学生生成的轨迹先经 privileged_view 按行内 teacher_prompt 列重编
- * 出教师视图，再由教师前向读 logps 接 train_step.teacher。教师是谁由连线决定：LoRA 下是
- * 策略自身禁 adapter（disable-adapter self-teacher），全参下是独立冻结模型（--teacher_model）；
- * 把 disable_lora 关掉就是 dynamic self-teacher。数据集是插件集（opsd_numina，带 teacher_prompt 列）。
- */
+/** OPSD (single-teacher online distillation): student trajectories are re-encoded by privileged_view into a teacher view using the in-row teacher_prompt column, then the teacher forward reads logps into train_step.teacher. Who the teacher is depends on the wiring: LoRA uses the policy itself with the adapter disabled (disable-adapter self-teacher), full uses a separate frozen model (--teacher_model); turning disable_lora off gives dynamic self-teacher. The dataset is a plugin set (opsd_numina, with teacher_prompt column) */
 const OPSD: PresetDef = {
   key: 'opsd', label: 'wf.presetOpsd', desc: 'wf.presetOpsdDesc',
   build(t) {
@@ -434,10 +396,7 @@ const OPSD: PresetDef = {
   },
 };
 
-/**
- * RSI（研究迭代）：多轮 agentic 主链——rollout 引擎在沙箱里跑 tool-calling episodes
- * （工具集声明、环境 lease），generate 的 episode 口替换裸采样；判官是 score 的评分函数参数。
- */
+/** RSI (research iteration): multi-turn agentic main chain—the rollout engine runs tool-calling episodes in a sandbox (toolset declaration, environment lease), generate's episode port replaces plain sampling; the judge is a scoring-function param of score */
 const RSI: PresetDef = {
   key: 'rsi', label: 'wf.presetRsi', desc: 'wf.presetRsiDesc',
   build(t) {
@@ -488,10 +447,7 @@ const RSI: PresetDef = {
   },
 };
 
-/**
- * SFT（监督微调）：dataset→dataloader(rows)→encode(conversation)→train_step。编码在 encode
- * 节点按 tokenizer 参数完成（labels shift 按离线规则）；训练帧成员只有迭代器、编码与训练步。
- */
+/** SFT (supervised fine-tuning): dataset→dataloader(rows)→encode(conversation)→train_step. Encoding happens in the encode node with tokenizer params (labels shift per offline rules); training frame members are only the iterator, encoder and train step */
 const SFT: PresetDef = {
   key: 'sft', label: 'wf.presetSft', desc: 'wf.presetSftDesc',
   build(t) {
@@ -518,11 +474,7 @@ const SFT: PresetDef = {
   },
 };
 
-/**
- * DPO（偏好对）：encode(format=preference_pairs) 把配对行编成 chosen/rejected 交错批，同一份
- * features 喂训练步与参考前向；参考 logps 接 train_step.reference。参考是谁由连线决定（LoRA：
- * 策略自身禁 adapter；全参：独立冻结模型）。数据集必须是配对格式。
- */
+/** DPO (preference pairs): encode(format=preference_pairs) turns paired rows into interleaved chosen/rejected batches; the same features feed the train step and reference forward; reference logps go to train_step.reference. Who the reference is depends on the wiring (LoRA: policy itself with adapter disabled; full: separate frozen model). The dataset must be in paired format */
 const DPO: PresetDef = {
   key: 'dpo', label: 'wf.presetDpo', desc: 'wf.presetDpoDesc',
   build(t) {
@@ -553,12 +505,7 @@ const DPO: PresetDef = {
   },
 };
 
-/**
- * KTO：encode(format=kto) 出三路——completion 批（features）、mismatched KL 批（kl_features）、
- * 逐行 label。参考前向读 features 的 logps 接 reference；KL 批分别过策略前向与参考前向，
- * kl_estimate 把两组序列 logp 相减取均值 clamp 成 z_kl，与 label 一起经 lanes 进训练步
- * （KTOLoss 的 label / z_kl 形参）。不接 z_kl 即 calculate_KL=false。
- */
+/** KTO: encode(format=kto) outputs three streams—completion batch (features), mismatched KL batch (kl_features) and per-row labels. The reference forward reads logps of features into reference; KL batches go through policy and reference forwards, kl_estimate subtracts the two sequence logps, averages and clamps into z_kl, which enters the train step with the label via lanes (KTOLoss's label / z_kl params). Not connecting z_kl means calculate_KL=false */
 const KTO: PresetDef = {
   key: 'kto', label: 'wf.presetKto', desc: 'wf.presetKtoDesc',
   build(t) {
@@ -606,7 +553,7 @@ const KTO: PresetDef = {
   },
 };
 
-/** 任务专用头的离线预设公共骨架：dataset→dataloader(rows)→encode(format)→train_step。 */
+/** Shared skeleton of offline presets with task-specific heads: dataset→dataloader(rows)→encode(format)→train_step */
 function supervised(key: string, label: MessageKey, desc: MessageKey, note: MessageKey, opts: {
   dataset: string; model: string; modelConfig: string; format: string; loss: Params; lr: string; metrics?: string; batchSize?: string;
 }): PresetDef {
@@ -659,11 +606,7 @@ const SEQ_CLS = supervised('seq_cls', 'wf.presetSeqCls', 'wf.presetSeqClsDesc', 
   lr: '1e-5', batchSize: '2',
 });
 
-/**
- * Decision（JEV 决策打分）：kev 的 decision 头按 task_type=decision 编码（行带 target_probs），
- * scoring 损失，DecisionScoringMetric；训练完先在评测集上做温度校准（独立任务，写回 head），
- * 再保存 checkpoint（head sidecar 随 checkpoint 一起落盘）。
- */
+/** Decision (JEV decision scoring): kev's decision head encodes with task_type=decision (rows carry target_probs), scoring loss, DecisionScoringMetric; after training, temperature calibration runs on the eval set (separate task, written back into the head), then the checkpoint is saved (head sidecar persisted with the checkpoint) */
 const DECISION: PresetDef = {
   key: 'decision', label: 'wf.presetDecision', desc: 'wf.presetDecisionDesc',
   build(t) {
@@ -674,7 +617,7 @@ const DECISION: PresetDef = {
         offlineEncode('t_enc', 'decision', modelConfig),
         offlineTrain('t_train', '1e-5', modelConfig, [P('metrics', '["DecisionScoringMetric"]')]),
       ],
-      // 校准集是独立的数据集节点（recipe 在 eval 集上拟合温度）：val_dataset 命名留出集，与训练集分开
+      // The calibration set is a separate dataset node (recipe fits temperature on the eval set): val_dataset names the held-out set, apart from the training set
       left: [
         { id: 't_policy', type: 'model', params: [P('model', 'jaredpalmer/kev-0.8b'), P('train_type', t), P('model_config', modelConfig)] } as Spec,
         dataset('t_data', '["ZefanCai/Open-Jev#200"]'),
@@ -709,7 +652,7 @@ const DECISION: PresetDef = {
   },
 };
 
-/** 深拷贝一张预设图并把节点状态复位——编辑页载入示例/切换示例用。 */
+/** Deep-copy a preset graph and reset node state—for loading or switching examples on the edit page */
 export const clonePreset = (p: Preset): Preset => ({
   ...p,
   nodes: p.nodes.map((n) => ({ ...n, status: 'idle', params: n.params?.map((x) => ({ ...x })) })),
@@ -727,7 +670,7 @@ export const buildPreset = (key: string, trainType: TrainType): Preset => {
   return def.build(trainType);
 };
 
-/** 卡片与下拉用的定义列表；图本身按训练类型现建（见 buildPreset）。 */
+/** Definition list for cards and the dropdown; the graph itself is built per training type (see buildPreset) */
 export const PRESETS: Preset[] = PRESET_DEFS.map((d) => d.build('lora'));
 
 export const DEFAULT_PRESET = PRESETS[0];

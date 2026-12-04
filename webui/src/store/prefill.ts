@@ -1,58 +1,45 @@
-/**
- * 跨页预填：AI 创建工具（首页对话里的 create_train 等）与目标 New 页之间
- * 的一次性传参通道。
- *
- * 走 sessionStorage 而不是路由参数：载荷是一整份表单字段（含数组和 KV），
- * 塞进 URL 既丑又撞长度上限；会话级存储天然「刷新后不复活半填表单」。
- * 读取即清——预填只该发生一次，用户中途刷新不应把旧值再盖回已改的表单。
- */
+// Copyright (c) ModelScope Contributors. All rights reserved.
+
+/** Cross-page prefill: one-shot parameter channel between AI creation tools (create_train etc. in home chat) and the target New page. Uses sessionStorage rather than route params: the payload is a whole set of form fields (arrays and KV), which would be ugly in a URL and hit its length limit; session-scoped storage also means a half-filled form is not revived on reload. Read clears: prefill must happen once, and a mid-way reload must not overwrite the edited form with old values. */
 
 import { useEffect, useState } from 'react';
 import type { ModuleKey } from '../theme/modules';
 
-/** 需要预填通道的模块（workflow 本轮无工具，不在此列） */
+/** Modules that need the prefill channel (workflow has no tools this round, so it is not listed) */
 export type PrefillModule = Extract<ModuleKey, 'train' | 'eval' | 'export' | 'deploy'>;
 
-/** 对话上下文：存在时目标页自动打开本页 AI 助手并续聊首页那段对话 */
+/** Chat context: when present, the target page opens its AI assistant and resumes that home chat */
 export interface PrefillContext {
-  /** 触发创建工具的用户原话（需求复述的素材） */
+  /** User's original message that triggered the creation tool (raw material for restating the requirement) */
   userRequest: string;
-  /** 发起创建的首页会话 id：目标页助手加载该会话的 turns 桶续聊 */
+  /** Id of the home chat that initiated the creation; the target page assistant loads that chat's turns bucket to resume */
   conv?: string;
-  /** 发起创建的模型 id：turns 按会话 × 模型分桶，续聊要加载对应桶 */
+  /** Model id that initiated the creation: turns are bucketed by chat and model, so resuming needs the matching bucket */
   model?: string;
 }
 
 export interface PrefillPayload {
-  /** 表单字段。key 由各 New 页的预填应用逻辑约定（与页面 state 名对齐） */
+  /** Form fields. Keys are agreed by each New page's prefill logic (aligned with page state names) */
   fields: Record<string, unknown>;
   context?: PrefillContext;
 }
 
 const keyOf = (module: PrefillModule) => `trainbench-prefill.${module}`;
 
-/*
- * 模块级载荷缓存：writePrefill 同步写入，takePrefill 优先命中。
- * 为什么需要它：usePrefill 的「读取即清」活在 useState 惰性初始化器里，
- * StrictMode 双渲染会把初始化器跑两次并保留第二次的结果——没有缓存时
- * 第一次读就把 sessionStorage 清了，第二次拿到 null，预填整份丢失。
- * 有缓存后两次调用都拿到同一份载荷；后续 mount（缓存与存储都已清）拿
- * null，一次性语义不变。writePrefill 两边同步写，下一次写入的载荷下一次
- * 挂载照样可见。
- */
+/* Module-level payload cache: writePrefill writes it synchronously, and takePrefill hits it first. Needed because usePrefill's read-and-clear lives in a useState lazy initializer, and StrictMode double rendering runs the initializer twice keeping the second result. Without the cache the first read clears sessionStorage and the second gets null, losing the whole prefill. With the cache both calls get the same payload; later mounts (cache and storage both cleared) get null, so the one-shot semantics hold. writePrefill writes both sides, so the next payload is visible on the next mount. */
 const prefillCache = new Map<PrefillModule, PrefillPayload>();
 
-/** 写入预填（AI 工具执行侧调用）；同模块的旧载荷直接覆盖 */
+/** Write a prefill (called from the AI tool side); an old payload for the same module is overwritten */
 export function writePrefill(module: PrefillModule, payload: PrefillPayload): void {
   prefillCache.set(module, payload);
   try {
     sessionStorage.setItem(keyOf(module), JSON.stringify(payload));
   } catch {
-    /* 存储被禁用等写失败：内存缓存仍在，本页会话内跳转仍能收到预填 */
+    /* Write failure (e.g. storage disabled): the in-memory cache remains, so navigation within this page still gets the prefill */
   }
 }
 
-/** 读取并清除预填（目标页 mount 时调用一次）；没有载荷返回 null */
+/** Read and clear the prefill (called once when the target page mounts); returns null when there is no payload */
 export function takePrefill(module: PrefillModule): PrefillPayload | null {
   if (prefillCache.has(module)) {
     const cached = prefillCache.get(module) ?? null;
@@ -68,36 +55,25 @@ export function takePrefill(module: PrefillModule): PrefillPayload | null {
       ? parsed
       : null;
   } catch {
-    /* 载荷损坏（手改过）：当没有预填处理 */
+    /* Corrupted payload (hand-edited): treat as no prefill */
     return null;
   }
 }
 
-/**
- * New 页的预填入口：mount 时取一次载荷（读取即清），返回给页面做字段映射。
- * 字段缺失由各页自己静默忽略——这里不做校验，校验属于页面表单语义。
- *
- * 挂载后的兜底清理：缓存命中路径不动 sessionStorage（要留给双调用的第二
- * 次），生产模式只调用一次时副本就靠这个 effect 收走，否则下次 mount 会
- * 从存储里复活已消费的预填。removeItem 幂等，双跑无害。
- */
+/** Prefill entry for New pages: takes the payload once on mount (read clears) and returns it to the page for field mapping. Missing fields are silently ignored by each page; there is no validation here, since that belongs to the page's form semantics. Post-mount cleanup: the cache-hit path leaves sessionStorage alone (reserved for the second of two calls), so in production, where there is only one call, the copy is collected by this effect; otherwise the next mount would revive the consumed prefill from storage. removeItem is idempotent, so a double run is harmless. */
 export function usePrefill(module: PrefillModule): PrefillPayload | null {
   const [payload] = useState(() => takePrefill(module));
   useEffect(() => {
     try {
       sessionStorage.removeItem(keyOf(module));
     } catch {
-      /* 存储被禁用：缓存通道已经覆盖了本页会话 */
+      /* Storage disabled: the in-memory cache already covers this page session */
     }
   }, [module]);
   return payload;
 }
 
-/**
- * 预填带来的助手开场白：需求复述 + 已填参数概览。
- * 概览用字段 key 原文（与 CLI flag / 表单 key 同名），不做逐模块翻译——
- * 批三助手接真模型后由模型自己组织语言，这里只保证信息完整。
- */
+/** Assistant opener built from the prefill: requirement restatement + overview of the filled params. The overview uses raw field keys (same names as CLI flags / form keys) with no per-module translation; once the batch-3 assistant is wired to a real model, the model will phrase it itself, and this only guarantees the information is complete. */
 export function prefillIntro(moduleLabel: string, payload: PrefillPayload): string {
   const lines: string[] = [];
   for (const [k, v] of Object.entries(payload.fields)) {

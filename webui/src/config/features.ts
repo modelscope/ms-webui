@@ -1,18 +1,14 @@
+// Copyright (c) ModelScope Contributors. All rights reserved.
+
 import type { ModuleKey } from '@/theme/modules';
 
-/**
- * 功能开关清单。
- * 设计里「界面风格可变、功能可增减」的落点：不同交付场景（单租户 / 多租户 /
- * 只给推理不给训练）通过改这一份配置裁剪界面，而不是在页面里到处写 if。
- *
- * 后续接后端时，这份配置改为启动时从 /api/features 拉取即可，页面无需改动。
- */
+/** Feature flags. The single place to trim the UI per delivery (single-tenant / multi-tenant / inference-only) instead of scattering ifs across pages. Once the backend lands, this can be fetched from /api/features at startup with no page changes. */
 export interface FeatureFlags {
-  /** 侧边栏里显示哪些模块，顺序仍由 MODULE_ORDER 决定 */
+  /** Which modules appear in the sidebar; order still comes from MODULE_ORDER */
   modules: ModuleKey[];
-  /** 对话页开启多模型并排对比 */
+  /** Enable multi-model side-by-side comparison on the chat page */
   chatCompare: boolean;
-  /** 编排页显示 yaml/代码 双向同步面板 */
+  /** Show the yaml/code two-way sync panel on the orchestration page */
   workflowCodeSync: boolean;
 }
 

@@ -1,38 +1,34 @@
-/**
- * 编排实验的 TrainBench 后端客户端。
- *
- * 后端是 vite 中间件的 flows 持久层（~/.trainbench/flows.json）：脚手架只是
- * 新建时的初始状态，实验本体（画布 nodes/edges/frames + 名称）落盘、
- * 跨浏览器刷新与 dev server 重启存活。
- */
+// Copyright (c) ModelScope Contributors. All rights reserved.
+
+/** TrainBench backend client for orchestration experiments. The backend is the flows persistence layer in the vite middleware (~/.trainbench/flows.json): scaffolds are only the initial state at creation; the experiment body (canvas nodes/edges/frames + name) is persisted and survives browser refreshes and dev server restarts. */
 
 import { apiBase } from './base';
 import { tStatic } from '../i18n/static';
 import type { WorkflowResourceDecl } from './workflow';
 
-/** 列表条目：不含画布声明（列表页载荷小） */
+/** List item: no canvas declaration (small list-page payload) */
 export interface FlowSummary {
   id: string;
   name: string;
-  /** 创建来源的脚手架 key；空白创建为 '' */
+  /** Scaffold key of the creation source; '' when created blank */
   preset: string;
   updatedAt: string;
-  /** 该实验的常驻会话（仅进程活着时有）：释放它即归还显存与后台资源 */
+  /** Resident session of this experiment (only while the process is alive): releasing it returns GPU memory and background resources */
   session?: { id: string; state: string };
 }
 
-/** 画布状态（编辑页 graph state 的持久形态；声明性数据，形态由编辑页定义） */
+/** Canvas state (persisted form of the editor graph state; declarative data whose shape is defined by the editor) */
 export interface FlowGraph {
-  /** 保存时的声明版本；历史记录（v5 前）缺此字段，编辑页读入时走升级服务 */
+  /** Declaration version at save time; history records (pre-v5) lack it, and the editor routes them through the upgrade service on load */
   version?: number;
   nodes: unknown[];
   edges: unknown[];
   frames?: unknown[];
-  /** 资源页声明（本机选卡 / 集群地址+卡数）：随实验落盘，重进编辑页回填 */
+  /** Resource declaration (local GPU selection / cluster address + card count): persisted with the experiment and backfilled when the editor is reopened */
   resource?: WorkflowResourceDecl;
 }
 
-/** 单个实验的完整记录 */
+/** Complete record of one experiment */
 export interface FlowRecord extends FlowSummary {
   graph: FlowGraph;
   createdAt: string;
@@ -44,7 +40,7 @@ export async function listFlows(): Promise<FlowSummary[]> {
   return (await res.json()).flows;
 }
 
-/** 从一个脚手架（或空白画布）创建新实验；graph 由调用方按脚手架序列化 */
+/** Create a new experiment from a scaffold (or a blank canvas); the caller serializes graph from the scaffold */
 export async function createFlow(graph: FlowGraph, opts?: { name?: string; preset?: string }): Promise<string> {
   const res = await fetch(apiBase() + '/api/flows', {
     method: 'POST',

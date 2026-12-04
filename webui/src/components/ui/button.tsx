@@ -1,3 +1,5 @@
+// Copyright (c) ModelScope Contributors. All rights reserved.
+
 import * as React from "react"
 import { cva, type VariantProps } from "class-variance-authority"
 import { cn } from "cn"
@@ -37,18 +39,7 @@ const buttonVariants = cva(
   }
 )
 
-/**
- * 这里对 shadcn 原始代码做了一处改动：包了 forwardRef。
- *
- * 官方模板是按 React 19 写的，那里 ref 就是一个普通 prop，函数组件直接 {...props}
- * 透传即可。本项目跑的是 React 18（见 package.json），React 18 会在渲染时把 ref
- * 从 props 里摘走，函数组件收不到——于是任何 `<XxxTrigger asChild><Button/></...>`
- * 都拿不到真实 DOM 节点。Radix 的浮层要靠这个节点算位置，拿到 null 时菜单会
- * 弹到页面左上角，而不是按钮下面。控制台里那条 "Function components cannot be
- * given refs" 就是它。
- *
- * 所以 `npx shadcn add` 覆盖这个文件之后，这层 forwardRef 要补回来（或者升到 React 19）。
- */
+/** One change from shadcn's original: wrapped in forwardRef. The template targets React 19 where ref is a plain prop; this project runs React 18 (see package.json), which strips ref from props - <XxxTrigger asChild><Button/></...> would get no DOM node and Radix popovers would open at the page's top-left instead of below the button. Re-add the forwardRef after `npx shadcn add` overwrites this file (or upgrade to React 19). */
 const Button = React.forwardRef<
   HTMLButtonElement,
   React.ComponentProps<"button"> &

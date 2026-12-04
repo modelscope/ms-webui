@@ -1,3 +1,5 @@
+// Copyright (c) ModelScope Contributors. All rights reserved.
+
 import { useState } from 'react';
 import { toast } from 'sonner';
 import { Input } from '@/components/ui/input';
@@ -13,23 +15,16 @@ import {
   AlertDialogTitle,
 } from '@/components/ui/alert-dialog';
 
-/** 正在重命名的目标；输入框初值优先取界面语言形态（trLabel），缺省回落
- * name（用户显式名）再回落 label */
+/** Target being renamed; the input's initial value prefers the UI-language form (trLabel), falling back to name (explicit user name) then label */
 export interface RenameTarget {
   id: string;
   label: string;
   name?: string;
-  /** 显示层翻译标题（en 界面下的译文）：预填跟随界面语言 */
+  /** Display-layer translated title (translation under the en UI): prefill follows the UI language */
   trLabel?: string;
 }
 
-/**
- * 重命名弹窗，TaskListPage 与 TaskDetailShell 的「重命名」共用。
- *
- * 受控形态：target 为 null 时关闭；调用方渲染时带 key={target.id}，让弹窗
- * 在换目标时重建、输入框初值回到该任务的当前名。确认按钮不依赖 Radix 的
- * 自动关闭（preventDefault），改名失败时弹窗留着、错误走 toast。
- */
+/** Rename dialog shared by TaskListPage and TaskDetailShell. Controlled: closed when target is null; callers render it with key={target.id} so it remounts on target change and the input resets to the task's current name. The confirm button does not rely on Radix auto-close (preventDefault): on failure the dialog stays and the error goes to a toast. */
 export function RenameDialog({
   target,
   onConfirm,
@@ -69,7 +64,7 @@ export function RenameDialog({
           autoFocus
           onChange={(e) => setValue(e.target.value)}
           onKeyDown={(e) => {
-            /* 输入法组词中的 Enter 是选字，不当确认 */
+            /* Enter during IME composition selects a candidate, not confirm */
             if (e.key === 'Enter' && !e.nativeEvent.isComposing) {
               e.preventDefault();
               void confirm();
@@ -83,7 +78,7 @@ export function RenameDialog({
           <AlertDialogAction
             disabled={busy || !value.trim()}
             onClick={(e) => {
-              /* 关闭由 confirm 的成功路径手动控制，失败时留住弹窗 */
+              /* Closing is controlled manually on confirm success; the dialog stays on failure */
               e.preventDefault();
               void confirm();
             }}

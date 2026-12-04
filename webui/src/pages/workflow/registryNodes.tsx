@@ -1,3 +1,5 @@
+// Copyright (c) ModelScope Contributors. All rights reserved.
+
 import type { ReactNode } from 'react';
 import {
   ArrowLeftRight, Brain, CloudUpload, Code, Database, Filter, FlaskConical, GitMerge,
@@ -8,16 +10,7 @@ import registryData from './registry.json';
 import type { MessageKey } from '@/i18n';
 import type { NodeParam, NodeTypeDef, PortDef } from './nodeTypes';
 
-/**
- * registry.json 驱动的节点类型生成层。
- *
- * 组件的「有哪些口、有哪些参数」以 Python 侧 swift/dev/webui/registry.py 为唯一
- * 真相源，export.py 导出成 registry.json，本文件把它转成画布的 NodeTypeDef。
- * JSON 里没有的纯展示信息（图标、配色、面板分组、提示语、能否单独运行）
- * 由下面的 UI_EXTRAS 表补充——单一真相源管语义，展示层管长相。
- *
- * 由此新增一个后端组件 = registry.py 加 descriptor + 这里加一行 UI_EXTRAS。
- */
+/** registry.json-driven node type generation layer. Which ports and params a component has is defined solely by swift/dev/webui/registry.py on the Python side, exported by export.py to registry.json, which this file turns into canvas NodeTypeDef. Pure display info missing from the JSON (icons, colors, panel groups, hints, standalone runnability) is filled in by the UI_EXTRAS table below—single source for semantics, display layer for looks. Adding a backend component = add a descriptor in registry.py + one UI_EXTRAS row here */
 
 export interface RegistryPort {
   key: string;
@@ -26,14 +19,14 @@ export interface RegistryPort {
   profiles?: string[];
   many?: boolean;
   optional?: boolean;
-  /** 消费者口额外接受的异构通道（后端 PortSpec.accepts 的导出） */
+  /** Extra heterogeneous channels a consumer port accepts (export of backend PortSpec.accepts) */
   accepted_kinds?: string[];
 }
 
 export interface RegistryParam {
   name: string;
   label: string;
-  /** v3 的默认值是任意 JSON 类型（dict/list/bool/number/str）；展示层转文本 */
+  /** v3 defaults are arbitrary JSON types (dict/list/bool/number/str); the display layer converts to text */
   default: unknown;
   doc?: string;
   options?: unknown[];
@@ -45,7 +38,7 @@ export interface RegistryParam {
 export interface RegistryComponent {
   type: string;
   label: string;
-  /** Resource / Iterator / Stage / Task：构建与调用次数的声明，不是后台状态 */
+  /** Resource / Iterator / Stage / Task: declarations of build and call counts, not background state */
   lifecycle: string;
   math_doc: string;
   ports_in: RegistryPort[];
@@ -53,11 +46,11 @@ export interface RegistryComponent {
   params: RegistryParam[];
   factory?: string;
   effects?: string[];
-  /** 展示归属面（算法/资源/运行/产物）：registry v5 起随 descriptor 导出 */
+  /** Display facet (algorithm/resource/runtime/output): exported with the descriptor since registry v5 */
   surface?: string;
 }
 
-/** registry 的中文参数分区 → 展示 key；未映射的分区原样展示（en 回落中文） */
+/** Registry param section (Chinese) → display key; unmapped sections shown verbatim (en falls back to Chinese) */
 const GROUP_KEYS: Record<string, MessageKey> = {
   放置: 'wf.grpPlacement',
   训练面: 'wf.grpTrainSide',
@@ -65,14 +58,14 @@ const GROUP_KEYS: Record<string, MessageKey> = {
   预处理: 'wf.grpPreprocess',
 };
 
-/** 注册表默认值 → 面板文本：对象/数组走 JSON，标量走 String，空落空串 */
+/** Registry default → panel text: objects/arrays via JSON, scalars via String, empty → '' */
 function defaultToText(value: unknown): string {
   if (value === null || value === undefined) return '';
   if (typeof value === 'object') return JSON.stringify(value);
   return String(value);
 }
 
-/** registry JSON 里每个参数转画布参数：label 用参数名（英文），与 preset 覆盖格式一致 */
+/** Each registry JSON param becomes a canvas param: label is the param name (English), matching the preset override format */
 function paramFromRegistry(p: RegistryParam): NodeParam {
   return {
     label: p.name,
@@ -84,21 +77,21 @@ function paramFromRegistry(p: RegistryParam): NodeParam {
 }
 
 interface UiExtras {
-  /** 面板分组：沿用产品阅读流（输入 → 采样 → …），而非 registry 的数学分类 */
+  /** Panel grouping: follows the product reading flow (input → sampling → ...), not the registry's mathematical categories */
   category: MessageKey;
-  /** 展示名（registry 的中文 label 在这里映射成 key；缺映射回落原文） */
+  /** Display name (registry's Chinese label mapped to a key here; falls back to the raw label) */
   labelKey?: MessageKey;
   color: string;
   icon: ReactNode;
   hint?: MessageKey;
   runnable?: boolean;
-  /** 完全替换 registry 生成的参数（后端默认值太素时，用带解释的展示值） */
+  /** Fully replaces registry-generated params (when backend defaults are too bare, use explanatory display values) */
   params?: NodeParam[];
-  /** 代码组件：节点体里显示可编辑 Python 片段 */
+  /** Code component: the node body shows an editable Python snippet */
   code?: string;
 }
 
-/** 与 nodeTypes.tsx 里的 C 配色保持同值（那里是手写分组色，这里按引用传入） */
+/** Same values as the C palette in nodeTypes.tsx (hand-written group colors there, passed by reference here) */
 const COLORS = {
   input: '#3A6EA5',
   data: '#6D3FD1',
@@ -112,11 +105,7 @@ const COLORS = {
   code: '#334155',
 };
 
-/**
- * 每个后端组件的展示信息。key 与 registry.py 的 ComponentDescriptor.type
- * 一一对应（生命周期分类不决定展示分组——展示沿产品阅读流）；改名时两侧
- * 一起改。新组件没配 labelKey 时回落 registry 的中文 label，不新增 locale 键。
- */
+/** Display info per backend component. Keys match registry.py's ComponentDescriptor.type one-to-one (lifecycle category doesn't decide display grouping—display follows the product reading flow); rename both sides together. New components without a labelKey fall back to the registry's Chinese label, no new locale keys */
 const UI_EXTRAS: Record<string, UiExtras> = {
   model: {
     category: 'wf.catInput', labelKey: 'wf.nodeModel', color: COLORS.input, icon: <Brain />,
@@ -253,10 +242,7 @@ const UI_EXTRAS: Record<string, UiExtras> = {
   },
 };
 
-/**
- * 口身份的展示说明。registry 的 role 是英文蛇形名（单一真相源），
- * 这里只做展示翻译；没有映射的 role 原样显示。
- */
+/** Display text for port roles. Registry roles are English snake_case (single source of truth); this is display translation only, unmapped roles are shown verbatim */
 export const ROLE_HINTS: Record<string, MessageKey> = {
   policy_view: 'wf.rolePolicyView',
   base_view: 'wf.roleBaseView',
@@ -278,11 +264,7 @@ export const ROLE_HINTS: Record<string, MessageKey> = {
 
 const DEFAULT_EXTRAS: UiExtras = { category: 'wf.catInput', color: COLORS.code, icon: <Code /> };
 
-/**
- * 数据通道的口按载荷命名：画布上标出承载的数据结构（与文档的数据结构表同名），
- * 端口名（key）仍是连线、导出与校验用的标识，悬停提示里可见。
- * 资源口（模型、采样引擎、损失对象等）与控制口名称即所指，仍显示端口名。
- */
+/** Data-channel ports are named by payload: the canvas shows the carried data structure (same names as the docs' data structure table); the port key remains the identifier for wiring, export and validation and is visible in the hover tooltip. Resource ports (model, sampling engine, loss object, etc.) and control ports are named literally, still shown by key */
 const PAYLOAD_LABELS: Record<string, string> = {
   TRAJ: 'list[trajectory]',
   DATA: 'list[trajectory]',
@@ -291,17 +273,14 @@ const PAYLOAD_LABELS: Record<string, string> = {
   METRIC: 'metric',
 };
 
-/** 按 profile 进一步区分的数据口：encode 节点编出的特征批与它的两个 KTO 侧输出 */
+/** Data ports distinguished further by profile: feature batches encoded by the encode node and its two KTO side outputs */
 const PROFILE_LABELS: Record<string, string> = {
   'BATCH:feature': 'list[feature]',
   'label': 'list[label]',
   'z_kl': 'list[z_kl]',
 };
 
-/**
- * 前向口按角色给特定名：同一节点上参考、教师、旧策略、critic 四路都是 model_output，
- * 只标类型分不清；这里按端口名给出画布显示名，未列出的前向口回落 model_output。
- */
+/** Forward ports get role-specific names: reference, teacher, old policy and critic on one node are all model_output and indistinguishable by type; this maps port key → canvas display name, unlisted forward ports fall back to model_output */
 const OUTPUT_PORT_NAMES: Record<string, string> = {
   ref_out: 'reference_output',
   reference: 'reference_output',
@@ -342,16 +321,12 @@ function fromRegistry(c: RegistryComponent): NodeTypeDef {
   };
 }
 
-/** 由后端注册表生成的节点类型集：语义（口/参数）全部来自 registry.json */
+/** Node type set generated from the backend registry: semantics (ports/params) all come from registry.json */
 export const REGISTRY_NODE_TYPES: Record<string, NodeTypeDef> = Object.fromEntries(
   Object.values(registryData.components as Record<string, RegistryComponent>).map((c) => [c.type, fromRegistry(c)]),
 );
 
-/**
- * 已删除节点类型（v4 存量图里的 policy_endpoint / reduce / reward_shape 等）的画布占位：
- * 灰卡、零口零参、不可连线不可运行。nodeTypes 的 NODE_TYPES 缺键一律兑到它，旧图加载、
- * 升级副本预览、YAML/代码导出从此渲染占位而不是整页卸载；真类型永远只来自注册表。
- */
+/** Canvas placeholder for removed node types (policy_endpoint / reduce / reward_shape etc. in v4 graphs): gray card, no ports or params, not connectable or runnable. nodeTypes' NODE_TYPES resolves missing keys to it, so old graph loading, upgrade-copy preview and YAML/code export render a placeholder instead of unmounting the page; real types only ever come from the registry */
 export const UNKNOWN_NODE_DEF: NodeTypeDef = {
   key: 'unknown',
   label: 'unknown',

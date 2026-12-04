@@ -1,8 +1,9 @@
+# Copyright (c) ModelScope Contributors. All rights reserved.
 """
 name: synthesize_from_raw
-desc: 原始数据再加工——从用户的原始数据（只读探查过的）采样/过滤/格式变换出新训练数据版本
-usage: python synthesize_from_raw.py --raw <原始数据jsonl/csv> --out <新版本目录> [--limit N] [--offset N] [--where <python布尔表达式>]
-guards: 输出必须是不存在的新目录；行级 schema 校验；--where 只允许引用行内字段（无 import/eval 任意代码）
+desc: raw-data reprocessing - sample / filter / convert the user's raw data (read-only explored) into a new training-data version
+usage: python synthesize_from_raw.py --raw <raw jsonl/csv> --out <new version dir> [--limit N] [--offset N] [--where <python boolean expr>]
+guards: output must be a fresh directory; row schema check; --where may only reference row fields (no imports / arbitrary code)
 """
 
 import argparse
@@ -30,7 +31,7 @@ def valid_row(row: dict) -> bool:
 
 
 def load_rows(path: str) -> list:
-    """jsonl（messages 形态或 query/response 双列）或 csv（表头行）两种入口。"""
+    """Accepts jsonl (messages rows or query/response pairs) or csv with a header row."""
     rows = []
     if path.endswith(".csv"):
         with open(path, "r", encoding="utf-8", newline="") as f:
@@ -57,7 +58,7 @@ def load_rows(path: str) -> list:
 
 
 def make_filter(expr: str):
-    """把 --where 编译成行内字段过滤器。只允许引用 row 的字段名（标识符），杜绝任意代码。"""
+    """Compile --where into a row-field filter; only field identifiers are allowed, no arbitrary code."""
     import re
 
     if not expr:
@@ -83,7 +84,7 @@ def main() -> None:
     ap.add_argument("--where", default="", help="行内字段布尔表达式（如 \"len(query) > 20\"），只引用行内字段")
     args = ap.parse_args()
 
-    # 护栏：输出必须是不存在的新目录（数据版本只增不改）
+    # Guard: output must be a fresh directory (data versions are append-only).
     if os.path.exists(args.out):
         fail(f"输出目录已存在: {args.out}（数据版本只增不改，换一个新目录名）")
 

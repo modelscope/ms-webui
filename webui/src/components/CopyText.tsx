@@ -1,28 +1,19 @@
+// Copyright (c) ModelScope Contributors. All rights reserved.
+
 import { useState } from 'react';
 import { Check, Copy } from 'lucide-react';
 import { cn } from 'cn';
 import { Tooltip, TooltipContent, TooltipTrigger } from '@/components/ui/tooltip';
 import { useT } from '@/i18n';
 
-/**
- * 复制按钮。取代 antd 的 Typography.Text copyable。
- *
- * 复制成功不弹 toast，只把图标换成对勾 1.2 秒——这个动作一页里可能连点好几次
- * （逐个复制服务地址），每次都弹一条全局提示会很吵。
- *
- * 用 navigator.clipboard 而不是老的 execCommand：它只在 https 或 localhost 下可用，
- * TrainBench 是本机起的，localhost 满足条件。失败时静默，不至于把页面搞崩。
- *
- * 单独导出是因为复制这个动作有两种长相：跟在文本后面（CopyText），
- * 和单独浮在代码块右上角（CodeBlock）。行为只应该有一份实现。
- */
+/** Copy button. Replaces antd Typography.Text copyable. On success no toast - the icon turns into a check for 1.2s, since the action may be repeated several times per page (copying service addresses one by one). Uses navigator.clipboard (https or localhost only; TrainBench runs locally) and fails silently. Exported separately because copying has two looks (after text in CopyText, floating on CodeBlock) but one implementation. */
 export function CopyButton({ text, label }: { text: string; label?: string }) {
   const [done, setDone] = useState(false);
   const { t } = useT();
   const l = label ?? t('copy.copy');
 
   const copy = async (e: React.MouseEvent) => {
-    /* 这个按钮经常落在整行可点的列表行里，不拦住就会连带跳转 */
+    /* This button often sits inside a fully clickable list row; stop propagation to avoid triggering navigation */
     e.preventDefault();
     e.stopPropagation();
     try {
@@ -30,7 +21,7 @@ export function CopyButton({ text, label }: { text: string; label?: string }) {
       setDone(true);
       window.setTimeout(() => setDone(false), 1200);
     } catch {
-      /* 剪贴板被浏览器策略挡掉时什么也不做，文本本身仍然可以手选 */
+      /* When browser policy blocks the clipboard, do nothing; the text can still be selected by hand */
     }
   };
 
@@ -51,7 +42,7 @@ export function CopyButton({ text, label }: { text: string; label?: string }) {
   );
 }
 
-/** 文本 + 跟在后面的复制按钮。文本过长时截断，按钮不被挤走 */
+/** Text + trailing copy button. Long text is truncated and the button is never squeezed out */
 export function CopyText({
   text,
   children,
@@ -61,7 +52,7 @@ export function CopyText({
 }: {
   text: string;
   children?: React.ReactNode;
-  /** 服务地址、任务 id 这类要等宽 */
+  /** Monospace for things like service addresses and task ids */
   mono?: boolean;
   className?: string;
   label?: string;

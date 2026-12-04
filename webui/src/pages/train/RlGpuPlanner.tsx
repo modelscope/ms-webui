@@ -1,20 +1,13 @@
-/**
- * 在线 RL（grpo/ppo/rft/gkd/opsd/mopd）的 actor/sampler 双组放置规划器。
- * 本组件只管放置形态（colocate / 独立分片）与分段串的数量关系校验、摘要；
- * 每组卡数的步进调节在「显卡与分片分组」弹窗里（写回分段串），组内并行
- * （spec / vllm 引擎形状）同在弹窗。
- *
- * 放置语义对齐 swift plan_device_groups：colocate 时采样组覆盖在训练组
- * 卡上时间分片（CLI 缺省即 colocate）；独立分片时各组 ranks 前后相接、
- * 互不相交，须显式 --sampler_mode disaggregated。
- */
+// Copyright (c) ModelScope Contributors. All rights reserved.
+
+/** Placement planner for actor/sampler dual groups in online RL (grpo/ppo/rft/gkd/opsd/mopd). This component only handles the placement shape (colocate / disaggregated) with count checks and summaries for the segment string; per-group card count stepping lives in the 'GPUs and sharding groups' dialog (writing back the segment string), as does intra-group parallelism (spec / vllm engine shape). Placement semantics follow swift plan_device_groups: with colocate the sample group time-shares the training group's cards (CLI default); with disaggregated placement each group's ranks are contiguous and disjoint, requiring an explicit --sampler_mode disaggregated. */
 import { Field, SegmentedControl } from '@/components/FormField';
 import { useT, type MessageKey } from '@/i18n';
 
-/* 纯函数收翻译函数：错误文案带插值，无法延迟到渲染处 */
+/* Pure functions take the translate function: error texts contain interpolation and cannot be deferred to the render site */
 type TFn = (key: MessageKey, vars?: Record<string, string | number>) => string;
 
-/** 表单态：groups 是逗号串原文，解析放派生函数（单一真相源） */
+/** Form state: groups is the raw comma-separated string; parsing lives in the derived function (single source of truth) */
 export interface RlPlacement {
   placement: 'disaggregated' | 'colocate';
   groups: string;
@@ -25,17 +18,17 @@ export interface RlPlacementInfo {
   error?: string;
   actorCards: number;
   samplerCards: number;
-  /** 段 3+ 的每段卡数（辅助组宽度）；空数组 = 无辅助组 */
+  /** Cards per segment from segment 3 on (auxiliary group width); empty array = no auxiliary groups */
   auxSegments: number[];
   auxCards: number;
   totalCards: number;
 }
 
-/** 教师形态约束：gkd/opsd 恰 0/1 个教师；mopd 为 K 个（--teacher_model 个数） */
+/** Teacher shape constraint: gkd/opsd exactly 0/1 teacher; mopd has K (--teacher_model count) */
 export interface RlTeacherOpts {
-  /** 教师数：mopd 取 teacher_model 个数；gkd/opsd 填了教师即 1；其余算法 0 */
+  /** Teacher count: mopd takes the teacher_model count; gkd/opsd is 1 when a teacher is set; other algorithms 0 */
   teacherCount?: number;
-  /** distill 族（gkd/opsd/mopd）才按教师规划辅助组 */
+  /** Only the distill family (gkd/opsd/mopd) plans auxiliary groups per teacher */
   teacherRequired?: boolean;
 }
 
@@ -61,11 +54,10 @@ export function parseRlPlacement(
     return { ...empty, error: t('rl.errNeedTwo') };
   }
   const actorCards = segments[0];
-  /* colocate：采样器覆盖训练卡（独立 rank 空间，不单独占段）；但辅助组仍各占
-   * 一段——对齐 plan_device_groups：辅助组在两种放置下都追加不相交的 ranks */
+  /* colocate: the sampler overlays the training cards (separate rank space, no segment of its own); auxiliary groups still take one segment each - matching plan_device_groups, which appends disjoint ranks for them under both placements */
   const samplerCards = value.placement === 'disaggregated' ? (segments[1] ?? 0) : 0;
   const auxSegments = value.placement === 'disaggregated' ? segments.slice(2) : segments.slice(1);
-  /* 辅助段 ↔ 教师的数量关系（spec 是全体教师共用的单值，spread 须等宽且段数=教师数） */
+  /* Auxiliary segment <-> teacher count relation (spec is a single value shared by all teachers; spread requires equal widths and segment count = teacher count) */
   if (auxSegments.length > 0 && opts.teacherRequired) {
     const k = opts.teacherCount ?? 0;
     if (k === 0) {
@@ -101,14 +93,14 @@ export function RlGpuPlanner({
   totalGpus: number;
   value: RlPlacement;
   onChange: (v: RlPlacement) => void;
-  /** distill 族传入教师形态；缺省 = 非教师算法（辅助段仅占卡校验） */
+  /** Teacher shape passed in by the distill family; default = non-teacher algorithms (auxiliary segments only checked for card usage) */
   teacherOpts?: RlTeacherOpts;
-  /** 规划器弹窗按算法/字段推导的预计段数（2 + Σ辅助组数）；不符时提示对齐 */
+  /** Expected segment count derived by the planner dialog from algorithm/fields (2 + sum of auxiliary groups); prompts to align on mismatch */
   expectedSegments?: number;
 }) {
   const { t } = useT();
   const info = parseRlPlacement(value, totalGpus, teacherOpts, t);
-  /* 物理段数（用户需填几段）：colocate = 训练 1 段 + 辅助各段；独立分片 = 训练 + 采样 + 辅助各段 */
+  /* Physical segment count (what the user must fill): colocate = 1 training segment + auxiliary segments; disaggregated = training + sample + auxiliary segments */
   const segmentCount = info.valid ? (value.placement === 'colocate' ? 1 : 2) + info.auxSegments.length : 0;
   const mismatch = info.valid && expectedSegments !== undefined && segmentCount !== expectedSegments;
   return (

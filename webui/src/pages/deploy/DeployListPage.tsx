@@ -1,3 +1,5 @@
+// Copyright (c) ModelScope Contributors. All rights reserved.
+
 import { useCallback, useEffect, useState } from 'react';
 import { TaskListPage } from '@/components/TaskListPage';
 import { MODULES } from '@/theme/modules';
@@ -7,7 +9,7 @@ import { mapTaskStatus, type TaskItem } from '@/mock/types';
 import { listDeploys, renameDeploy, stopDeploy, type DeployTaskInfo } from '@/api/deploy';
 import { useT } from '@/i18n';
 
-/** 后端部署状态 -> 列表页任务状态；starting 也算运行中（正在拉起） */
+/** Backend deployment status -> list page task status; starting also counts as running */
 function toTaskItem(t: DeployTaskInfo): TaskItem {
   const status = mapTaskStatus(t.status);
   return {
@@ -22,11 +24,11 @@ function toTaskItem(t: DeployTaskInfo): TaskItem {
   };
 }
 
-/** 部署列表：真任务（vite 任务执行器持有 attached 子进程），2s 轮询。 */
+/** Deployment list: real tasks (attached child processes held by the vite task runner), polled every 2s */
 export function DeployListPage() {
   const { t } = useT();
   const [tasks, setTasks] = useState<TaskItem[]>([]);
-  /* 页面 AI 助手：任务管理工具（列出/停止/删除/重命名），入口在页头 Bot 按钮 */
+  /* Page AI assistant: task management tools (list/stop/delete/rename), opened from the header Bot button */
   const [assistantOpen, setAssistantOpen] = useState(false);
   const { settings } = useSettings();
 
@@ -34,7 +36,7 @@ export function DeployListPage() {
     try {
       setTasks((await listDeploys()).map(toTaskItem));
     } catch {
-      /* 后端暂不可达时保持上一帧列表 */
+      /* Keep the previous list while the backend is unreachable */
     }
   }, []);
 

@@ -1,3 +1,5 @@
+// Copyright (c) ModelScope Contributors. All rights reserved.
+
 import { useEffect, useState } from 'react';
 import { Bot } from 'lucide-react';
 import { SelectInput } from '@/components/FormField';
@@ -13,17 +15,7 @@ import { useT } from '@/i18n';
 
 export type RunState = 'idle' | 'running' | 'paused';
 
-/**
- * 整图 AI 助手抽屉（功能 3）。
- *
- * 跟节点面板的区别不在于界面，而在于上下文：这里的 AiContext 不带 node，
- * 所以 AI 回答的是「这张图」的事——启动、暂停、整体为什么慢。回合由
- * server 引擎执行（useFlowAiChat），动作提议（改参数/加节点/启停）经
- * 页面工具挂起协议上抛成本页卡片，用户点「应用」才落图。
- *
- * 手动启停与运行状态都不在这里重复：控制面唯一入口是画布工具栏（运行/
- * 暂停/恢复/停止），进度看画布节点点亮；AI 提议的启停卡应用后也走同一个 control()。
- */
+/** Whole-flow AI assistant drawer (feature 3). Differs from the node panel in context, not UI: AiContext here carries no node, so the AI answers about 'this flow': start, pause, why it's slow overall. Turns run on the server engine (useFlowAiChat); action proposals (change params / add node / start-stop) are surfaced as cards on this page via the page-tool suspension protocol and land on the flow only when the user clicks Apply. Manual start-stop and run state aren't duplicated here: the sole control-plane entry is the canvas toolbar (run/pause/resume/stop), progress shows as canvas nodes lighting up; applied AI start-stop cards go through the same control(). */
 export function FlowAssistant({
   open,
   onClose,
@@ -45,19 +37,19 @@ export function FlowAssistant({
   onClose: () => void;
   nodes: GraphNode[];
   edges: GraphEdge[];
-  /** 循环框：进 AI 上下文，助手才能把新阶段提议进环（add_node 的 frameId） */
+  /** Loop frames: enter the AI context so the assistant can propose new stages into the loop (add_node's frameId) */
   frames?: GraphFrame[];
   presetLabel: string;
   runState: RunState;
   confirmBeforeApply: boolean;
   onControl: (op: 'start' | 'pause' | 'resume' | 'stop') => void;
-  /** 非控制类提议（改参数、加节点）交给页面处理 */
+  /** Non-control proposals (change params, add node) are handed to the page */
   onAction: (a: AiAction) => void;
-  /** 会话锚点（wf-<flowId>）：单流历史与模型无关，重开画布续上历史 */
+  /** Session anchor (wf-<flowId>): single-flow history is model-independent, reopening the canvas resumes the history */
   baseConv: string;
-  /** 当前模型 id（'' = 无可用模型，发送回落离线剧本）；只是执行者，切模型历史不动 */
+  /** Current model id ('' = no available model, send falls back to the offline script); executor only, switching models leaves history untouched */
   model: string;
-  /** MS 默认模型的会话令牌（随回合提交鉴权）；models.json 条目不传 */
+  /** Session token for MS default models (sent with each turn for auth); models.json entries don't pass it */
   apiKey?: string;
   modelOptions: { value: string; label: string }[];
   onModelChange: (id: string) => void;
@@ -81,7 +73,7 @@ export function FlowAssistant({
       onAction,
     });
 
-  // 打开时（或切到新会话后）消息为空就给开场白；之后再开保留上次的对话
+  // On open (or after switching to a new session), show a greeting when there are no messages; later opens keep the last conversation
   useEffect(() => {
     if (open && messages.length === 0) {
       setMessages([flowIntro({ nodes, edges, presetLabel, running }, t)]);
@@ -89,8 +81,7 @@ export function FlowAssistant({
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [open, messages.length]);
 
-  /* 会话切换下拉的会话名显示层翻译：执行模型与本面回合提交同口径
-   * （model 空时不翻，保持原文） */
+  /* Translation layer for session names in the session-switcher dropdown: same source as the executor model for turns on this surface (no translation when model is empty, text kept as-is) */
   const titleTr = useTrMap(
     chats.filter((c) => c.page === 'workflow' || c.id === convId).map((c) => c.title),
     model ? { locale, model, apiKey } : null,
@@ -117,10 +108,7 @@ export function FlowAssistant({
   };
 
   return (
-    /*
-      不盖遮罩、不夺焦点：开着助手还要能看着画布上的节点一个个点亮。
-      onInteractOutside 也要拦下来，不然点一下画布抽屉就自己关了。
-    */
+    /* No overlay, no focus steal: with the assistant open, nodes on the canvas must stay visible lighting up one by one. onInteractOutside is also intercepted, otherwise a canvas click closes the drawer. */
     <Sheet modal={false} open={open} onOpenChange={(o) => !o && onClose()}>
       <SheetContent
         showOverlay={false}
@@ -134,8 +122,7 @@ export function FlowAssistant({
           </SheetTitle>
         </SheetHeader>
 
-        {/* 模型与会话两枚下拉（与页面助手同布局）：模型只是下一回合的执行者
-            （历史与模型无关）；会话默认锚在本实验，可选任一历史会话续聊 */}
+        {/* Model and session dropdowns (same layout as the page assistant): the model only executes the next turn (history is model-agnostic); the session defaults to this experiment, any history session can be resumed */}
         <div className="border-border/60 flex items-center gap-2 border-y px-4 py-2.5">
           <SelectInput
             value={model}
@@ -150,8 +137,7 @@ export function FlowAssistant({
             onChange={switchConv}
             options={[
               { value: '', label: t('assistant.newSession') },
-              /* 只列编排页归属的会话（互不串门、不进对话页）；当前挂着但不在
-                 清单里的（首页 AI 创建带来的续聊）补一项，切走后还能切回 */
+              /* Only sessions owned by the flow page are listed (no cross-talk, none from the chat page); the current one not in the list (a resumed chat from the home-page AI) is added as an item so it can be switched back to */
               ...chats
                 .filter((c) => c.page === 'workflow' || c.id === convId)
                 .map((c) => ({ value: c.id, label: titleTr.get(c.title) ?? c.title })),
@@ -178,7 +164,7 @@ export function FlowAssistant({
           placeholder={t('wf.flowPlaceholder')}
         />
 
-        {/* 引擎回合挂起的审批（flow_control 等）：决定后引擎恢复回合 */}
+        {/* Approval a pending engine turn waits on (flow_control etc.): the engine resumes the turn once decided */}
         {approvals.map((a) => (
           <EngineApprovalCard
             key={a.id}

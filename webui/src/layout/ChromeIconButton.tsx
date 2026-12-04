@@ -1,14 +1,10 @@
+// Copyright (c) ModelScope Contributors. All rights reserved.
+
 import type { ReactNode } from 'react';
 import { cn } from 'cn';
 import { Tooltip, TooltipContent, TooltipTrigger } from '@/components/ui/tooltip';
 
-/**
- * 外壳（标题栏 / 侧栏 / tips 条）上的无框图标按钮。
- *
- * 不直接用 shadcn 的 Button variant="ghost"：那个 variant 的 hover 是 bg-accent，
- * 属于内容区那套语义；外壳区域必须走 sidebar-* 这组变量，单独收一个组件，
- * 让「外壳上的 hover 反馈长什么样」只有这一处定义。
- */
+/** Frameless icon button for the shell (titlebar / sidebar / tips bar). Not shadcn Button variant="ghost": that variant's hover is bg-accent, which belongs to the content area; shell regions must use the sidebar-* variables, hence a separate component — the single place defining what hover feedback looks like on the shell. */
 export function ChromeIconButton({
   icon,
   label,
@@ -19,13 +15,13 @@ export function ChromeIconButton({
   className,
 }: {
   icon: ReactNode;
-  /** 同时作为 tooltip 文案和无障碍名称 */
+  /** Serves as both tooltip text and accessible name */
   label: string;
   onClick?: () => void;
-  /** 给了就渲染成新窗口打开的链接 */
+  /** When set, renders as a link that opens in a new window */
   href?: string;
   size?: number;
-  /** 贴着 tips 条那一排要往上弹，否则气泡会掉到视口外 */
+  /** The row hugging the tips bar must pop upward, otherwise the bubble falls outside the viewport */
   side?: 'top' | 'bottom' | 'left' | 'right';
   className?: string;
 }) {
@@ -56,7 +52,7 @@ export function ChromeIconButton({
             type="button"
             aria-label={label}
             onClick={(e) => {
-              /* 侧栏里这个按钮套在 <Link> 内部，不拦住就会连带跳一次路由 */
+              /* In the sidebar this button sits inside a <Link>; without the stop it would trigger an extra route navigation */
               e.preventDefault();
               e.stopPropagation();
               onClick?.();

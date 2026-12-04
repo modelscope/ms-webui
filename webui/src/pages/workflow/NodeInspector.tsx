@@ -1,3 +1,5 @@
+// Copyright (c) ModelScope Contributors. All rights reserved.
+
 import { useEffect, useState } from 'react';
 import { Loader2, Play, RotateCw, X } from 'lucide-react';
 import { cn } from 'cn';
@@ -22,11 +24,7 @@ import type { MessageKey } from '@/i18n';
 export type InspectorTab = 'params' | 'structure' | 'output' | 'ai';
 type Tab = InspectorTab;
 
-/**
- * 运行状态的说法和颜色。
- * 用 Tailwind 调色板里的 amber/emerald/red 而不是主题色：
- * 这几个是「跑得怎么样」的通用信号，跟品牌色换不换没关系。
- */
+/** Run-state labels and colors. Uses the Tailwind amber/emerald/red palette rather than theme colors: these are generic 'how did it run' signals, independent of branding. */
 const STATUS: Record<GraphNode['status'], { text: MessageKey; tone: string }> = {
   idle: { text: 'wf.stIdle', tone: 'text-muted-foreground' },
   running: { text: 'task.running', tone: 'text-amber-500' },
@@ -34,15 +32,7 @@ const STATUS: Record<GraphNode['status'], { text: MessageKey; tone: string }> = 
   failed: { text: 'task.failed', tone: 'text-red-500' },
 };
 
-/**
- * 节点检查面板。功能 1（看输出）和功能 2（问 AI）都落在这里。
- *
- * 三个 tab 的顺序是有意的：参数 → 输出 → 问 AI，
- * 正好是「我设了什么 → 它跑出了什么 → 这跟我想的不一样，帮我看看」这条路径。
- *
- * AI 会话由这个面板自己持有，切到别的节点就重置——
- * 问「这个参数为什么这么设」时，上一个节点的上下文留着只会误导。
- */
+/** Node inspector panel, hosting both viewing outputs and asking AI. Tab order is intentional: params -> outputs -> AI, matching 'what I set -> what it produced -> help me look'. The AI session is owned by this panel and resets when switching nodes, since the previous node's context would only mislead. */
 export function NodeInspector({
   node,
   nodes,
@@ -67,38 +57,31 @@ export function NodeInspector({
   node: GraphNode;
   nodes: GraphNode[];
   edges: GraphEdge[];
-  /** 循环框：进 AI 上下文（与整图助手同会话，节点级提问也能提议进环） */
+  /** Loop frame: enters AI context (same session as the graph assistant, so node-level prompts can also propose loop entry) */
   frames?: GraphFrame[];
   presetLabel: string;
   running: boolean;
-  /** 本节点的提交还在等会话回执（冷启动/图更新）：按钮转圈并禁点，
-   * 与画布节点上的运行入口同一份反馈 */
+  /** This node's submit is still waiting for a session receipt (cold start / graph update): button spins and is disabled, same feedback as the run entry on the canvas node */
   submitting?: boolean;
   confirmBeforeApply: boolean;
-  /**
-   * 开在哪一页。它由外面持有，而不是这里自己存一份再跟着 prop 同步——
-   * 同一个东西两处各存一份，就会出现「点节点上的问 AI，面板却停在参数页」这种事。
-   */
+  /** Which tab is open. Held by the parent rather than stored here and synced from a prop — two copies would make 'click ask-AI on the node but the panel stays on params' possible. */
   tab: Tab;
-  /** 常驻会话 id：输出页的 preview（lane 分页 + 拷贝）打这个会话；空 = 尚无会话 */
+  /** Resident session id: the output page's preview (lane paging + copy) targets this session; empty = no session yet */
   sessionId?: string;
   onClose: () => void;
   onRun: (nodeId: string) => void;
-  /**
-   * 改参数。给的是下标而不是参数名——
-   * traj_filter 那两个 drop_if 同名，按名字改会一次改掉两个。
-   */
+  /** Update a param by index rather than name — traj_filter has two drop_if params with the same name, and a name-based update would change both. */
   onParamChange: (nodeId: string, index: number, value: string) => void;
-  /** AI 提议被应用时上报。面板自己不改图 */
+  /** Reports an applied AI proposal. The panel does not modify the graph itself */
   onAction: (a: AiAction) => void;
   onTabChange: (t: Tab) => void;
-  /** 改自定义组件名。空串 = 清除，显示回落类型默认名 */
+  /** Rename the custom component. Empty string = clear, falling back to the default type name */
   onRename: (nodeId: string, name: string) => void;
-  /** 会话锚点（wf-<flowId>）：与整图助手同一会话同一列，节点级与整图级上下文互通 */
+  /** Session anchor (wf-<flowId>): same session and column as the graph assistant, so node-level and graph-level context interoperate */
   baseConv: string;
-  /** 当前模型 id（'' = 无可用模型，发送回落离线剧本）；与整图助手共用一列 */
+  /** Current model id ('' = no model available, send falls back to the offline script); shared column with the graph assistant */
   model: string;
-  /** MS 默认模型的会话令牌（随回合提交鉴权）；models.json 条目不传 */
+  /** Session token for the MS default model (submitted per turn for auth); not passed for models.json entries */
   apiKey?: string;
 }) {
   const def = nodeDefOf(node) ?? NODE_TYPES[node.type];
@@ -107,14 +90,10 @@ export function NodeInspector({
   const active: Tab = tab === 'structure' && node.type !== 'model' ? 'params' : tab;
 
   const [draft, setDraft] = useState('');
-  /* 输出预览的大窗：内容与内嵌版同一个组件，只是舞台更大 */
+  /* Large output preview window: same component as the inline version, just a bigger stage */
   const [previewOpen, setPreviewOpen] = useState(false);
 
-  /*
-   * 引擎式会话（与整图抽屉同一 hook 同一列）：回合由 server 引擎执行，
-   * 节点级上下文经 ctx().node 点名。面板自己持会话内消息 state，切节点重置
-   * ——问「这个参数为什么这么设」时，上一个节点的上下文留着只会误导。
-   */
+  /* Engine-backed session (same hook and column as the graph drawer): turns are executed by the server engine, node context is named via ctx().node. The panel owns the message state and resets it on node switch. */
   const { messages, setMessages, streaming, send, stop, approvals, engineAlways, setEngineAlways, resolveEngineApproval } =
     useFlowAiChat({
       baseConv,
@@ -127,7 +106,7 @@ export function NodeInspector({
       onAction,
     });
 
-  // 换节点才重开会话。只认 node.id：拖动节点位置、切 tab 都不该把对话清掉
+  // Only reopen the session when node.id changes: dragging or switching tabs should not clear the conversation
   useEffect(() => {
     setMessages([nodeIntro(node, { node, nodes, edges, presetLabel, running }, t)]);
     setDraft('');
@@ -135,10 +114,7 @@ export function NodeInspector({
   }, [node.id]);
 
   const params = paramsOf(node);
-  /*
-   * 分区渲染：带 group 的连续参数聚成一节、共用一个小标题。
-   * 分区本身是定义在节点类型上的（主链 / 旋钮 / 观察），这里只负责把它画出来。
-   */
+  /* Grouped rendering: consecutive params with a group form a section with one heading. Groups are defined on the node type (main chain / knobs / observation); this only renders them. */
   const sections: { name: MessageKey | ''; items: { p: (typeof params)[number]; i: number }[] }[] = [];
   params.forEach((p, i) => {
     const name = p.group ?? '';
@@ -182,7 +158,7 @@ export function NodeInspector({
       'bg-background border-border flex h-full flex-none flex-col border-s',
       active === 'structure' ? 'w-[560px] max-w-[65vw]' : 'w-87',
     )}>
-      {/* 头部：节点是谁 + 现在什么状态 */}
+      {/* Header: who the node is + its current status */}
       <div className="border-border/60 border-b px-3 pt-3 pb-2.5">
         <div className="flex items-center gap-2">
           <span
@@ -201,14 +177,11 @@ export function NodeInspector({
 
         <div className="mt-2 flex items-center gap-2">
           <span className={cn('inline-flex items-center gap-1.5 text-xs', status.tone)}>
-            {/* bg-current：点跟着文字同色，状态色只写一处 */}
+            {/* bg-current: the dot takes the text color, so the status color is defined in one place */}
             <span className="size-1.5 rounded-full bg-current" />
             {t(status.text)}
           </span>
-          {/*
-            所有节点都能单独跑。声明式节点（模型、优化器）跑一次的意思是
-            「把它准备好」——加载权重、把生效配置定下来，这也是有输出可看的。
-          */}
+          {/* Every node can run on its own. Running a declarative node (model, optimizer) means 'prepare it': load weights and settle the effective config, which also has output to show. */}
           <Hint
             title={
               def.runnable
@@ -242,7 +215,7 @@ export function NodeInspector({
 
       {active === 'params' && (
         <div className="min-h-0 flex-1 overflow-auto px-3 pt-3 pb-4">
-          {/* 自定义组件名：无参数的声明式节点也要能改，所以放在两分支之前 */}
+          {/* Custom component name: must be editable even for parameterless declarative nodes, hence before the two branches */}
           <label className="mb-3.5 block">
             <span className="text-muted-foreground mb-1 block text-xs">{t('wf.nodeName')}</span>
             <Input
@@ -268,16 +241,14 @@ export function NodeInspector({
                     <label key={`${p.label}-${i}`} className="block">
                       <span className="text-muted-foreground mb-1 block text-xs">{p.label}</span>
                       {p.ptype === 'dict' || p.ptype === 'list' ? (
-                        /* JSON 参数（编码配置、生成配置这类）给多行编辑：
-                         * 单行输入框里改 JSON 是反人类操作，system 定制也走这里 */
+                        /* JSON params (encoding config, generation config, etc.) get a multi-line editor: editing JSON in a single-line input is hostile, and system customization goes here too */
                         <Textarea
                           className="min-h-[64px] resize-y font-mono text-[11.5px]"
                           value={p.value}
                           onChange={(e) => onParamChange(node.id, i, e.target.value)}
                         />
                       ) : p.options?.length ? (
-                        /* registry 声明了枚举的参数（数据格式、损失 kind、估计器…）给下拉：
-                         * 手敲字面量既容易拼错，也看不出有哪些合法值 */
+                        /* Params with a registry enum (data format, loss kind, estimator, ...) get a dropdown: typing literals is error-prone and hides the valid values */
                         <Select
                           value={p.value}
                           onValueChange={(v) => onParamChange(node.id, i, v)}
@@ -323,11 +294,7 @@ export function NodeInspector({
               <Loader2 className="size-3.5 animate-spin" /> {t('wf.runningOutput')}
             </div>
           )}
-          {/* 输出的真相源是会话 preview 通道，不是节点灯：会话恢复（刷新/
-             重进）后 nodesDone 只含最近一次 run 的节点，其余灯回到 idle，
-             拿灯当门槛会把恢复会话里明明可物化的输出挡成「还没跑过」。
-             放行 idle（含 failed）交给 preview 自己回答——没跑过/没产出
-             的节点 preview 报错，面板原样显示错误。 */}
+          {/* The source of truth for output is the session preview channel, not the node light: after a session is restored (refresh/re-enter), nodesDone only contains the latest run's nodes and the other lights go back to idle, so gating on the light would block perfectly materializable outputs in a restored session as 'never run'. Let idle (including failed) through and let preview answer: nodes that never ran or produced nothing make preview error, and the panel shows the error as is. */}
           {node.status !== 'running' && !sessionId && (
             <EmptyHint>{t('wf.noOutputHint')}</EmptyHint>
           )}
@@ -357,7 +324,7 @@ export function NodeInspector({
             suggestions={suggestionsFor(node.type).map((s) => t(s))}
             placeholder={t('wf.aiPlaceholder', { label: nodeDisplayName(node, def, t) })}
           />
-          {/* 引擎回合挂起的审批（flow_control 等）：决定后引擎恢复回合 */}
+          {/* Approval a pending engine turn waits on (flow_control etc.): the engine resumes the turn once decided */}
           {approvals.map((a) => (
             <EngineApprovalCard
               key={a.id}
@@ -383,12 +350,12 @@ export function NodeInspector({
   );
 }
 
-/** 空状态就一行字。这里的空是「还没到时候」，不值得画一张插图去强调 */
+/** Empty state is one line of text: 'not yet' does not deserve an illustration */
 function EmptyHint({ children }: { children: React.ReactNode }) {
   return <div className="text-muted-foreground py-6 text-center text-xs">{children}</div>;
 }
 
-/** 按节点类型给几个像样的追问。问不出问题的时候，这几个按钮就是入口 */
+/** A few decent follow-up prompts per node type; when the user has no question, these buttons are the entry point */
 function suggestionsFor(type: string): MessageKey[] {
   if (type === 'train_step') return ['wf.sugOom', 'wf.sugSlow', 'wf.sugLr'];
   if (type === 'streaming_driver') return ['wf.sugStaleness', 'wf.sugRewardWire', 'wf.sugBatchFill'];

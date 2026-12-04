@@ -1,31 +1,28 @@
-/**
- * System 提示词库：对话页的基础 system 与「研究」胶囊的 system 都从这里取。
- *
- * 状态本体存在全局设置里（Settings.systemPrompts，机器侧 ~/.trainbench/trainbench-settings.json），
- * 本文件只提供类型、两条预设和纯函数——不再自带存储。
- */
+// Copyright (c) ModelScope Contributors. All rights reserved.
+
+/** System prompt library: source of both the chat page's base system prompt and the 'Research' capsule's system prompt. The state lives in global settings (Settings.systemPrompts, ~/.trainbench/trainbench-settings.json on the machine side); this file only provides types, two presets and pure functions, with no storage of its own. */
 
 import type { MessageKey } from '@/i18n';
 
-/** 一条命名的 system 提示词 */
+/** A named system prompt */
 export interface SystemPrompt {
   id: string;
   name: string;
-  /** 出厂预设的展示名翻译 key；用户自建条目没有，展示时回落 name 原文 */
+  /** i18n key of a factory preset's display name; user-created entries lack it and fall back to the raw name */
   nameKey?: MessageKey;
   text: string;
 }
 
-/** 库 + 绑定的完整状态 */
+/** Full state: library + bindings */
 export interface SystemPromptsState {
   prompts: SystemPrompt[];
-  /** 普通对话注入的 prompt id */
+  /** Prompt id injected into normal chat */
   baseId: string;
-  /** 「研究」胶囊开启后注入的 prompt id */
+  /** Prompt id injected when the 'Research' capsule is on */
   researchId: string;
 }
 
-/** 预设：最简单的通用助手 */
+/** Preset: the simplest general-purpose assistant */
 const DEFAULT_PROMPT: SystemPrompt = {
   id: 'default',
   name: '通用',
@@ -33,7 +30,7 @@ const DEFAULT_PROMPT: SystemPrompt = {
   text: 'You are a helpful assistant.',
 };
 
-/** 预设：Research 协助（英文；研究胶囊的默认绑定） */
+/** Preset: Research assistant (English; default binding of the Research capsule) */
 const RESEARCH_PROMPT: SystemPrompt = {
   id: 'research',
   name: 'Auto Research',
@@ -53,19 +50,13 @@ const RESEARCH_PROMPT: SystemPrompt = {
   ].join('\n'),
 };
 
-/** 旧预设 id：Research 预设改名（'auto-research' → 'research'）前的历史值 */
+/** Legacy preset id: historical value from before the Research preset was renamed ('auto-research' -> 'research') */
 const LEGACY_RESEARCH_PROMPT_ID = 'auto-research';
 
-/** default 预设改名（'通用助手' → '通用'）前的旧显示名：仍是出厂原名的历史副本据此升级 */
+/** Old display name of the default preset from before its rename (general-purpose assistant -> general): historical copies still on the original factory name are upgraded by it */
 const LEGACY_DEFAULT_PROMPT_NAME = '通用助手';
 
-/*
- * 改名前落盘的旧预设副本：旧 id 直命中，或已是新 id 但正文仍是历史文案
- * （早期迁移只换过 id）——两个正文形态都算：auto-research 时代原文、以及
- * 那轮只换 id 时保留的 'You are a Research assistant' 原文。命中即整体
- * 替换为出厂形态（name + text 一起对齐 Auto Research），用户改过的正文
- * 不含特征、天然保留。
- */
+/* Old preset copies persisted before the rename: matched by the old id directly, or already on the new id but still with the historical text (an early migration only swapped the id). Both text forms count: the auto-research era original, and the 'You are a Research assistant' text kept when only the id was swapped. A match is replaced as a whole with the factory form (name + text aligned to Auto Research); user-edited text lacks these markers and is naturally preserved. */
 function isLegacyResearchCopy(p: SystemPrompt): boolean {
   return (
     p.id === LEGACY_RESEARCH_PROMPT_ID ||
@@ -74,13 +65,13 @@ function isLegacyResearchCopy(p: SystemPrompt): boolean {
   );
 }
 
-/** 预设改名迁移：旧副本条目对齐当前出厂形态（自建条目不受影响），两个绑定同步归一 */
+/** Preset rename migration: align old copies with the current factory form (user-created entries are unaffected) and normalize both bindings */
 export function migrateSystemPrompts(state: SystemPromptsState): SystemPromptsState {
   return {
     ...state,
     prompts: state.prompts.map((p) => {
       if (isLegacyResearchCopy(p)) return { ...RESEARCH_PROMPT };
-      /* default 预设改名：仍是出厂原名的历史副本升级显示名，用户自改过的名字保留 */
+      /* default preset rename: upgrade the display name of historical copies still on the original factory name; user-edited names are kept */
       if (p.id === DEFAULT_PROMPT.id && p.name === LEGACY_DEFAULT_PROMPT_NAME) {
         return { ...p, name: DEFAULT_PROMPT.name };
       }
@@ -92,14 +83,14 @@ export function migrateSystemPrompts(state: SystemPromptsState): SystemPromptsSt
   };
 }
 
-/** 出厂状态：两条预设 + 默认绑定 */
+/** Factory state: two presets + default bindings */
 export const PRESET_SYSTEM_PROMPTS: SystemPromptsState = {
   prompts: [DEFAULT_PROMPT, RESEARCH_PROMPT],
   baseId: DEFAULT_PROMPT.id,
   researchId: RESEARCH_PROMPT.id,
 };
 
-/** send() 的消费面：从状态解出两个模式的 prompt 文本（空文本解析为空串 = 不注入）。 */
+/** Consumed by send(): resolves the prompt text for both modes from state (empty text resolves to an empty string = no injection). */
 export function resolvePersona(state: SystemPromptsState): { base: string; research: string } {
   return {
     base: state.prompts.find((p) => p.id === state.baseId)?.text ?? '',
@@ -107,7 +98,7 @@ export function resolvePersona(state: SystemPromptsState): { base: string; resea
   };
 }
 
-/** 生成不与现有条目撞车的新 id（新增 prompt 用）。 */
+/** Generate a new id that does not collide with existing entries (for adding a prompt). */
 export function newPromptId(prompts: SystemPrompt[]): string {
   let i = prompts.length + 1;
   while (prompts.some((p) => p.id === `custom-${i}`)) i++;

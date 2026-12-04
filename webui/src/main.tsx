@@ -1,3 +1,5 @@
+// Copyright (c) ModelScope Contributors. All rights reserved.
+
 import React from 'react';
 import ReactDOM from 'react-dom/client';
 import { RouterProvider } from 'react-router-dom';
@@ -10,27 +12,16 @@ import { TokenIntroDialog } from '@/components/TokenIntroDialog';
 import { TourDialog } from '@/components/TourDialog';
 import './index.css';
 
-/* 对话历史服务端镜像：boot 拉一次（补缺）+ 后续写穿透（防抖推送） */
+/* Server-side mirror of chat history: fetched once at boot (fills gaps) + write-through afterwards (debounced push) */
 
 ReactDOM.createRoot(document.getElementById('root')!).render(
   <React.StrictMode>
-    {/*
-      delayDuration 给 400ms。shadcn 默认是 0，鼠标扫过工具栏就会连着弹几个气泡 ，
-      而这个界面的图标按钮排得很密。放在最外层是因为提示要跨路由用，
-      每个页面各包一个 Provider 的话延迟就各是各的。
-    */}
+    {/* delayDuration is 400ms. shadcn defaults to 0, so sweeping the mouse across the toolbar pops several bubbles in a row, and this UI's icon buttons are dense. Placed at the outermost level because tooltips span routes; wrapping each page in its own Provider would give each a separate delay. */}
     <TooltipProvider delayDuration={400}>
-      {/*
-        偏好设置包在路由外：tips 条在外壳上，开关在设置页里，两边都要读到；
-        语言偏好同源（i18n 的 LocaleProvider 读 Settings，包在它内侧）。
-        SettingsProvider 自己 boot 拉启动模式（展览/本地），探明前不渲染壳。
-      */}
+      {/* Preferences wrap the router: the tips bar lives in the shell while its toggle is in settings, both must read it. Language preference is same-source (i18n's LocaleProvider reads Settings, wrapped inside it). SettingsProvider boots the launch mode (demo/local) itself and doesn't render the shell until it is known. */}
       <SettingsProvider>
         <LocaleProvider>
-          {/*
-            首次进入的引导按模式分流：本地模式走四步导览（可跳过）；展览模式
-            没有导览，token 为空时弹令牌引导（可跳过）。
-          */}
+          {/* First-visit onboarding splits by mode: local mode gets a four-step tour (skippable); demo mode has no tour and shows a token intro when the token is empty (skippable). */}
           <TourDialog />
           <TokenIntroDialog />
           <RouterProvider router={router} />

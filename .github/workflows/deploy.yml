@@ -1,3 +1,4 @@
+# Copyright (c) ModelScope Contributors. All rights reserved.
 name: Deploy to host
 
 # Push-to-deploy for the hosted TrainBench (expo mode). TrainBench is one program —

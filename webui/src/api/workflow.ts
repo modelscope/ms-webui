@@ -1,17 +1,11 @@
-/**
- * 编排页常驻会话的 TrainBench 后端客户端。
- *
- * 后端是 vite dev server 的会话管理器（见 vite.config.ts）：一 workflow key
- * 对应一个常驻 `python -m swift.dev.webui.session` 子进程，模型/数据集/
- * 采样器/iterator 常驻其中。画布把「节点+边+参数」如实序列化成声明发过去；
- * 节点灯由事件流（真实调用前后）驱动。停止（DELETE）只停本次图调用；
- * release 才终止 source 并关闭资源。
- */
+// Copyright (c) ModelScope Contributors. All rights reserved.
+
+/** TrainBench backend client for the orchestrator page's persistent sessions. The backend is the session manager in the vite dev server (see vite.config.ts): one workflow key maps to one persistent `python -m swift.dev.webui.session` subprocess holding the model/dataset/sampler/iterator. The canvas serializes nodes + edges + params into a declaration; node lights are driven by the event stream (around real calls). Stop (DELETE) only stops the current graph call; release terminates the source and closes resources. */
 
 import { apiBase } from './base';
 import { tStatic } from '../i18n/static';
 
-/** 画布节点的序列化形态（GraphNode 的 params 数组在这里转成 dict） */
+/** Serialized shape of a canvas node (GraphNode's params array is turned into a dict here) */
 export interface WorkflowNodeDecl {
   id: string;
   type: string;
@@ -28,7 +22,7 @@ export interface WorkflowEdgeDecl {
   slot?: string;
 }
 
-/** 训练帧声明：成员、feedback 边、预算 owner */
+/** Training frame declaration: members, feedback edges, budget owner */
 export interface WorkflowFrameDecl {
   id: string;
   name?: string;
@@ -39,30 +33,30 @@ export interface WorkflowFrameDecl {
   budget_owner?: string;
 }
 
-/** 资源页声明：本机选卡（卡号）、集群（地址 + 总卡数）或 remote（twinkle-server 端点） */
+/** Resource declaration: local GPU selection (card ids), cluster (address + total GPU count), or remote (twinkle-server endpoint) */
 export interface WorkflowResourceDecl {
   mode: 'local' | 'cluster' | 'remote';
   cards?: number[];
   cluster_address?: string;
   cluster_gpus?: number;
-  /** remote：twinkle-server 地址（图会话 bootstrap 时 init_twinkle_client 用） */
+  /** remote: twinkle-server address (used by init_twinkle_client when the graph session bootstraps) */
   server_url?: string;
-  /** remote：server 的 api key；空/无鉴权时可不带 */
+  /** remote: server api key; may be omitted when empty / no auth */
   server_api_key?: string;
 }
 
-/** 会话状态机（session.py 的 STATES） */
+/** Session state machine (STATES in session.py) */
 export type WorkflowSessionState =
   | 'idle' | 'queued' | 'running' | 'pausing' | 'paused' | 'stopping' | 'stopped' | 'failed'
   | 'reset_required' | 'releasing' | 'released' | 'lost';
 
-/** 常驻会话的公开形态（GET /api/workflow/:id 的 session 字段镜像） */
+/** Public shape of a persistent session (mirror of the session field in GET /api/workflow/:id) */
 export interface WorkflowSessionInfo {
   id: string;
   key: string;
   state: WorkflowSessionState;
   startedAt: string;
-  /** node 事件推进的已完成节点（真实调用，非日志猜测） */
+  /** Completed nodes advanced by node events (real calls, not inferred from logs) */
   nodesDone: string[];
   nodesRunning: string[];
   nodesFailed: string[];
@@ -74,11 +68,11 @@ export interface WorkflowSessionInfo {
   command_seq?: number;
   lastRun?: { target?: string; mode: string };
   eventCount?: number;
-  /** 最近一次提交生效的资源声明：页面回到实验时资源页按它回填 */
+  /** Resource declaration from the last submitted run; the resource page refills from it when returning to the experiment */
   resource?: WorkflowResourceDecl;
 }
 
-/** 一条 [workflow] 事件（node/run_begin/run_end/stop/release/reply...） */
+/** A single [workflow] event (node/run_begin/run_end/stop/release/reply...) */
 export interface WorkflowEvent {
   event: string;
   seq?: number;
@@ -172,7 +166,7 @@ export async function inspectModelStructure(
   return body as ModelStructure;
 }
 
-/** 发起一次图调用：同 workflowKey 复用常驻会话（资源不重建） */
+/** Start a graph call: the same workflowKey reuses the persistent session (resources are not rebuilt) */
 export async function startWorkflowRun(graph: {
   nodes: WorkflowNodeDecl[];
   edges: WorkflowEdgeDecl[];
@@ -197,8 +191,7 @@ export async function startWorkflowRun(graph: {
   return submission;
 }
 
-/** 预热常驻会话（只 spawn 不 run）：进编辑页就把冷启动藏在后台，首次点
- * 运行不再干等 bootstrap。失败静默忽略——运行提交会重新起会话并报真实错误。 */
+/** Warm up the persistent session (spawn only, no run): opening the editor hides the cold start in the background so the first Run click does not wait for bootstrap. Failures are silently ignored - the run submission restarts the session and reports the real error. */
 export async function prewarmWorkflowSession(graph: {
   nodes: WorkflowNodeDecl[];
   edges: WorkflowEdgeDecl[];
@@ -219,10 +212,7 @@ export async function getWorkflowSession(id: string): Promise<WorkflowSessionSna
   return res.json();
 }
 
-/**
- * 按业务 key（实验 id / 脚手架 key）查会话：编辑页切走再回来时把运行态
- * （在途运行、节点灯、停止入口）从常驻会话接回来。无会话返回 null。
- */
+/** Look up a session by business key (experiment id / scaffold key): when the editor page is left and revisited, running state (in-flight run, node lights, stop entry) is reattached from the persistent session. Returns null when there is none. */
 export async function getWorkflowSessionByKey(key: string): Promise<WorkflowSessionSnapshot | null> {
   const res = await fetch(`${apiBase()}/api/workflow?key=${encodeURIComponent(key)}`);
   if (res.status === 404) return null;
@@ -236,42 +226,42 @@ export async function getWorkflowLog(id: string): Promise<string[]> {
   return (await res.json()).lines;
 }
 
-/** 停止本次图调用：会话与常驻资源保留 */
+/** Stop the current graph call; the session and persistent resources are kept */
 export async function stopWorkflowRun(id: string): Promise<void> {
   const res = await fetch(`${apiBase()}/api/workflow/${id}`, { method: 'DELETE' });
   if (!res.ok) throw new Error(tStatic('api.stopRunFailed', { status: res.status }));
 }
 
-/** 暂停本次运行：运行中的节点完成，下一个节点边界起不再启动（回执立即） */
+/** Pause the current run: running nodes finish, nothing starts from the next node boundary (acknowledged immediately) */
 export async function pauseWorkflowRun(id: string): Promise<void> {
   const res = await fetch(`${apiBase()}/api/workflow/${id}/pause`, { method: 'POST' });
   if (!res.ok) throw new Error(tStatic('api.stopRunFailed', { status: res.status }));
 }
 
-/** 继续被暂停的运行 */
+/** Resume a paused run */
 export async function resumeWorkflowRun(id: string): Promise<void> {
   const res = await fetch(`${apiBase()}/api/workflow/${id}/resume`, { method: 'POST' });
   if (!res.ok) throw new Error(tStatic('api.stopRunFailed', { status: res.status }));
 }
 
-/** 释放常驻会话：终止 source、关闭模型/采样器/工具 */
+/** Release the persistent session: terminate the source, close model/sampler/tools */
 export async function releaseWorkflowSession(id: string): Promise<void> {
   const res = await fetch(`${apiBase()}/api/workflow/${id}/release`, { method: 'POST' });
   if (!res.ok) throw new Error(tStatic('api.releaseRunFailed', { status: res.status }));
 }
 
-/** 一条输出通道的有界摘要：列表给 total + 头部样本，标量给有界值 */
+/** Bounded summary of one output channel: total + head samples for lists, bounded value for scalars */
 export interface PreviewLaneSummary {
   total?: number;
   head?: unknown[];
   [key: string]: unknown;
 }
 
-/** preview 命令回执：三档——lane 清单 / 单 lane 摘要 / 单 lane 分页页 */
+/** Preview command result, three levels: lane list / single-lane summary / single-lane page */
 export interface PreviewReply {
   ok: boolean;
   error?: string;
-  /** 结构化失败原因：no_output = 该节点没跑过，前端换引导文案而非裸错误 */
+  /** Structured failure reason: no_output = the node never ran, the frontend shows guidance instead of a raw error */
   reason?: string;
   node?: string;
   type?: string;
@@ -284,7 +274,7 @@ export interface PreviewReply {
   value?: unknown;
 }
 
-/** 有界输出预览：分页读取是会话里唯一物化重载荷引用的通道 */
+/** Bounded output preview: paged reads are the only channel that materializes heavy payload references in the session */
 export async function previewWorkflowOutput(
   id: string,
   opts: { nodeId: string; lane?: string; offset?: number; limit?: number },
@@ -303,14 +293,14 @@ export async function previewWorkflowOutput(
   return res.json();
 }
 
-/** GraphUpgrade 的一次升级决策项：choices 未清零时不能确认运行 */
+/** One upgrade decision of a GraphUpgrade: the run cannot be confirmed while choices are unresolved */
 export interface WorkflowUpgradeChoice {
   location: string;
   reason: string;
   options: string[];
 }
 
-/** GraphUpgrade.preview 的后端结果镜像（graph.py GraphUpgrade._result） */
+/** Mirror of the backend GraphUpgrade.preview result (GraphUpgrade._result in graph.py) */
 export interface WorkflowUpgradePreview {
   original: Record<string, unknown>;
   candidate: {
@@ -327,7 +317,7 @@ export interface WorkflowUpgradePreview {
   can_confirm: boolean;
 }
 
-/** 旧图升级：后端 GraphUpgrade 只在副本上展开，确认与否由页面决定 */
+/** Legacy graph upgrade: the backend GraphUpgrade expands on a copy only; whether to confirm is up to the page */
 export async function upgradeWorkflowGraph(
   graph: Record<string, unknown>,
   selections?: Record<string, string>,

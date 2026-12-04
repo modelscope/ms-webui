@@ -1,3 +1,5 @@
+// Copyright (c) ModelScope Contributors. All rights reserved.
+
 import { forwardRef, useEffect, useRef, useState, type ComponentProps, type ReactNode } from 'react';
 import { Link, useLocation, useNavigate, useParams } from 'react-router-dom';
 import {
@@ -39,7 +41,7 @@ export interface DetailTab {
   content: ReactNode;
 }
 
-/** 一枚元信息：标签在上、值在下。取代 antd Descriptions 那种「标签：值」的表格观感 */
+/** One meta item: label above, value below. Replaces the antd Descriptions 'label: value' table look */
 export function MetaCell({ label, value }: { label: string; value: ReactNode }) {
   return (
     <div className="min-w-0">
@@ -49,7 +51,7 @@ export function MetaCell({ label, value }: { label: string; value: ReactNode }) 
   );
 }
 
-/** 元信息条：一排无边框的键值对，横向铺开 */
+/** Meta strip: a row of borderless key-value pairs laid out horizontally */
 export function MetaStrip({ children }: { children: ReactNode }) {
   return (
     <div className="border-border flex flex-wrap gap-x-9 gap-y-4 border-t pt-3.5 pb-4">
@@ -58,10 +60,7 @@ export function MetaStrip({ children }: { children: ReactNode }) {
   );
 }
 
-/**
- * 提示条。不用 antd Alert 那种带框带图标底的样式。
- * 配色取 --state-*，跟 StatusTag 同源：同一件事在标签上和提示条上不该是两个红。
- */
+/** Notice bar. Not the antd Alert boxed/icon style. Colors from --state-* like StatusTag: the same state should not be two different reds on a tag and a bar. */
 export function Notice({
   tone,
   title,
@@ -90,24 +89,7 @@ export function Notice({
   );
 }
 
-/**
- * 内容区的操作按钮。
- *
- * 原来叫 PillButton，圆角写死 999。写死就意味着换皮时它不跟着变，名字也把
- * 外观钉死了，所以改名 ActionButton，实现直接委托给 shadcn 的 Button——
- * 圆角跟着 --radius 走，这里只保留 tone 那层语义映射，页面代码不需要知道 variant 叫什么。
- *
- * 两处不能省的细节：
- *
- * 1. props 必须开放透传（...rest）而不是只列 icon/children/tone/onClick。Radix 的
- *    `<XxxTrigger asChild>` 是把开关逻辑当 props 塞给子元素的（onPointerDown、
- *    onKeyDown、aria-expanded、data-state），子元素不透传就等于把开关拆了——
- *    之前详情页的「更多」下拉点了没反应就是这个原因。
- * 2. 必须 forwardRef，理由见 ui/button.tsx 顶部那段。
- *
- * tooltip 直接做成一个 prop：这个按钮九成场合都要配一句说明，让调用方各自去拼
- * Tooltip/TooltipTrigger/TooltipContent 三层，只会把 asChild 那两个坑重新踩一遍。
- */
+/** Action button for the content area. Delegates to shadcn Button so radius follows --radius; this file only keeps the tone mapping. Two non-negotiable details: props must spread through (...rest) - Radix <XxxTrigger asChild> passes toggle logic (onPointerDown, onKeyDown, aria-expanded, data-state) as props, dropping them breaks the trigger (the detail page 'more' menu once did nothing for this reason). Must forwardRef, see the top of ui/button.tsx. tooltip is a prop: nearly every use needs a caption, and making callers assemble Tooltip/TooltipTrigger/TooltipContent re-introduces both asChild pitfalls. */
 export const ActionButton = forwardRef<
   HTMLButtonElement,
   ComponentProps<'button'> & {
@@ -121,7 +103,7 @@ export const ActionButton = forwardRef<
     <Button
       ref={ref}
       variant={variant}
-      /* 没有文字时收成正方形图标按钮，跟有文字的那些保持同一个高度 */
+      /* Without text, collapse into a square icon button matching the height of the ones with text */
       size={children ? 'default' : 'icon'}
       className={cn(tone === 'danger' && 'text-state-failed hover:text-state-failed', className)}
       {...rest}
@@ -141,11 +123,7 @@ export const ActionButton = forwardRef<
 });
 ActionButton.displayName = 'ActionButton';
 
-/**
- * Tab 条。用 shadcn 的 Tabs 只取它的 TabsList——内容不放在 TabsContent 里，
- * 因为切 Tab 是走路由的（刷新后能停在同一个 Tab），内容由外层按当前路由渲染。
- * 这样做还能白拿 Radix 的左右键导航。
- */
+/** Tab strip. Takes only TabsList from shadcn Tabs - content is not in TabsContent because switching tabs goes through routing (survives refresh); the outer layer renders content by the current route. Free left/right arrow navigation from Radix. */
 export function TabStrip({
   tabs,
   activeKey,
@@ -168,10 +146,7 @@ export function TabStrip({
   );
 }
 
-/**
- * 任务详情外壳：返回、状态、元信息、操作、Tab 切换都在这里，
- * 各模块只负责提供 Tab 内容。切 Tab 走路由，刷新后停在同一个 Tab。
- */
+/** Task detail shell: back, status, meta, actions and tab switching; modules only provide tab content. Tab switching goes through routing and survives refresh. */
 export function TaskDetailShell({
   module,
   tasks,
@@ -190,24 +165,21 @@ export function TaskDetailShell({
   tasks: TaskItem[];
   tabs: DetailTab[];
   activeTab: string;
-  /** 模块特有的元信息格 */
+  /** Module-specific meta cells */
   extraMeta?: ReactNode;
-  /** 模块特有的操作按钮，放在通用操作左侧 */
+  /** Module-specific action buttons, placed left of the generic actions */
   actions?: ReactNode;
-  /** 手动刷新回调（立即拉一帧）；不传则不渲染刷新按钮 */
+  /** Manual refresh callback (fetch a frame now); omit to hide the refresh button */
   onRefresh?: () => Promise<void>;
-  /** 重命名当前任务的回调；不传则不渲染重命名菜单项 */
+  /** Rename-current-task callback; omit to hide the rename menu item */
   onRename?: (id: string, name: string) => Promise<void>;
-  /** 停止当前任务的回调；不传则不渲染停止按钮 */
+  /** Stop-current-task callback; omit to hide the stop button */
   onStop?: (id: string) => Promise<void>;
-  /** 停止按钮的说明文案；不传用默认的「SIGTERM 优雅关停」（模块间停止语义不同，如研究页只断关联不杀进程） */
+  /** Stop button tooltip; defaults to the SIGTERM graceful-shutdown text (stop semantics differ per module, e.g. the research page only unlinks without killing the process) */
   stopTooltip?: string;
-  /** 页面 AI 助手入口（打开各页挂的 PageAssistant）；不传不显示按钮 */
+  /** Page AI assistant entry (opens each page's PageAssistant); omit to hide the button */
   onAssistant?: () => void;
-  /**
-   * 从断点续跑的回调；不传不显示按钮。页面自己决定何时可续（失败/被停
-   * 且有 checkpoint）——shell 只负责呈现，语义判断留在模块侧。
-   */
+  /** Resume-from-checkpoint callback; omit to hide the button. The page decides when resuming is possible (failed/stopped with a checkpoint) - the shell only presents it. */
   onResume?: (id: string) => Promise<void>;
 }) {
   const { id } = useParams();
@@ -216,20 +188,13 @@ export function TaskDetailShell({
   const [renaming, setRenaming] = useState<RenameTarget | null>(null);
   const task = tasks.find((task) => task.id === id);
 
-  /*
-   * 列表行入口带 #<tab> 锚跳进来（taskLogPath 的 /log#log、train 指标入口
-   * #metrics、研究事件流 #events）：面板就绪后滚到对应 Tab 内容区，不落在
-   * 页面顶部的任务头上。锚点落点由下方面板容器 id={tab.key} 提供（tab.key
-   * 与 hash 段同名）。scrolledRef 保证只滚一次——tasks 2s 轮询换引用会让本
-   * effect 重跑，守卫拦住；用户手动上滚后也不被拉回。TabStrip 切换走
-   * navigate 会自然清掉 hash。
-   */
+  /* List rows link in with a #<tab> anchor (taskLogPath's /log#log, train metrics #metrics, research events #events): once the panel is ready, scroll to the tab's content area instead of the page-top task header. The anchor target is the panel container below with id={tab.key}. scrolledRef guarantees a single scroll - the 2s tasks poll changes the ref and re-runs this effect, the guard holds, and a manual scroll-up is not yanked back. TabStrip switches via navigate, which clears the hash. */
   const { hash } = useLocation();
   const scrolledRef = useRef(false);
   useEffect(() => {
     if (!hash || scrolledRef.current) return;
     const el = document.getElementById(hash.slice(1));
-    if (!el) return; /* 面板未就绪（首帧空 tabs）：不标记，等 tasks 到位后重跑 */
+    if (!el) return; /* Panel not ready (empty tabs on first frame): do not mark, re-run once tasks arrive */
     scrolledRef.current = true;
     el.scrollIntoView({ behavior: 'smooth', block: 'start' });
   }, [hash, tasks]);
@@ -254,7 +219,7 @@ export function TaskDetailShell({
         wide
         size="md"
         title={
-          /* 标题可点改名 + 常显铅笔 logo（hover 变亮）；详情页没有行歧义，单击即弹窗 */
+          /* Clickable title rename + always-visible pencil (brightens on hover); no row ambiguity on detail pages, single click opens the dialog */
           <span
             className="inline-flex cursor-pointer items-center gap-1.5"
             title={onRename && id ? t('task.rename') : undefined}
@@ -294,7 +259,7 @@ export function TaskDetailShell({
                 }}
               />
             )}
-            {/* 从断点续跑：页面判断可续（失败/被停且有 checkpoint）才传 onResume */}
+            {/* Resume from checkpoint: onResume is passed only when the page deems the task resumable (failed/stopped with a checkpoint) */}
             {onResume && id && task.status !== 'RUNNING' && (
               <ActionButton
                 tone="primary"
@@ -319,20 +284,14 @@ export function TaskDetailShell({
                 {t('task.stop')}
               </ActionButton>
             )}
-            {/*
-             * 模块无新建页（research 由对话页发起，无表单可预填）时整颗按钮隐藏，
-             * 免得点开一个空菜单。重命名走标题旁铅笔，不占菜单项。
-             */}
+            {/* Hide the button entirely when the module has no new page (research is started from the chat page, no form to prefill), so no empty menu opens. Rename goes through the pencil by the title, not a menu item. */}
             {module.hasNew && (
             <DropdownMenu>
               <DropdownMenuTrigger asChild>
                 <ActionButton icon={<MoreHorizontal />} />
               </DropdownMenuTrigger>
               <DropdownMenuContent align="end">
-                {/*
-                 * 以此为模板新建：带来源 id 跳新建页；hasNew 模块的新建页解析
-                 * ?from= 预填，无新建页的模块整项隐藏（research 不显示）。
-                 */}
+                {/* New from this template: go to the new page with the source id; the new page of hasNew modules parses ?from= to prefill. Hidden for modules without a new page (research is not shown). */}
                 {module.hasNew && (
                 <DropdownMenuItem
                   onClick={() => navigate(`${module.path}/new?from=${encodeURIComponent(task.id)}`)}
@@ -354,10 +313,10 @@ export function TaskDetailShell({
           </Notice>
         )}
 
-        {/* 元信息条：取代 Descriptions */}
+        {/* Metadata bar: replaces Descriptions */}
         <MetaStrip>
           <MetaCell
-            /* 脚本模块的 model 位存的是工作空间路径，「模型 / 来源」名不副实 */
+            /* Script modules store a workspace path in the model slot, so 'model / source' would be a misnomer */
             label={module.key === 'scripts' ? t('sc.pathLabel') : t('task.metaModel')}
             value={task.model}
           />
@@ -377,11 +336,7 @@ export function TaskDetailShell({
           {extraMeta}
         </MetaStrip>
 
-        {/*
-         * 创建命令：把「这个任务是怎么拉起来的」还原成可直接复现的 CLI。
-         * 放在元信息条与 Tab 之间——它是任务级事实（属于哪个 Tab 都该看得到），
-         * 且 curl/Python 这类使用示例只在概览 Tab，两者不抢位置。
-         */}
+        {/* Creation command: reconstructs how the task was launched into a reproducible CLI. Placed between the metadata bar and the tabs since it is a task-level fact (visible regardless of the active tab), and usage examples like curl/Python only live in the overview tab, so they don't clash. */}
         {task.createCommand && (
           <Panel
             title={t('task.metaCommand')}
@@ -399,14 +354,11 @@ export function TaskDetailShell({
               onChange={(k) => navigate(`${module.path}/${task.id}/${k}`)}
             />
 
-            {/* 面板容器 = 各列表行入口 #<tab> 锚点的通用落点；scroll-mt 给上方
-                Tab 条（h-9 + mb-4 = 52px）留位，滚完 TabStrip 仍留在视口里 */}
+            {/* Panel container = the common landing for #<tab> anchors from list rows; scroll-mt reserves space for the tab bar above (h-9 + mb-4 = 52px) so TabStrip stays in view after scrolling */}
             <div id={current.key} className="scroll-mt-[52px]">{current.content}</div>
           </>
         ) : (
-          /* 调用方数据未就绪时会传空 tabs（研究会话详情在 session 拉到前的
-           * 首帧）：此时 current 是 undefined，直接读 .key 会把整页炸成
-           * react-router 的默认错误页且不再自愈——占位一拍等数据到位。 */
+          /* Callers with data not yet ready pass empty tabs (research session detail on the first frame before session loads): current is undefined and reading .key would blow the page into react-router's default error page with no self-recovery - render a placeholder until data arrives. */
           <div className="text-muted-foreground py-16 text-center text-sm">{t('shell.tabsPending')}</div>
         )}
       </Column>
@@ -423,7 +375,7 @@ export function TaskDetailShell({
   );
 }
 
-/** 详情页里的内容块。细边框 + 无阴影，取代到处都是的 antd Card */
+/** Content block on detail pages. Thin border, no shadow; replaces antd Card everywhere */
 export function Panel({
   title,
   hint,
@@ -432,7 +384,7 @@ export function Panel({
   padded = true,
 }: {
   title?: ReactNode;
-  /** 标题旁的问号悬浮说明（语义同 Field.hint：写「为什么」，不重复标题已经说过的话） */
+  /** Question-mark tooltip next to a title (same semantics as Field.hint: say why, do not repeat the title) */
   hint?: ReactNode;
   extra?: ReactNode;
   children: ReactNode;
@@ -463,7 +415,7 @@ export function Panel({
   );
 }
 
-/** 一枚大数字指标。取代 antd Card + Statistic 的组合 */
+/** One big-number metric. Replaces the antd Card + Statistic combo */
 export function StatCell({
   label,
   value,
@@ -478,7 +430,7 @@ export function StatCell({
   const body = (
     <div className="border-border min-w-0 flex-1 rounded-lg border px-4 py-3">
       <div className="text-muted-foreground mb-1 text-xs">{label}</div>
-      {/* tabular：指标是会跳的，数字不等宽整个卡片宽度会跟着抖 */}
+      {/* tabular: metrics fluctuate and non-fixed-width digits make the whole card width jitter */}
       <div className="text-foreground tabular text-[23px] leading-7 font-semibold tracking-[-0.02em]">
         {value}
         {suffix && (
@@ -497,7 +449,7 @@ export function StatCell({
   );
 }
 
-/** 一行「已完成」式的产物条目 */
+/** One 'completed'-style artifact row */
 export function ArtifactRow({
   title,
   desc,

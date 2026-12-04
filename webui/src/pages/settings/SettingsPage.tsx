@@ -1,3 +1,5 @@
+// Copyright (c) ModelScope Contributors. All rights reserved.
+
 import { useCallback, useEffect, useState } from 'react';
 import { useLocation } from 'react-router-dom';
 import type { ReactNode } from 'react';
@@ -32,7 +34,7 @@ import {
 import { deleteModel, listModels, saveModel, type ModelConfig } from '@/api/models';
 import { ColorSchemeEditor } from './ColorSchemeEditor';
 
-/** 模型配置表单态：编辑已有模型时 id 只读（id 是主键，改名等于新增一份配置） */
+/** Model config form state: id is read-only when editing an existing model (id is the primary key; renaming means adding a new config) */
 interface Draft extends ModelConfig {
   editing: boolean;
 }
@@ -46,32 +48,19 @@ const EMPTY_DRAFT: Draft = {
   editing: false,
 };
 
-/**
- * 偏好设置。
- *
- * 走的是「一行一件事」的排法，不套表单——这些开关彼此独立，
- * 套一层表单只会多出提交按钮和校验状态两样不需要的东西。改完即生效。
- */
+/** Preferences: one row per setting with no form wrapper - the toggles are independent, and a form would only add an unneeded submit button and validation state. Changes apply immediately. */
 export function SettingsPage() {
   const { settings, update, reset, tipsDismissed, mode } = useSettings();
   const { t, locale, setLocale } = useT();
 
-  /*
-   * 侧栏 MS Token 入口带 #ms-token 锚点跳进来：滚到 ModelScope 令牌分组。
-   * hash 变化即重定位。
-   */
+  /* The sidebar MS Token entry jumps in with the #ms-token anchor: scroll to the ModelScope token group. Re-scroll on hash change. */
   const { hash } = useLocation();
   useEffect(() => {
     if (!hash) return;
     document.getElementById(hash.slice(1))?.scrollIntoView({ behavior: 'smooth', block: 'start' });
   }, [hash]);
 
-  /*
-   * hub 锁定态与实际生效值（服务端 /api/hub）：启动时设了 TRAINBENCH_HUB 的
-   * 集成部署把 hub 定死在环境里——设置页禁用开关并按 env 实际值显示
-   * （settings 里可能残留锁定前手动切过的旧值，显示以 env 为准），
-   * 即便绕过页面改文件也会被 env 覆盖。
-   */
+  /* Hub lock state and effective value (server /api/hub): deployments that set TRAINBENCH_HUB at startup pin hub in the environment - the settings page disables the toggle and shows the env value (settings may keep a stale value switched before the lock; env wins), and file edits bypassing the page are overridden by env anyway. */
   const [hubEnv, setHubEnv] = useState<{ hub?: 'ms' | 'hf'; locked: boolean }>({ locked: false });
   useEffect(() => {
     let alive = true;
@@ -86,26 +75,15 @@ export function SettingsPage() {
     };
   }, []);
 
-  /*
-   * 联网搜索的 key 不走 SettingsContext（localStorage）：key 只能存运行机器
-   * （~/.trainbench/search.json，模型配置同款铁律），这里只是它的管理界面。
-   * hasKey 只表达「配没配」，明文永远不出服务端。
-   */
+  /* The web search key does not go through SettingsContext (localStorage): keys can only live on the runtime machine (~/.trainbench/search.json, same rule as model configs); this is merely its management UI. hasKey only says whether one is configured; the plaintext never leaves the server. */
   const [hasKey, setHasKey] = useState(false);
   const [tavilyKey, setTavilyKey] = useState('');
 
-  /*
-   * 外部数据目录（机器侧 ~/.trainbench/data-roots.json，与搜索 key 同一铁律）：
-   * 登记给 agent 文件工具只读探查原始数据用的本机目录。这里只是它的管理界面。
-   */
+  /* External data directories (machine-side ~/.trainbench/data-roots.json, same rule as the search key): local directories registered for read-only exploration of raw data by agent file tools. This is merely its management UI. */
   const [dataRoots, setDataRoots] = useState<string[]>([]);
   const [rootInput, setRootInput] = useState('');
 
-  /*
-   * 模型配置（机器侧 models.json，与搜索 key 同一铁律）：对话页下拉读这里。
-   * 部署页起的本地服务由部署页自己登记/摘除（note「swift 部署」），不在此展示——
-   * 列表只出手动登记的 OpenAI 兼容连接。展览模式机器侧只读（写入服务端 403）。
-   */
+  /* Model configs (machine-side models.json, same rule as the search key): read by the chat page dropdown. Local services started by the deploy page are registered/removed there (note 'swift deploy') and not shown here - the list only shows manually registered OpenAI-compatible connections. Machine-side is read-only in expo mode (writes return 403). */
   const [models, setModels] = useState<ModelConfig[]>([]);
   const [draft, setDraft] = useState<Draft | null>(null);
   const manualModels = models.filter((m) => m.note !== 'swift 部署');
@@ -134,10 +112,7 @@ export function SettingsPage() {
     }
   };
 
-  /*
-   * System 提示词库活在全局设置里（机器侧持久）；改完即存（防抖 POST）即生效
-   * ——对话页每次发送现读。
-   */
+  /* The system prompt library lives in global settings (persisted machine-side); saved on change (debounced POST) and effective immediately - the chat page reads it on every send. */
   const sysPrompts = settings.systemPrompts;
   const persistPrompts = (next: SystemPromptsState) => update('systemPrompts', next);
   const updatePrompt = (id: string, patch: Partial<{ name: string; text: string }>) =>
@@ -224,10 +199,7 @@ export function SettingsPage() {
     }
   };
 
-  /*
-   * 展览模式的登录门：设置页承载的是本会话的偏好（内存态），须先登录才开放。
-   * 正常模式无门——单用户自用，机器侧文件就是自己的。
-   */
+  /* Expo mode login gate: the settings page holds this session's preferences (in memory) and requires login first. No gate in normal mode - single-user self-hosting, the machine-side files are the user's own. */
   return (
     <div className="pb-10">
       <PageHeader
@@ -267,10 +239,7 @@ export function SettingsPage() {
           </Row>
         </Group>
 
-        {/*
-         * System 提示词库。对话页两个形态各绑一条：普通对话（测训练效果）与
-         * 「研究」胶囊（Research 协助）。预设两条，可编辑可新增。
-         */}
+        {/* System prompt library. Each of the chat page's two modes binds one: regular chat (testing training results) and the 'Research' pill (Research assistant). Two presets, editable, extendable. */}
         <Group
           icon={<Bot size={13} />}
           title={t('settings.prompts')}
@@ -348,11 +317,7 @@ export function SettingsPage() {
           </div>
         </Group>
 
-        {/*
-         * 联网搜索组。key 存在运行机器（与模型配置同一铁律，见上面 state 注释），
-         * 所以这一组不进 SettingsContext 的 localStorage——「恢复默认」也不会动它。
-         * 展览模式整组隐藏：机器侧 key 是共享面且写入已被服务端 403。
-         */}
+        {/* Web search group. The key lives on the runtime machine (same rule as model config, see the state comment above), so this group stays out of SettingsContext's localStorage and 'restore defaults' won't touch it. Hidden entirely in demo mode: the machine-side key is shared and writes are rejected by the server with 403. */}
         {mode !== 'expo' && (
           <Group icon={<Globe size={13} />} title={t('settings.search')} desc={t('settings.searchDesc')}>
           <Row
@@ -433,17 +398,9 @@ export function SettingsPage() {
           </Group>
         )}
 
-        {/*
-         * 运行环境：任务执行器 spawn 的 python。改成设置项的原因：容器里 PATH
-         * 前排的解释器未必装了 ray/vllm/twinkle，换环境不该改代码。优先级
-         * SWIFT_PYTHON 环境变量 > 这里的值 > 服务端内置默认；每次 spawn 现读。
-         */}
+        {/* Runtime: the python spawned by the task executor. A setting because the interpreter first on PATH in a container may not have ray/vllm/twinkle; switching environments shouldn't require code changes. Priority: SWIFT_PYTHON env var > this value > server built-in default; read on every spawn. */}
         <Group icon={<Terminal size={13} />} title={t('settings.runtime')} desc={t('settings.runtimeDesc')}>
-          {/*
-           * hub 来源：任务子进程的模型/数据集下载与技能清单归属 hub（ModelScope
-           * 默认 / HuggingFace）。spawn 时现读生效，无需重启；启动时设了
-           * TRAINBENCH_HUB 则锁定展示——env 优先，设置只对无 env 的自用场景生效。
-           */}
+          {/* Hub source: model/dataset downloads for task subprocesses and skill list ownership (ModelScope default / HuggingFace). Read on spawn so it takes effect without restart; if TRAINBENCH_HUB is set at startup the display is locked: env wins, the setting only applies when there is no env. */}
           <Row
             label={t('settings.hub')}
             hint={hubEnv.locked ? t('settings.hubHintLocked') : t('settings.hubHint')}
@@ -470,12 +427,7 @@ export function SettingsPage() {
               className="w-64"
             />
           </Row>
-          {/*
-           * twinkle-server 端点：remote 训练（--mode remote）的全局默认。任务级
-           * server_base_url/server_api_key 参数优先、这里次之；留空按 hub 自动
-           * 缺省（ms→modelscope.cn/twinkle、hf→modelscope.ai/twinkle）。每次
-           * spawn 现读，改完即生效。url 填网关根（/api/v1 前缀自动补）。
-           */}
+          {/* twinkle-server endpoint: the global default for remote training (--mode remote). Task-level server_base_url/server_api_key params take priority over this; when empty it defaults by hub (ms→modelscope.cn/twinkle, hf→modelscope.ai/twinkle). Read on every spawn, takes effect immediately. Enter the gateway root (the /api/v1 prefix is added automatically). */}
           <Row label={t('settings.serverUrl')} hint={t('settings.serverUrlHint')}>
             <Input
               value={settings.serverBaseUrl ?? ''}
@@ -497,11 +449,7 @@ export function SettingsPage() {
           </Row>
         </Group>
 
-        {/*
-         * ModelScope 访问令牌（PAT）：research 对话的默认模型与 Tinker 服务的
-         * 鉴权凭据。展览模式只留本浏览器会话内存（关页即失）；本地模式存本机
-         * 设置文件。不填不影响其他能力——本地部署、自配 key 的模型照常可用。
-         */}
+        {/* ModelScope access token (PAT): auth for the research chat's default model and the Tinker service. In demo mode it lives only in this browser session's memory (lost on close); local mode stores it in the local settings file. Leaving it empty doesn't affect other capabilities: local deployments and models with their own keys keep working. */}
         <Group id="ms-token" icon={<KeyRound size={13} />} title={t('settings.msToken')}>
           <Row label={t('settings.msToken')} hint={t('settings.msTokenHint')}>
             <Input
@@ -515,11 +463,7 @@ export function SettingsPage() {
           </Row>
         </Group>
 
-        {/*
-         * HuggingFace 访问令牌：hub=hf 时下载 gated/私有模型的凭据（HF_TOKEN）。
-         * 与 MS Token 相互独立——那个管 research 对话/Tinker 的推理 API，这个
-         * 管下载通道；留空时回落 shell 里 export 的标准 HF_TOKEN。
-         */}
+        {/* HuggingFace access token: credential for downloading gated/private models when hub=hf (HF_TOKEN). Independent of the MS token: that one covers the research chat/Tinker inference API, this one the download channel; when empty it falls back to the standard HF_TOKEN exported in the shell. */}
         <Group id="hf-token" icon={<KeyRound size={13} />} title={t('settings.hfToken')}>
           <Row label={t('settings.hfToken')} hint={t('settings.hfTokenHint')}>
             <Input
@@ -533,11 +477,7 @@ export function SettingsPage() {
           </Row>
         </Group>
 
-        {/*
-         * 模型配置：手动登记的 OpenAI 兼容连接（对话页下拉的另一半来源）。
-         * 部署页起的本地服务由部署页自己登记/摘除，不在此展示；条目可能多，
-         * 分组可折叠。展览模式机器侧只读（写入已被服务端 403）。
-         */}
+        {/* Model configs: manually registered OpenAI-compatible connections (the other half of the chat page dropdown). Local services started from the deploy page are registered/removed there and not shown here; there may be many entries, so the group is collapsible. Machine-side read-only in demo mode (writes are rejected by the server with 403). */}
         <Group
           icon={<Bot size={13} />}
           title={t('md.title')}
@@ -623,7 +563,7 @@ export function SettingsPage() {
                   {m.note ? ` · ${m.note}` : ''}
                 </div>
               </div>
-              {/* 展览模式机器配置只读：编辑/删除不开放（服务端同样 403 双保险） */}
+              {/* Machine configs are read-only in demo mode: no edit/delete (the server also returns 403 as a second guard) */}
               {mode !== 'expo' && (
                 <div className="flex flex-none gap-1">
                   <Button
@@ -634,7 +574,7 @@ export function SettingsPage() {
                   >
                     <Pencil size={14} />
                   </Button>
-                  {/* window.confirm 在预览 iframe 里被沙箱禁掉（不弹窗恒 false），确认用 AlertDialog */}
+                  {/* window.confirm is disabled by the sandbox in the preview iframe (never shows, always false), so confirmations use AlertDialog */}
                   <AlertDialog>
                     <AlertDialogTrigger asChild>
                       <Button
@@ -672,10 +612,7 @@ export function SettingsPage() {
           ))}
         </Group>
 
-        {/*
-         * 对话默认参数：新建会话的滑杆初始值。会话内手调不受影响，只影响
-         * 下一次打开对话页时的起点。
-         */}
+        {/* Default chat params: initial slider values for new sessions. In-session tweaks are unaffected; this only sets the starting point the next time the chat page opens. */}
         <Group icon={<SlidersHorizontal size={13} />} title={t('settings.chatDefaults')} desc={t('settings.chatDefaultsDesc')}>
           <Row label={t('settings.temperature')} hint={t('settings.temperatureHint')}>
             <NumberInput
@@ -726,7 +663,7 @@ export function SettingsPage() {
           </Row>
         </Group>
 
-        {/* 外观：语言与主题（与侧栏/标题栏的切换器同源） */}
+        {/* Appearance: language and theme (same source as the sidebar/title bar switchers) */}
         <Group icon={<Palette size={13} />} title={t('settings.appearance')} desc={t('settings.appearanceDesc')}>
           <Row label={t('settings.language')} hint={t('settings.languageHint')}>
             <SelectInput
@@ -755,11 +692,7 @@ export function SettingsPage() {
   );
 }
 
-/**
- * 一组设置。标题 + 说明 + 若干行。id 供页内锚点直达（侧栏 MS Token 入口）。
- * collapsible：标题行可点折叠内容——条目可能多的分组（模型配置）免得把页面拉长；
- * extra：标题行右侧的小插槽（如条目计数），通常配合 collapsible 用。
- */
+/** A settings group: title + description + rows. id supports in-page anchor jumps (sidebar MS Token entry). collapsible: the title row toggles the content, keeping groups with many entries (model configs) from stretching the page; extra: a small slot right of the title row (e.g. entry count), usually paired with collapsible. */
 function Group({
   icon,
   title,
@@ -813,11 +746,7 @@ function Group({
   );
 }
 
-/**
- * 一行设置。左边名字 + 一句说明，右边控件。
- * 说明这一行是有意留出的：这些开关里有几个（尤其 AI 确认）关掉是有代价的，
- * 代价必须写在旁边，而不是等出了事再解释。
- */
+/** One settings row: name + one-line description on the left, control on the right. The description row is deliberate: several of these toggles (especially AI confirmation) have a cost when turned off, and that cost must be stated beside them rather than explained after something goes wrong. */
 function Row({ label, hint, children }: { label: string; hint?: string; children: ReactNode }) {
   return (
     <div className="border-border/60 flex items-center gap-5 border-b px-0.5 py-3.5">
@@ -832,7 +761,7 @@ function Row({ label, hint, children }: { label: string; hint?: string; children
   );
 }
 
-/** 表单里的一格：label + 说明 + 输入框，纵向紧凑排（模型配置表单用） */
+/** One form cell: label + description + input, compact vertical layout (model config form) */
 function Field({
   label,
   hint,

@@ -1,3 +1,5 @@
+// Copyright (c) ModelScope Contributors. All rights reserved.
+
 import { useEffect, useMemo, useState } from 'react';
 import { useNavigate, useSearchParams } from 'react-router-dom';
 import { Play } from 'lucide-react';
@@ -13,31 +15,25 @@ import { listScriptCandidates, listScripts, startScript } from '@/api/scripts';
 import { pushRecent } from '@/store/recent';
 import { useT } from '@/i18n';
 
-/**
- * 新建脚本任务：填工作空间内的脚本路径（文件或多文件目录，目录按约定文件名
- * 找入口：python 系 main.py / run.py / __main__.py 优先，shell/node 系
- * main.sh / run.sh / main.js / index.js 次之）。执行是后台任务：语言不限
- * （解释器按后缀分派），不限时长，日志实时可看，随时停。写新脚本走对话里的
- * agent（write_file 落工作空间后这里重跑）——贴代码/上传入口已下线。
- */
+/** New script task: a script path inside the workspace (file or multi-file directory; directories locate the entry by convention: main.py / run.py / __main__.py first for python, then main.sh / run.sh / main.js / index.js for shell/node). Runs as a background task: any language (interpreter dispatched by extension), no time limit, live logs, stoppable anytime. New scripts are written with the agent in chat (write_file to the workspace, then rerun here) - paste/upload entries have been removed. */
 export function ScriptsNewPage() {
   const { t } = useT();
   const navigate = useNavigate();
   const [searchParams] = useSearchParams();
-  /* 模板克隆入口：列表/详情「以此为模板新建」带 ?from=<任务 id> 回填 */
+  /* Template clone entry: 'New from template' on list/detail passes ?from=<task id> to prefill */
   const from = searchParams.get('from');
   const [script, setScript] = useState('');
   const [args, setArgs] = useState<string[]>([]);
   const [name, setName] = useState('');
   const [submitting, setSubmitting] = useState(false);
-  /* 路径框下拉候选：工作空间里的脚本文件（常见脚本后缀，语言不限）。加载失败留空，手填不受影响 */
+  /* Path field dropdown candidates: script files in the workspace (common script extensions, any language). Left empty on load failure; manual input is unaffected */
   const [candidates, setCandidates] = useState<string[]>([]);
 
   useEffect(() => {
     listScriptCandidates()
       .then(setCandidates)
       .catch(() => {
-        /* 候选是捷径不是白名单：拉不到就纯手填 */
+        /* Candidates are a shortcut, not a whitelist: fall back to manual input when they can't be fetched */
       });
   }, []);
 
@@ -46,16 +42,16 @@ export function ScriptsNewPage() {
     listScripts()
       .then((tasks) => {
         const t = tasks.find((x) => x.id === from);
-        if (!t) return; /* 内存任务表重启即清：静默退化为普通新建 */
+        if (!t) return; /* The in-memory task table is cleared on restart: silently falls back to a plain new task */
         setScript(t.script);
         setArgs([...t.args]);
       })
       .catch(() => {
-        /* 后端暂不可达：保持空表单 */
+        /* Backend unreachable: keep the form empty */
       });
   }, [from]);
 
-  /* 命令预览的解释器分派：与服务端 scriptCommand 同一规则（python 走 -u 无缓冲） */
+  /* Interpreter dispatch for the command preview: same rule as the server's scriptCommand (python uses -u unbuffered) */
   const commandFor = (p: string) => {
     const dot = p.lastIndexOf('.');
     const ext = dot > p.lastIndexOf('/') ? p.slice(dot).toLowerCase() : '';
@@ -80,7 +76,7 @@ export function ScriptsNewPage() {
     const scriptPath = script.trim();
     setSubmitting(true);
     try {
-      /* 显示名随任务落盘（此前只进本地最近访问，列表一直拿不到） */
+      /* Display name is persisted with the task so the list can read it */
       const id = await startScript(
         scriptPath,
         args.length ? args : undefined,

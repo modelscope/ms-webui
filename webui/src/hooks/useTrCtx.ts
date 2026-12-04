@@ -1,15 +1,12 @@
+// Copyright (c) ModelScope Contributors. All rights reserved.
+
 import { useEffect, useMemo, useState } from 'react';
 import { listModels, listMsModels } from '@/api/models';
 import { translateHistoryMessages, type PanelTrCtx } from '@/api/translate';
 import { useSettings } from '@/settings/SettingsContext';
 import { useT } from '@/i18n';
 
-/*
- * 数据面翻译上下文（useTrCtx）：研究页/脚本页没有模型选择器，取全局 AI
- * 模型记忆（MS 默认模型带会话 token，与 PageAssistant 同口径）；清单不可达
- * 时返回 null，调用方保持原文。之前逐页复制的 trModel/msModelIds 逻辑收拢
- * 到这里（详情页/列表页/脚本列表共用同一模型选择与缓存通道）。
- */
+/* Data-plane translation context (useTrCtx): the research and script pages have no model selector and use the global AI model memory (the MS default model with session token, same as PageAssistant); returns null when the list is unreachable and callers keep the original text. Consolidates the per-page trModel/msModelIds logic (detail/list/script-list pages share the same model choice and cache channel). */
 export function useTrCtx(): PanelTrCtx | null {
   const { locale } = useT();
   const { settings } = useSettings();
@@ -26,7 +23,7 @@ export function useTrCtx(): PanelTrCtx | null {
         setMsModelIds(new Set((ms?.models ?? []).map((m) => m.model)));
         setTrModel(settings.aiModel || ms?.default || configs[0]?.id || '');
       } catch {
-        /* 模型清单不可达：无翻译面，显示原文 */
+        /* Model list unreachable: no translation context, show raw text */
       }
     })();
   }, [msToken, settings.aiModel]);
@@ -36,11 +33,7 @@ export function useTrCtx(): PanelTrCtx | null {
   }, [locale, trModel, msModelIds, msToken]);
 }
 
-/**
- * 批量文本翻译 pass（useTrMap）：原文去重集送翻（协议内部分批、同语言跳过、
- * 缓存全站共享），返回 原文->译文 Map——未翻/失败/同语言的原文不在 map 里，
- * 调用方用 map.get(原文) ?? 原文 回落。texts 引用变化不重跑，内容变化才重跑。
- */
+/** Batch text translation pass (useTrMap): sends the deduplicated source set for translation (batched inside the protocol, same-language skipped, cache shared site-wide) and returns a source->translation Map — untranslated/failed/same-language sources are absent, so callers fall back with map.get(src) ?? src. Reruns on content change, not on reference change. */
 export function useTrMap(texts: string[], trCtx: PanelTrCtx | null): Map<string, string> {
   const [map, setMap] = useState<Map<string, string>>(new Map());
   const key = [...new Set(texts)].join('\u0000');

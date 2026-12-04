@@ -17,6 +17,8 @@
 </p>
 
 <p align="center">
+        <a href="https://www.modelscope.cn/studios/modelscope/TrainBench">ModelScope Space</a> &nbsp｜&nbsp
+        <a href="https://huggingface.co/spaces/modelscope/TrainBench">HuggingFace Space</a> &nbsp｜&nbsp
         <a href="http://64.177.55.167:5180">Live Demo</a> &nbsp（expo mode: remote multi-LoRA training, no local GPU）&nbsp
 </p>
 
@@ -36,6 +38,7 @@ the page is closed.
 🤖 <b>Agent Chat</b>: tool calling with per-session approval control, side-by-side multi-model comparison with per-model token usage counters, streaming responses.<br>
 🔬 <b>Research Sessions</b>: the agent iterates over a research goal across turns, with every iteration's tool calls and conclusions recorded in per-session research records plus a structured event stream.<br>
 🕸️ <b>Workflow Editor</b>: compose training, eval, merge and deploy steps as a node graph; each run is a separate instance with its own logs and snapshot.<br>
+🧭 <b>Page Assistant</b>: an in-page AI assistant that reads and fills the current form, consults docs and skills, and can launch tasks.<br>
 📁 <b>File-Based State</b>: task state is derived from files under <code>TRAINBENCH_HOME</code> (default <code>~/.trainbench</code>); jobs keep running when the TrainBench stops, and every task directory contains a <code>run.sh</code> that can be replayed without the TrainBench.<br>
 🌍 <b>Bilingual Interface</b>: English and Chinese, with light / dark themes.<br>
 
@@ -65,6 +68,19 @@ cd trainbench/webui
 npm install
 npm run dev
 ```
+
+## Quick usage
+
+1. Open the train page and create a task: model `Qwen/Qwen3.5-4B`, tuner LoRA.
+2. Dataset `swift/self-cognition#600`, BF16, max length 2048, learning rate `1e-4`, 3 epochs.
+3. Pick where the task runs: `local` (choose GPUs on this machine), `cluster` (a Ray
+   cluster address) or `remote` (a training-service address); the rest of the form
+   stays the same.
+
+Form fields map one-to-one to `swift` CLI arguments, and every task directory
+contains a `run.sh` that replays the task without TrainBench. See the
+[TrainBench documentation](https://modelscope.github.io/ms-swift-space/en/webui/quick-start/)
+for the full walkthrough.
 
 ## Features
 
@@ -110,9 +126,11 @@ at build time, `scripts/fetch-skills.mjs` copies them from the
 [modelscope-skills](https://github.com/modelscope/modelscope-skills)
 repository and the [huggingface/skills](https://github.com/huggingface/skills)
 repository into `public/skills/`, so the three source repositories remain the
-single source of truth. `SWIFT_SKILLS_REF`, `MODELSCOPE_SKILLS_REF` and
-`HF_SKILLS_REF` select which ref to fetch; which group is served at runtime
-follows the hub switch (ModelScope by default, HuggingFace when enabled).
+single source of truth. Swift skills are fetched from the ms-swift `main` branch,
+with an automatic `dev-swift-v5` fallback while main is still pre-5.0.
+`SWIFT_SKILLS_REF`, `MODELSCOPE_SKILLS_REF` and `HF_SKILLS_REF` override the ref
+to fetch; which group is served at runtime follows the hub switch (ModelScope by
+default, HuggingFace when enabled).
 
 ## License
 

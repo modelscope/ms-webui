@@ -1,3 +1,5 @@
+// Copyright (c) ModelScope Contributors. All rights reserved.
+
 import type { ReactNode } from 'react';
 import { CircleHelp } from 'lucide-react';
 import { cn } from 'cn';
@@ -13,19 +15,9 @@ import {
 } from '@/components/ui/select';
 import { Tooltip, TooltipContent, TooltipTrigger } from '@/components/ui/tooltip';
 
-/**
- * 表单控件层。取代 antd 的 Form / Form.Item / InputNumber / Radio.Group / Checkbox.Group。
- *
- * 为什么不用 shadcn 官方的表单方案（react-hook-form + zod）：这个项目的表单实测
- * 一处校验都没有——rules= 0 处、onFinish= 0 处、Form.useForm 0 处，那 19 个 Form.Item
- * 纯粹当「标签 + 控件」的排版壳在用，状态各页面自己 useState 管着。引一套表单库
- * 进来只会多出一层 register/control 的转接，一行校验也换不来。
- *
- * 所以这里只做两件事：统一「标签 + 说明 + 控件」的排法，以及把 Radix 那几个
- * 需要多写五六行的控件收成一行能用的形态。
- */
+/** Form control layer. Replaces antd Form / Form.Item / InputNumber / Radio.Group / Checkbox.Group. No form library (react-hook-form + zod): this project has no validation at all - Form.Item is only used as a label + control layout shell with per-page useState. So this only unifies the label + description + control layout and wraps the verbose Radix controls into one-line usable forms. */
 
-/** 一个字段：标签在上，控件在下，说明挂在标签后面的问号上 */
+/** One field: label on top, control below, description on the question mark after the label */
 export function Field({
   label,
   hint,
@@ -33,20 +25,13 @@ export function Field({
   className,
 }: {
   label: ReactNode;
-  /** 悬浮说明。写「为什么」和「代价」，不重复标签已经说过的话 */
+  /** Hover description. State the why and the cost; do not repeat the label */
   hint?: ReactNode;
   children: ReactNode;
   className?: string;
 }) {
   return (
-    /*
-      外层曾经是 <label> 包住全部（控件在里面），靠隐式关联省掉 htmlFor + id。
-      但 Chromium 会把鼠标 hover 转发给隐式关联的第一个控件：分段器放在字段里时，
-      hover 任何一项（甚至只是挪到标签行或字段空白处）第一项都会被点亮成选中色，
-      「挪到谁谁亮」变成「挪到谁，第一项也亮」；且点标签文字=激活第一个控件，
-      对分段器是误改值。放弃隐式关联（点标签聚焦输入框几乎无人用），label 改成
-      普通容器，字段内不再有转发链。
-    */
+    /* Not a <label> wrapper: Chromium forwards hover to the first implicitly associated control, so hovering anywhere in a field containing a segmented control highlighted its first item, and clicking the label text would activate (and mis-set) the first control. Implicit association is dropped in favor of a plain container. */
     <div className={cn('block min-w-0', className)}>
       <span className="mb-1.5 flex items-center gap-1.5">
         <span className="text-foreground text-[13px] font-medium">{label}</span>
@@ -66,31 +51,17 @@ export function Field({
   );
 }
 
-/** 几个字段并排。窄了自动折行，不靠断点 */
+/** Several fields side by side; wraps when narrow, no breakpoints */
 export function FieldRow({ children }: { children: ReactNode }) {
   return <div className="flex flex-wrap gap-4 [&>*]:min-w-40 [&>*]:flex-1">{children}</div>;
 }
 
-/** 字段之间的竖向间距。一个分区里所有字段共用同一个节奏 */
+/** Vertical spacing between fields; all fields in a section share the same rhythm */
 export function FieldStack({ children }: { children: ReactNode }) {
   return <div className="flex flex-col gap-3.5">{children}</div>;
 }
 
-/**
- * 数字输入。取代 antd InputNumber。
- *
- * 直接用原生 type=number，不自己造加减按钮：原生的上下箭头、滚轮、方向键、
- * step 对齐全都是白拿的，自己实现一遍只会漏掉其中几样。
- *
- * 只支持受控用法（value + onChange），不支持 defaultValue：value 一旦给了 ''
- * 兜底，React 就认定这是受控组件，defaultValue 会被静默忽略，框里显示成空的。
- * 清空输入框时 onChange 给的是 undefined 而不是 0——「没填」和「填了 0」
- * 对命令行参数是两件事。
- *
- * 默认拦截负数：现有调用方（训练参数、采样参数、端口、卡数）没有一个
- * 合法负值，填负要么手滑要么会被 CLI 拒收——低于 0 的输入不进状态，
- * 框面回弹到受控值。将来出现合法负值字段（如随机种子）用 allowNegative 放开。
- */
+/** Number input. Replaces antd InputNumber. Uses native type=number (arrows, wheel, arrow keys and step alignment come for free). Controlled only (value + onChange); defaultValue is unsupported because a '' fallback makes React treat it as controlled and ignore defaultValue silently. Clearing the input yields undefined rather than 0 - 'unset' and '0' are different for CLI args. Negative input is rejected by default (no current caller has a legal negative value); use allowNegative to permit it. */
 export function NumberInput({
   value,
   onChange,
@@ -105,15 +76,14 @@ export function NumberInput({
   return (
     <Input
       type="number"
-      /* tabular：数字不等宽的话，改一位数字整个框里的内容都会横向抖一下 */
+      /* tabular: with non-fixed-width digits the content would jitter horizontally on every digit change */
       className={cn('tabular', className)}
       value={value ?? ''}
       onChange={(e) => {
-        /* valueAsNumber 而不是 parseFloat(e.target.value)：清空时它给 NaN，
-           能跟「输入了 0」区分开，parseFloat('') 也是 NaN 但还要自己处理 '0x' 之类 */
+        /* valueAsNumber rather than parseFloat(e.target.value): it yields NaN when cleared, distinguishable from 0, and avoids handling '0x' and the like */
         const n = e.currentTarget.valueAsNumber;
         if (!Number.isNaN(n) && n < 0 && !allowNegative) {
-          /* 回弹框面而不是 clamp 成 0：「填了负数」和「填了 0」同样是两件事 */
+          /* Revert the input rather than clamp to 0: 'entered a negative' and 'entered 0' are different things */
           e.currentTarget.value = value === undefined ? '' : String(value);
           return;
         }
@@ -129,13 +99,7 @@ export interface Option {
   label: ReactNode;
 }
 
-/**
- * 下拉选择。取代 antd Select。
- *
- * 没有做 showSearch：Radix 的 Select 自带按键跳转（打头几个字母直接跳到对应项），
- * 现在最长的一组选项是 5 个模型，搜索框反而多一次点击。选项真多到要搜的那天，
- * 换成 Command + Popover 的组合，改动只在这个函数里。
- */
+/** Select. Replaces antd Select. No showSearch: Radix Select has built-in type-ahead, and the longest option list is 5 models. If options ever need searching, switch to Command + Popover, a change confined to this function. */
 export function SelectInput({
   value,
   onChange,
@@ -167,12 +131,7 @@ export function SelectInput({
   );
 }
 
-/**
- * 分段选择器。取代 antd 的 Radio.Group optionType="button" 和 Segmented。
- *
- * 那个 `if (v)` 不能省：Radix 的单选 ToggleGroup 允许再点一次取消选中，
- * 这时它回传空串。单选语义下「什么都没选」是非法状态，会让预览里的命令少一个参数。
- */
+/** Segmented control. Replaces antd Radio.Group optionType='button' and Segmented. The `if (v)` guard is required: Radix single ToggleGroup allows clicking again to deselect and returns an empty string, which is invalid for single-select and would drop a parameter from the preview command. */
 export function SegmentedControl({
   value,
   onChange,
@@ -185,7 +144,7 @@ export function SegmentedControl({
   onChange?: (v: string) => void;
   options: Option[];
   size?: 'sm' | 'default';
-  /** 撑满一行、每段等宽。当它是一块区域的页签而不是一个字段的取值时用 */
+  /** Full-width with equal segments; use when it is a region's tabs rather than a field value */
   block?: boolean;
   disabled?: boolean;
 }) {
@@ -214,12 +173,7 @@ export function SegmentedControl({
   );
 }
 
-/**
- * 多选组。取代 antd Checkbox.Group，也用来替掉「选项不多的多选下拉」。
- *
- * max 用来表达「布局撑不下更多了」这类硬上限（比如对话页最多并排 3 列），
- * 到顶之后没勾的那几项变灰而不是点了没反应——后者会让人以为界面卡住了。
- */
+/** Multi-select group. Replaces antd Checkbox.Group and small multi-select dropdowns. max expresses a hard layout limit (e.g. at most 3 side-by-side columns on the chat page): once reached, unchecked items are disabled rather than unresponsive, which would look like a frozen UI. */
 export function CheckboxGroup({
   value,
   onChange,
@@ -249,8 +203,7 @@ export function CheckboxGroup({
             checked={checked}
             disabled={locked}
             onCheckedChange={(on) =>
-              /* 保持 options 的顺序而不是点击顺序：这个数组会拼进命令行，
-                 顺序跳来跳去的话预览区每点一下都在动 */
+              /* Keep the options order rather than click order: this array is joined into the command line, and a reordering list would make the preview shift on every click */
               onChange(
                 on === true
                   ? options.filter((x) => x.value === o.value || value.includes(x.value)).map((x) => x.value)

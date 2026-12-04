@@ -1,11 +1,6 @@
-/**
- * api 层的 fetch 基址。
- *
- * 浏览器里是 ''（相对路径，同源请求）；node 里（vite 中间件的 headless
- * runner 复用 agent 层时）是本机回环 + 端口——工具执行体走 HTTP 自调用，
- * 与浏览器完全同一执行面。端口由 vite.config.ts 启动时注入
- * globalThis.__TRAINBENCH_PORT__，注入前回落 5180。
- */
+// Copyright (c) ModelScope Contributors. All rights reserved.
+
+/** fetch base URL for the api layer. '' in the browser (relative, same-origin); in node (headless runner in the vite middleware reusing the agent layer) it is loopback + port, so tool execution self-calls over HTTP on the exact same surface as the browser. The port is injected at startup by vite.config.ts into globalThis.__TRAINBENCH_PORT__, falling back to 5180 before injection. */
 export function apiBase(): string {
   if (typeof window !== 'undefined') return '';
   const port = (globalThis as { __TRAINBENCH_PORT__?: number }).__TRAINBENCH_PORT__ ?? 5180;

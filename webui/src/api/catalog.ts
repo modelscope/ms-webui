@@ -1,10 +1,6 @@
-/**
- * 新建页候选清单（模型/数据集）：真相源是 swift 的两个注册表——
- * MODEL_MAPPING 展开的全部 hub id 与 DATASET_MAPPING 的数据集 id（后端
- * spawn python 探测一次并缓存，swift 新增模型后重启 TrainBench 即自动出现），
- * 另并入本机 modelscope 缓存里已下载的模型。清单是「捷径不是白名单」——
- * SearchSelect/TagInput 都接受任意自由输入（本地路径、清单外的 hub id）。
- */
+// Copyright (c) ModelScope Contributors. All rights reserved.
+
+/** Candidate list for the create page (models/datasets). Source of truth is the two swift registries: all hub ids expanded from MODEL_MAPPING plus the dataset ids of DATASET_MAPPING (backend spawns python once to probe and caches; new swift models appear after a TrainBench restart), plus models already downloaded in the local modelscope cache. The list is a shortcut, not a whitelist: SearchSelect/TagInput accept any free input (local paths, hub ids outside the list). */
 
 import { useRef, useState } from 'react';
 
@@ -12,13 +8,13 @@ import { apiBase } from './base';
 import { tStatic } from '../i18n/static';
 import type { SearchOption } from '../components/SearchSelect';
 
-/** 一条候选：id 是落进命令行的值，modelType/tags 仅辅助展示 */
+/** One candidate: id is the value written to the command line; modelType/tags are display-only */
 export interface CatalogEntry {
   id: string;
-  /** 模型：注册表里的 model_type */
+  /** Models: model_type from the registry */
   modelType?: string;
   tags: string[];
-  /** 注册表里没有、只在本机缓存里的模型 */
+  /** Models absent from the registry, present only in the local cache */
   cached?: boolean;
 }
 
@@ -28,23 +24,20 @@ export async function listCatalog(): Promise<{ models: CatalogEntry[]; datasets:
   return await res.json();
 }
 
-/*
- * 本机训练 checkpoint（/api/ckpt-catalog）：server 每次请求实时扫
- * ~/.trainbench/train，删了即消失——与 /api/catalog 的探测缓存职责分开。
- */
+/* Local training checkpoints (/api/ckpt-catalog): the server scans ~/.trainbench/train live on each request, deleted ones vanish; kept separate from the /api/catalog probe cache. */
 export interface CkptEntry {
-  /** 断点目录绝对路径（落进 --model / --adapters 的值） */
+  /** Absolute checkpoint directory path (value fed into --model / --adapters) */
   path: string;
   taskId: string;
   name: string;
   mtimeMs: number;
   kind: 'lora' | 'full';
-  /** 训练时的底座模型（lineage.json）；LoRA 断点要配底座才能用 */
+  /** Base model used in training (lineage.json); a LoRA checkpoint needs its base to be usable */
   baseModel?: string;
   tuner?: string;
 }
 
-/** 实时清单：失败返回空数组（ckpt 面不可达不拦模型候选，下拉仍可自由输入） */
+/** Live list: returns [] on failure (an unreachable ckpt panel does not block model candidates; the dropdown still accepts free input) */
 export async function listCkptCatalog(): Promise<CkptEntry[]> {
   try {
     const res = await fetch(apiBase() + '/api/ckpt-catalog');
@@ -55,7 +48,7 @@ export async function listCkptCatalog(): Promise<CkptEntry[]> {
   }
 }
 
-/** ckpt 条目 -> 搜索下拉候选（value 是目录路径，label 短名，hint 带任务与类型） */
+/** ckpt entry -> search dropdown candidate (value = directory path, label = short name, hint = task and type) */
 export function ckptOption(c: CkptEntry): SearchOption {
   const short = (c.baseModel ?? c.taskId).split('/').pop() || c.taskId;
   return {
@@ -65,12 +58,7 @@ export function ckptOption(c: CkptEntry): SearchOption {
   };
 }
 
-/*
- * 选中值命中本机 ckpt 时的表单落点（deploy/eval/export 三页共用）：
- * full -> model 填路径；lora -> model 填底座、adapters 填路径。
- * 未命中返回 null，页面走原逻辑。（train 页已迁 useCkptModelField，
- * 旧页面仍以本函数消费同一份 CkptEntry 表。）
- */
+/* Form landing when the selected value hits a local ckpt (shared by deploy/eval/export pages): full -> model gets the path; lora -> model gets the base, adapters gets the path. Returns null on miss and the page keeps its original logic. (The train page moved to useCkptModelField; older pages still consume the same CkptEntry table here.) */
 export function ckptPick(map: Record<string, CkptEntry>, value: string): { model: string; adapters?: string } | null {
   const c = map[value];
   if (!c) return null;
@@ -115,14 +103,14 @@ export function useCkptModelField(
   return { setCheckpoints, display: picked ? ckptOption(picked).label : undefined, onChange };
 }
 
-/** 模型条目 -> 搜索下拉候选（hint 显示 model_type 与能力标签） */
+/** Model entry -> search dropdown candidate (hint shows model_type and capability tags) */
 export function modelOption(m: CatalogEntry): { value: string; hint?: string } {
   if (m.cached) return { value: m.id, hint: tStatic('api.cached') };
   const hint = [m.modelType, ...m.tags.slice(0, 2)].filter(Boolean).join(' · ');
   return { value: m.id, ...(hint ? { hint } : {}) };
 }
 
-/** 数据集条目 -> 搜索下拉候选（hint 显示标签，🔥 即 legacy docs 标的重要数据集） */
+/** Dataset entry -> search dropdown candidate (hint shows tags; the fire icon marks datasets flagged important by legacy docs) */
 export function datasetOption(d: CatalogEntry): { value: string; hint?: string } {
   const hint = d.tags.slice(0, 3).join(' · ');
   return { value: d.id, ...(hint ? { hint } : {}) };

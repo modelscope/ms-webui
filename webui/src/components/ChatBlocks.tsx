@@ -1,19 +1,14 @@
+// Copyright (c) ModelScope Contributors. All rights reserved.
+
 import { useState } from 'react';
 import { ChevronRight, Wrench } from 'lucide-react';
 import { cn } from 'cn';
 import { useT } from '@/i18n';
 import type { ToolCall } from '@/api/models';
 
-/**
- * 对话页（ChatPage）与各助手面板（AiChatPanel）共用的消息附属块：
- * 思维链折叠卡、工具调用/结果折叠卡。抽出来是为了同一个产品里几处
- * 对话长得一样——见 AiChatPanel 头注释，不再各画一套。
- */
+/** Message attachment blocks shared by ChatPage and the assistant panels (AiChatPanel): reasoning fold card, tool call/result fold card. Extracted so all chats in the product look the same (see the AiChatPanel header). */
 
-/**
- * 思维链折叠块：默认收起，点标题行展开/收起。流式进行中（正文还没开始出）
- * 标题显示「思考中…」，此时也能点开看进度；字数提示让人不点开也能掂量长短。
- */
+/** Reasoning fold block: collapsed by default, click the title row to toggle. While streaming (body not yet started) the title shows a thinking state and can still be expanded; a character count hints at the length without expanding. */
 export function ThinkingBlock({ text, active }: { text: string; active?: boolean }) {
   const { t } = useT();
   const [open, setOpen] = useState(false);
@@ -40,11 +35,7 @@ export function ThinkingBlock({ text, active }: { text: string; active?: boolean
   );
 }
 
-/**
- * 工具调用 / 工具结果的折叠块：与 ThinkingBlock 同款交互（默认收起、点标题
- * 展开），收起时标题行给字数让人掂量要不要点开。mono 字体——内容要么是
- * 参数 JSON 要么是命令输出，不是自然语言。
- */
+/** Tool call / tool result fold block: same interaction as ThinkingBlock (collapsed by default, click the title to expand); the collapsed title shows a character count. Monospace font - the content is argument JSON or command output, not natural language. */
 export function ToolFold({ label, text }: { label: string; text: string }) {
   const { t } = useT();
   const [open, setOpen] = useState(false);
@@ -70,7 +61,7 @@ export function ToolFold({ label, text }: { label: string; text: string }) {
   );
 }
 
-/** 工具调用的参数转成可读的多行 JSON（坏 JSON 原样展示） */
+/** Formats tool call arguments as readable multi-line JSON (invalid JSON is shown as-is) */
 export function fmtCallArgs(c: ToolCall): string {
   try {
     return JSON.stringify(JSON.parse(c.arguments), null, 2);

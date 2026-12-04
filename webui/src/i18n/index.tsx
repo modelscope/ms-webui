@@ -1,14 +1,9 @@
-/**
- * i18n 运行时：LocaleProvider 挂在 SettingsProvider 内（语言与主题一样属于
- * 机器侧持久化偏好），t() 从当前语种表取值、缺译回落中文源。插值用
- * `{name}` 占位符。
- *
- * 不引第三方 i18n 库：key 类型直接从 zh.ts 推导（写错 key 编译期报错），
- * 语种表是两个纯 ts 文件，回落策略一行完成——这是全部需求。
- */
+// Copyright (c) ModelScope Contributors. All rights reserved.
+
+/** i18n runtime: LocaleProvider sits inside SettingsProvider (language is a machine-side persisted preference like theme); t() reads the current locale table and falls back to the zh source. Interpolation uses {name} placeholders. No third-party i18n lib: the key type is inferred from zh.ts (a wrong key fails at compile time), locale tables are two plain ts files and the fallback is one line. */
 import { createContext, useContext, useEffect, useMemo, type ReactNode } from 'react';
 import { useSettings } from '@/settings/SettingsContext';
-/* 纯静态部分（表/插值/tStatic）拆到 static.ts：api 层要在 node 里复用，不能连带 React */
+/* Pure static part (tables/interpolation/tStatic) split into static.ts: the api layer reuses it in node without pulling in React */
 import { LOCALES, TABLES, replyLanguageSystem, setCurrentLocale, tStatic, interpolate, type Locale, type MessageKey } from './static';
 
 export { LOCALES, tStatic, replyLanguageSystem };
@@ -36,7 +31,7 @@ export function LocaleProvider({ children }: { children: ReactNode }) {
     },
     [locale, update],
   );
-  /* html lang 跟随（辅助技术与浏览器翻译都读它） */
+  /* html lang follows the locale (read by assistive tech and browser translation) */
   useEffect(() => {
     document.documentElement.lang = locale === 'en' ? 'en' : 'zh-CN';
   }, [locale]);

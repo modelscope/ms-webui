@@ -1,3 +1,5 @@
+// Copyright (c) ModelScope Contributors. All rights reserved.
+
 import { useLocation, useNavigate } from 'react-router-dom';
 import { ArrowLeft, ArrowRight, BookOpen, Monitor, Moon, PanelLeftClose, PanelLeftOpen, Sun } from 'lucide-react';
 import { ChromeIconButton } from './ChromeIconButton';
@@ -6,14 +8,7 @@ import { moduleOf } from '@/theme/modules';
 import { useSettings } from '@/settings/SettingsContext';
 import { useT, type MessageKey } from '@/i18n';
 
-/**
- * 窗口标题栏：侧栏开合 + 前进后退在左，当前位置居中，全局链接贴右。
- *
- * 原来左边有一组 macOS 交通灯，配合「浮在深色桌面上的圆角窗口」才成立。
- * 现在界面铺满视口，那三个点点了也不会关窗口，纯装饰且跟工具型界面的克制冲突，去掉了。
- *
- * 刻意不做面包屑，也不放居中的大搜索条——搜索入口在侧栏。
- */
+/** Window titlebar: sidebar toggle + back/forward on the left, current location centered, global links on the right. Deliberately no breadcrumbs and no centered large search bar — search lives in the sidebar. */
 
 export function Titlebar({
   collapsed,
@@ -27,11 +22,7 @@ export function Titlebar({
   const current = moduleOf(pathname);
   const { t } = useT();
   const { settings, update } = useSettings();
-  /*
-   * 独立于模块的路由（如 /settings）不隶属任何模块：moduleOf 会回落到 chat，
-   * 直接拿 chat 的前缀去切 pathname 会截出「ings」这种碎片。没真正命中模块时
-   * 就不切前缀、也不显示模块名，只把路径段交给 tail 翻译。
-   */
+  /* Module-independent routes (e.g. /settings) belong to no module: moduleOf falls back to chat, and slicing pathname with the chat prefix yields fragments like "ings". When no module really matches, do not slice the prefix or show a module name; hand the path segments to tail for translation. */
   const inModule = pathname === current.path || pathname.startsWith(current.path + '/');
   const rest = (inModule ? pathname.slice(current.path.length) : pathname).split('/').filter(Boolean);
 
@@ -45,7 +36,7 @@ export function Titlebar({
   };
   const sub = rest.map((s) => (tail[s] ? t(tail[s]) : s)).join(' · ');
 
-  /* 主题三态循环：浅色 → 深色 → 跟随系统（图标即当前档，tooltip 说明） */
+  /* Three-state theme cycle: light → dark → system (icon shows the current state, tooltip explains) */
   const nextTheme = settings.theme === 'light' ? 'dark' : settings.theme === 'dark' ? 'system' : 'light';
   const ThemeIcon = settings.theme === 'light' ? Sun : settings.theme === 'dark' ? Moon : Monitor;
 

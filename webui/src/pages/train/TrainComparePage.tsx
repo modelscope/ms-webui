@@ -1,3 +1,5 @@
+// Copyright (c) ModelScope Contributors. All rights reserved.
+
 import { useCallback, useEffect, useMemo, useState } from 'react';
 import { useSearchParams, useNavigate } from 'react-router-dom';
 import { ArrowLeft, ChevronDown, ChevronUp, X } from 'lucide-react';
@@ -10,16 +12,9 @@ import { listTrains, trainTaskLabel, type TrainTaskInfo } from '@/api/train';
 import { diffLines, type DiffLine } from './diff';
 import { useT, type MessageKey } from '@/i18n';
 
-/**
- * 训练实验对比页：训练列表多选若干任务进来，对比三样东西——
- * 指标曲线（多序列叠加）、训练参数（键并集表格，差异行高亮）、
- * 代码形态的训练代码 diff（第一个选中为基准，可切换）。
- *
- * 数据全部来自 GET /api/train（与详情页同源）；代码内容走 fs 工具读
- * workspace/train-code/<id>.py（与新建页模板回填同一通道）。
- */
+/** Train experiment compare page: select several tasks from the train list and compare metric curves (overlaid series), training args (key-union table with differing rows highlighted) and, for code-mode tasks, a code diff (first selected is the base, switchable). All data comes from GET /api/train (same source as the detail page); code is read through the fs tool from workspace/train-code/<id>.py (same channel as the new page's template backfill). */
 
-/** 对比序列色板：--chart-1..5 循环（消融实验一般 2-5 个任务） */
+/** Compare series palette: --chart-1..5 cycling (ablations usually have 2-5 tasks) */
 const PALETTE = ['var(--chart-1)', 'var(--chart-2)', 'var(--chart-3)', 'var(--chart-4)', 'var(--chart-5)'];
 const colorOf = (i: number) => PALETTE[i % PALETTE.length];
 
@@ -30,20 +25,20 @@ const STATUS_TEXT: Record<TrainTaskInfo['status'], MessageKey> = {
   stopped: 'tcmp.stopped',
 };
 
-/** 值形态归一：数组 join、未设置给 —（与「显式空串」区分） */
+/** Normalize a value for display: arrays joined, unset shown as - (distinct from an explicit empty string) */
 function fmtVal(v: unknown): string {
   if (v === undefined || v === null) return '—';
   if (Array.isArray(v)) return v.length ? v.join(' ') : '—';
   return String(v);
 }
 
-/** 参数对比表的一行：key + 每个任务一格的原始值（高亮判定用全等） */
+/** One row of the args compare table: key + one cell per task with the raw value (highlight uses strict equality) */
 interface ParamRow {
   key: string;
   values: unknown[];
 }
 
-/** 从任务对象抽出对比用的字段：结构化字段在前（固定顺序），params/extraArgs 并入键并集 */
+/** Extract compare fields from a task object: structured fields first (fixed order), params/extraArgs merged into the key union */
 function paramRows(tasks: TrainTaskInfo[]): ParamRow[] {
   const fixed: Array<{ key: string; get: (t: TrainTaskInfo) => unknown }> = [
     { key: 'model', get: (t) => t.model },
@@ -58,7 +53,7 @@ function paramRows(tasks: TrainTaskInfo[]): ParamRow[] {
     { key: 'ray_address', get: (t) => t.rayAddress },
     { key: 'extra_args', get: (t) => t.extraArgs },
   ];
-  /* params 键并集（含 rl_type，但 fixed 已单独列一行——并集里剔除避免重复） */
+  /* Key union of params (includes rl_type, but fixed is already listed on its own row - removed from the union to avoid duplicates) */
   const paramKeys = new Set<string>();
   for (const t of tasks) {
     for (const k of Object.keys(t.params)) paramKeys.add(k);
@@ -70,13 +65,13 @@ function paramRows(tasks: TrainTaskInfo[]): ParamRow[] {
   ];
 }
 
-/** 行内各任务值是否不一致（不一致的行才高亮；全一致的行是消融实验的「共享底座」） */
+/** Whether a row's values differ across tasks (only differing rows are highlighted; identical rows are the ablation's shared base) */
 function rowDiffers(row: ParamRow): boolean {
   const first = row.values[0];
   return row.values.some((v) => v !== first);
 }
 
-/** 代码 diff 面板：基准 → 目标的一份差异 + 展开开关（长脚本默认折叠相同段） */
+/** Code diff panel: one diff from base to target plus an expand toggle (long scripts collapse unchanged hunks by default) */
 function CodeDiffBlock({
   baseLabel,
   targetLabel,
@@ -88,7 +83,7 @@ function CodeDiffBlock({
 }) {
   const [expandAll, setExpandAll] = useState(false);
   const { t } = useT();
-  /* 折叠态：差异行 ±8 行上下文（与 diff 工具的习惯一致） */
+  /* Collapsed state: +/-8 context lines around diff hunks (diff tool convention) */
   const [collapsed, view] = useMemo(() => {
     const keep = new Set<number>();
     lines.forEach((l, i) => {
@@ -189,7 +184,7 @@ export function TrainComparePage() {
     return () => clearInterval(timer);
   }, [refresh]);
 
-  /* URL ids 是唯一事实源：解析去重，找不到的任务（重启后表清零）给可见提示 */
+  /* URL ids are the single source of truth: parsed and deduplicated; tasks that cannot be found (table cleared by a restart) get a visible notice */
   const ids = useMemo(
     () => [...new Set((searchParams.get('ids') ?? '').split(',').map((s) => s.trim()).filter(Boolean))],
     [searchParams],
@@ -205,7 +200,7 @@ export function TrainComparePage() {
   };
   const removeTask = (id: string) => setSelected(ids.filter((x) => x !== id));
 
-  /* 代码形态的内容：全部为 code 且 ≥2 个时才拉取（懒加载，仅一次/任务） */
+  /* Code-mode content: fetched only when all are code and there are >=2 tasks (lazy, once per task) */
   const allCode = tasks.length >= 2 && tasks.every((t) => t.taskType === 'code');
   useEffect(() => {
     if (!allCode) return;
@@ -218,16 +213,12 @@ export function TrainComparePage() {
   }, [allCode, tasks, codes]);
   const codeMissing = allCode && tasks.some((t) => codes[t.id] === '');
 
-  /* diff 基准：默认第一个选中（= 对照组），页面可点 chip 换 */
+  /* Diff base: the first selected task by default (= control group), switchable via chips */
   const [baseId, setBaseId] = useState('');
   const effectiveBaseId = tasks.some((t) => t.id === baseId) ? baseId : (tasks[0]?.id ?? '');
   const baseTask = tasks.find((t) => t.id === effectiveBaseId);
 
-  /*
-   * 指标对比：按指标键分组，每键一张叠加图。键集合 = 各任务实际出现的全部键
-   * （固定键 + extra KV）；有任务配了 watchMetrics 时用其交集筛选（任一任务
-   * 配置了就生效——消融组通常同套配置，一个任务筛选即整组筛选）。loss 优先。
-   */
+  /* Metric compare: grouped by metric key, one overlaid chart per key. Key set = every key appearing in any task (fixed keys + extra KV); if any task has watchMetrics, their intersection filters the set (effective once any task configures it - ablation groups usually share config, so one task filters the whole group). loss first. */
   const chartGroups = useMemo(() => {
     const pick = (m: TrainTaskInfo['metrics'][number], key: string): number | undefined => {
       if (key === 'loss') return m.loss;
@@ -262,7 +253,7 @@ export function TrainComparePage() {
     }));
   }, [tasks]);
 
-  /* 每任务摘要（最终/最小 loss） */
+  /* Per-task summary (final/min loss) */
   const summary = tasks.map((t) => {
     const losses = t.metrics.map((m) => m.loss).filter((l): l is number => l !== undefined);
     return {
@@ -272,7 +263,7 @@ export function TrainComparePage() {
     };
   });
 
-  /* 未选够 / 全部失效时的引导态 */
+  /* Guidance state when not enough tasks are selected or all are invalid */
   if (loaded && tasks.length < 2) {
     return (
       <div className="mx-auto max-w-3xl px-6 py-10">
@@ -310,7 +301,7 @@ export function TrainComparePage() {
         }
       />
 
-      {/* 参与实验 chip：可移除、可换 diff 基准 */}
+      {/* Experiment chips: removable, diff baseline is switchable */}
       <div className="mb-4 flex flex-wrap items-center gap-2">
         {tasks.map((t, i) => {
           const isBase = t.id === effectiveBaseId;
@@ -343,7 +334,7 @@ export function TrainComparePage() {
       )}
 
       <div className="space-y-5">
-        {/* 一、每任务摘要 */}
+        {/* 1. Per-task summary */}
         <div className="flex flex-wrap gap-3">
           {summary.map(({ t, final, min }) => (
             <div key={t.id} className="bg-card border-border rounded-lg border px-4 py-3">
@@ -366,7 +357,7 @@ export function TrainComparePage() {
           ))}
         </div>
 
-        {/* 二、指标曲线叠加：每指标键一张图 */}
+        {/* 2. Overlaid metric curves: one chart per metric key */}
         <Panel title={tr('task.metrics')}>
           {chartGroups.length > 0 ? (
             <div className="space-y-4">
@@ -386,7 +377,7 @@ export function TrainComparePage() {
           )}
         </Panel>
 
-        {/* 三、参数对比（键并集，差异行高亮） */}
+        {/* 3. Param comparison (union of keys, differing rows highlighted) */}
         <Panel title={tr('tcmp.params')} padded={false}>
           <div className="overflow-x-auto">
             <table className="w-full text-[12.5px]">
@@ -426,7 +417,7 @@ export function TrainComparePage() {
           </div>
         </Panel>
 
-        {/* 四、代码 diff（全部为 code 形态才有） */}
+        {/* 4. Code diff (only when all are in code form) */}
         <Panel title={tr('tcmp.codeDiff')}>
           {tasks.some((t) => t.taskType !== 'code') ? (
             <div className="text-muted-foreground py-4 text-center text-[13px]">

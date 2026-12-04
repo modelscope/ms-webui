@@ -1,10 +1,6 @@
-/**
- * 训练显存预估（每卡，字节口径）。纯函数——只依赖结构数据与表单旋钮，
- * 不发请求。三项精确字节公式（权重 / 梯度 / 优化器状态）+ 激活的经验系数
- * 模型，分布口径是数据并行（DDP 全复制：每卡一份完整副本）；激活系数取
- * Korthikanti et al.（开梯度检查点 ≈ 每层只存输入 2B/元素位，不开 ≈ 34B，
- * 含注意力 softmax 与 MLP 中间量）。MoE 激活按路由稀疏近似不放大。
- */
+// Copyright (c) ModelScope Contributors. All rights reserved.
+
+/** Training memory estimate (per GPU, in bytes). Pure function: depends only on structure data and form knobs, no requests. Exact byte formulas for three terms (weights / gradients / optimizer states) + an empirical activation-coefficient model; the distribution model is data parallel (DDP full replication: one complete copy per GPU). Activation coefficients from Korthikanti et al. (with gradient checkpointing ~= 2B per element per layer storing only inputs, without ~= 34B, including attention softmax and MLP intermediates). MoE activations are not scaled up (routing-sparsity approximation). */
 import type { ModelStructure } from '@/api/train';
 
 export interface MemoryEstimateInput {
@@ -13,32 +9,32 @@ export interface MemoryEstimateInput {
   loraRank: number;
   /** per_device_train_batch_size */
   batch: number;
-  /** 序列长度（max_length；未知取 2048） */
+  /** Sequence length (max_length; 2048 if unknown) */
   seqLen: number;
   gradCheckpoint: boolean;
-  /** 权重精度字节数：bf16/fp16 = 2（默认），fp32 = 4 */
+  /** Weight bytes per element: bf16/fp16 = 2 (default), fp32 = 4 */
   dtypeBytes: number;
-  /** AdamW 优化器状态字节数/可训参数：fp32 m+v = 8（默认），8bit 优化器 = 2 */
+  /** AdamW optimizer-state bytes per trainable parameter: fp32 m+v = 8 (default), 8-bit optimizer = 2 */
   optimizerBytes: number;
 }
 
 export interface MemoryBreakdown {
-  /** 各分量字节数（每卡） */
+  /** Per-component bytes (per GPU) */
   weights: number;
   grads: number;
   optimizer: number;
   activations: number;
-  /** CUDA context 与碎片余量的固定开销 */
+  /** Fixed overhead for CUDA context and fragmentation */
   ctx: number;
-  /** 可训练参数量 */
+  /** Trainable parameter count */
   trainable: number;
-  /** 每卡总需求（字节） */
+  /** Total per-GPU requirement (bytes) */
   perCard: number;
 }
 
 const CTX_BYTES = 1.5 * 1024 ** 3;
 
-/** LoRA 可训参数量：Σ 模块数 × r × (in + out)——模块计数与 shape 来自 safetensors 头统计 */
+/** LoRA trainable parameters: sum of module count x r x (in + out); module counts and shapes come from the safetensors header stats */
 export function loraParams(s: ModelStructure, rank: number): number {
   let total = 0;
   for (const [name, count] of Object.entries(s.loraModules ?? {})) {
@@ -50,10 +46,7 @@ export function loraParams(s: ModelStructure, rank: number): number {
   return total;
 }
 
-/**
- * trainable_tokens 的可训参数量级：可训的是 embedding 的一个子集，上界是
- * 整个 embedding（vocab × hidden）。预估取上界——宁多勿少不误判 OOM。
- */
+/** Trainable magnitude for trainable_tokens: the trainable part is a subset of the embedding, upper bound = the whole embedding (vocab x hidden). The estimate takes the upper bound: over-estimate rather than misjudge OOM. */
 function trainableTokensParams(s: ModelStructure): number {
   return (s.vocab ?? 0) * (s.hidden ?? 0) || Math.round(s.params * 0.3);
 }
@@ -75,31 +68,26 @@ export function estimateMemory(input: MemoryEstimateInput): MemoryBreakdown {
   return { weights, grads, optimizer, activations, ctx: CTX_BYTES, trainable, perCard };
 }
 
-/** 字节数 → 人类可读（GiB 两位 / MiB） */
+/** Bytes -> human-readable (GiB with 2 decimals / MiB) */
 export function fmtBytes(bytes: number): string {
   if (bytes >= 1024 ** 3) return `${(bytes / 1024 ** 3).toFixed(2)} GiB`;
   if (bytes >= 1024 ** 2) return `${(bytes / 1024 ** 2).toFixed(0)} MiB`;
   return `${(bytes / 1024).toFixed(0)} KiB`;
 }
 
-/** 参数量 → 人类可读（B/M） */
+/** Parameter count -> human-readable (B/M) */
 export function fmtParams(n: number): string {
   if (n >= 1e9) return `${(n / 1e9).toFixed(2)}B`;
   if (n >= 1e6) return `${(n / 1e6).toFixed(1)}M`;
   return `${(n / 1e3).toFixed(0)}K`;
 }
 
-/*
- * 并行分片口径的显存预估：dp / tp / pp / ZeRO 四个自由度（与 twinkle
- * DeviceMesh 的维度同名）。分片规则——TP 切权重与激活、PP 切层（权重/梯度/
- * 优化器都只算本 stage 的层）、ZeRO1/2/3 依次把优化器/梯度/权重按 dp 分片；
- * LoRA 可训参数随 TP 近似切分（每卡只挂本地模块）。ctx 固定开销不切。
- */
+/* Memory estimate under parallel sharding: dp / tp / pp / ZeRO degrees of freedom (same names as twinkle DeviceMesh dims). Sharding rules: TP shards weights and activations, PP shards layers (weights/gradients/optimizer count only this stage's layers), ZeRO1/2/3 shard optimizer/gradients/weights by dp in turn; LoRA trainable params are approximately TP-sharded (only local modules per GPU). The fixed ctx overhead isn't sharded. */
 export interface ParallelSpec {
   dp: number;
   tp: number;
   pp: number;
-  /** ZeRO 档位：0=DDP 全复制；1=优化器分片；2=+梯度；3=+权重 */
+  /** ZeRO stage: 0 = DDP full replication; 1 = optimizer sharded; 2 = + gradients; 3 = + weights */
   zero: 0 | 1 | 2 | 3;
 }
 
@@ -109,7 +97,7 @@ export function estimateMemorySharded(
 ): MemoryBreakdown {
   const { structure: s, tuner, loraRank, batch, seqLen, gradCheckpoint, dtypeBytes, optimizerBytes } = input;
   const { dp, tp, pp, zero } = spec;
-  /* 模型切分基数：TP 与 PP 都把单卡承担的参数量缩小 */
+  /* Model sharding divisor: both TP and PP shrink the parameter count a single GPU carries */
   const shard = tp * pp;
   const trainableAll =
     tuner === 'full'
@@ -118,7 +106,7 @@ export function estimateMemorySharded(
         ? loraParams(s, loraRank) || Math.round(s.params * 0.001)
         : trainableTokensParams(s);
   const trainable = Math.max(1, Math.round(trainableAll / (tuner === 'lora' ? tp : 1)));
-  /* ZeRO 对可训练态的分片（zero=3 时连权重也切；embedding 类不分片，粗略按可切算） */
+  /* ZeRO sharding of trainable state (zero=3 shards weights too; embedding-like tensors aren't sharded, roughly treated as shardable) */
   const zeroDiv = (n: number) => n / dp;
   const weights = zero >= 3 ? zeroDiv((s.params * dtypeBytes) / shard) : (s.params * dtypeBytes) / shard;
   const grads = (trainable * dtypeBytes) / (zero >= 2 ? dp : 1);
@@ -128,7 +116,7 @@ export function estimateMemorySharded(
   return { weights, grads, optimizer, activations, ctx: CTX_BYTES, trainable, perCard };
 }
 
-/** DeviceMesh 网格（twinkle get_device_placement 同构）：行 = dp、列 = tp、格 = 全局 rank；pp 展开为 stage 块 */
+/** DeviceMesh grid (isomorphic to twinkle get_device_placement): rows = dp, columns = tp, cells = global rank; pp expands into stage blocks */
 export function meshGrid(spec: ParallelSpec): number[][][] {
   const grids: number[][][] = [];
   for (let stage = 0; stage < spec.pp; stage++) {

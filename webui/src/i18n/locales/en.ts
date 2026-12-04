@@ -1,3 +1,5 @@
+// Copyright (c) ModelScope Contributors. All rights reserved.
+
 /**
  * English messages. Keys mirror zh.ts (typed via MessageKey); untranslated
  * keys may be omitted here — the runtime falls back to the Chinese source,

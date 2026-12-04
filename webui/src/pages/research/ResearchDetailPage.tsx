@@ -1,3 +1,5 @@
+// Copyright (c) ModelScope Contributors. All rights reserved.
+
 import { useCallback, useEffect, useState } from 'react';
 import { useParams } from 'react-router-dom';
 import { MetaCell, TaskDetailShell } from '@/components/TaskDetailShell';
@@ -9,26 +11,17 @@ import { EVAL_MODE_LABELS, EventLogPanel, IterationsPanel, ScorePanel, ScriptsPa
 import { useT } from '@/i18n';
 import { researchTaskItem } from './ResearchListPage';
 
-/**
- * 研究会话详情：研究记录 + 事件流 + 指标 + 脚本清单四个 Tab，评测计划与预算进元信息条。
- * 会话本体的推进在对话侧（主模型）与服务端 watcher；这个页面是记录的
- * 可见面——用户在这里看谱系与结论，停止也只是断关联。
- */
+/** Research session detail: four tabs - research records, event stream, metrics, script list; eval plan and budget go in the meta bar. Session progress is driven by the conversation side (main model) and the server watcher; this page is the visible record - users read lineage and conclusions here, and stop only unlinks. */
 export function ResearchDetailPage({ tab }: { tab: 'iterations' | 'events' | 'scores' | 'scripts' }) {
   const { t } = useT();
   const { id } = useParams();
   const [tasks, setTasks] = useState<TaskItem[]>([]);
   const [session, setSession] = useState<ResearchSession | null>(null);
-  /*
-   * 数据面翻译上下文（面板数据/标题/goal）：研究页没有模型选择器，用
-   * 共用 hook 取全局 AI 模型记忆；清单不可达时保持空，显示原文。
-   * hooks 全在下方早返回之前。
-   */
+  /* Data-plane translation context (panel data/title/goal): research pages have no model selector, so the shared hook supplies the global AI model memory; stays empty (original text shown) when the list is unreachable. All hooks stay above the early return below. */
   const trCtx = useTrCtx();
-  /* 研究目标全文的显示层翻译：与面板数据同一批量协议与全站缓存；trCtx 空则保持原文 */
+  /* Display-layer translation of the full research goal: same batch protocol and site-wide cache as panel data; original kept when trCtx is empty */
   const goalTr = useTrMap(session?.goal ? [session.goal] : [], trCtx);
-  /* 列表/页头标题（AI 取的中文短名/旧会话回落 goal）显示层翻译：按原文
-   * 键填 labelTr，搜索/预填/确认弹窗都跟界面语言走 */
+  /* Display-layer translation of list/page-header titles (AI-chosen short name, or goal for legacy sessions): fill labelTr keyed by the original, so search/prefill/confirm dialogs follow the UI language */
   const nameTr = useTrMap(tasks.filter((x) => x.nameTr !== false).map((x) => x.label), trCtx);
 
   const refresh = useCallback(async () => {
@@ -53,7 +46,7 @@ export function ResearchDetailPage({ tab }: { tab: 'iterations' | 'events' | 'sc
         const s = await getResearch(id);
         if (alive) setSession(s);
       } catch {
-        /* 会话不存在或后端暂不可达：保持上一帧（列表侧会给出「找不到」兜底） */
+        /* Session missing or backend unreachable: keep the previous frame (the list side provides the 'not found' fallback) */
       }
     };
     void pull();
@@ -64,7 +57,7 @@ export function ResearchDetailPage({ tab }: { tab: 'iterations' | 'events' | 'sc
     };
   }, [id]);
 
-  /* 标题译文注入（labelTr）：Shell 内标题渲染消费，未翻回落 label 原文 */
+  /* Title translation injection (labelTr): consumed by the Shell's title rendering; falls back to the raw label when untranslated */
   const viewTasks = tasks.map((x) => ({ ...x, labelTr: nameTr.get(x.label) }));
 
   if (!id) return null;
@@ -89,7 +82,7 @@ export function ResearchDetailPage({ tab }: { tab: 'iterations' | 'events' | 'sc
       activeTab={tab}
       onRefresh={refresh}
       onStop={
-        /* 停止只在活跃态出现（Shell 的按钮逻辑）：断 watcher 关联，训练照常 */
+        /* Stop only appears in the active state (Shell button logic): unlinks the watcher, training continues */
         async () => {
           await stopResearch(id);
           await new Promise((r) => setTimeout(r, 1000));
@@ -98,7 +91,7 @@ export function ResearchDetailPage({ tab }: { tab: 'iterations' | 'events' | 'sc
       }
       stopTooltip={t('rs.stopTooltip')}
       onRename={
-        /* 详情页同样可改短名；脚本联动展示由 GET /api/scripts 实时查表跟随 */
+        /* The short name can also be changed on the detail page; the linked script list follows via live GET /api/scripts lookups */
         async (_id, name) => {
           await updateResearch(id, { name });
           await new Promise((r) => setTimeout(r, 1000));
@@ -107,7 +100,7 @@ export function ResearchDetailPage({ tab }: { tab: 'iterations' | 'events' | 'sc
       }
       extraMeta={
         <>
-          {/* 研究目标全文（可换行的独占块；列表只给短名，详情在此展开） */}
+          {/* Full research goal (wrapping block of its own; the list only shows a short name, expanded here) */}
           <div className="min-w-0 basis-full">
             <div className="text-muted-foreground mb-1 text-xs">{t('rs.goal')}</div>
             <div className="text-foreground text-[13.5px] leading-5 whitespace-pre-wrap break-words">

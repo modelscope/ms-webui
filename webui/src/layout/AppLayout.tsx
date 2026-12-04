@@ -1,3 +1,5 @@
+// Copyright (c) ModelScope Contributors. All rights reserved.
+
 import { useLayoutEffect, useState } from 'react';
 import { Outlet } from 'react-router-dom';
 import { Sidebar } from './Sidebar';
@@ -7,18 +9,12 @@ import { CONTENT_H_VAR, contentHeightValue } from './metrics';
 import { useSettings } from '@/settings/SettingsContext';
 import { DECORATIVE_TOKENS, resolvePalette, type Palette } from '@/theme/palettes';
 
-/**
- * 应用外壳：标题栏、侧栏、内容区与底部 tips 条共用当前模式的装饰配色。
- * workflow 深色画布保持独立，不随外壳配色改变。
- *
- * 原来外面还套了一层深色桌面、窗口带圆角和大阴影，现在去掉了，
- * 理由写在 metrics.ts 的 WINDOW_PAD 上。
- */
+/** App shell: titlebar, sidebar, content area and bottom tips bar share the current mode's accent palette. The workflow dark canvas stays independent of the shell palette. */
 export function AppLayout() {
   const [collapsed, setCollapsed] = useState(false);
   const { settings, tipsDismissed } = useSettings();
 
-  /* 明暗类与装饰变量在绘制前一起应用；system 监听随最新配色更新。 */
+  /* Light/dark class and accent variables are applied together before paint; the system listener updates with the latest palette. */
   useLayoutEffect(() => {
     const root = document.documentElement;
     const originalDark = root.classList.contains('dark');
@@ -42,7 +38,7 @@ export function AppLayout() {
     mq?.addEventListener('change', onChange);
     return () => {
       mq?.removeEventListener('change', onChange);
-      /* 只恢复仍属于本功能的写入，保留其他代码后来修改的属性。 */
+      /* Only revert writes still owned by this feature; keep properties later changed by other code. */
       for (const { token, value, priority } of original) {
         if (root.style.getPropertyValue(`--${token}`) !== applied[token]
           || root.style.getPropertyPriority(`--${token}`) !== '') continue;
@@ -60,10 +56,7 @@ export function AppLayout() {
       className="flex h-screen flex-col overflow-hidden bg-background"
       style={
         {
-          /*
-           * 整屏页面（对话、编排画布）用这个变量拿可用高度。
-           * tips 条能被叉掉，高度是运行时变的，只有这里知道到底减不减那 26px。
-           */
+          /* Full-screen pages (chat, workflow canvas) read the available height from this variable. The tips bar can be dismissed, so the height changes at runtime; only here knows whether to subtract those 26px. */
           [CONTENT_H_VAR]: contentHeightValue(tipsVisible),
         } as React.CSSProperties
       }

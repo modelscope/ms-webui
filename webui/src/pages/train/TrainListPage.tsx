@@ -1,3 +1,5 @@
+// Copyright (c) ModelScope Contributors. All rights reserved.
+
 import { useCallback, useEffect, useState } from 'react';
 import { TaskListPage } from '@/components/TaskListPage';
 import { MODULES } from '@/theme/modules';
@@ -7,10 +9,10 @@ import { mapTaskStatus, type TaskItem } from '@/mock/types';
 import { listTrains, renameTrain, stopTrain, trainTaskLabel, type TrainTaskInfo } from '@/api/train';
 import { useT } from '@/i18n';
 
-/** 后端训练状态 -> 列表页任务状态 */
+/** Backend train status -> list page task status */
 function toTaskItem(t: TrainTaskInfo): TaskItem {
   const status = mapTaskStatus(t.status);
-  /* 远端形态（mode=remote）显示 server 地址：如实展示这轮训练跑在哪 */
+  /* Remote shape (mode=remote) shows the server address: where this training run actually executes */
   const serverUrl =
     t.params.mode === 'remote' && t.params.server_base_url ? String(t.params.server_base_url) : undefined;
   return {
@@ -22,16 +24,16 @@ function toTaskItem(t: TrainTaskInfo): TaskItem {
     runner: 'local',
     model: t.model,
     ...(serverUrl ? { serverUrl } : {}),
-    /* 进度来自日志解析的 tqdm 帧；没有时 totalSteps 为空、列表只显示状态 */
+    /* Progress comes from tqdm frames parsed out of the log; without them totalSteps is empty and the list only shows status */
     ...(t.step !== undefined && t.totalSteps ? { step: t.step, totalSteps: t.totalSteps } : {}),
   };
 }
 
-/** 训练列表：真任务（vite 任务执行器持有的 swift sft 子进程），2s 轮询。 */
+/** Train list: real tasks (swift sft child processes held by the vite task runner), polled every 2s. */
 export function TrainListPage() {
   const { t } = useT();
   const [tasks, setTasks] = useState<TaskItem[]>([]);
-  /* 页面 AI 助手：任务管理工具（列出/停止/删除/重命名），入口在页头 Bot 按钮 */
+  /* Page AI assistant: task management tools (list/stop/delete/rename), opened from the Bot button in the page header */
   const [assistantOpen, setAssistantOpen] = useState(false);
   const { settings } = useSettings();
 
@@ -39,7 +41,7 @@ export function TrainListPage() {
     try {
       setTasks((await listTrains()).map(toTaskItem));
     } catch {
-      /* 后端暂不可达时保持上一帧列表 */
+      /* Keep the previous list while the backend is unreachable */
     }
   }, []);
 

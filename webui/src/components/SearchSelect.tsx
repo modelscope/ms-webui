@@ -1,10 +1,12 @@
+// Copyright (c) ModelScope Contributors. All rights reserved.
+
 import { useEffect, useMemo, useRef, useState } from 'react';
 import { createPortal } from 'react-dom';
 import { X } from 'lucide-react';
 import { Input } from '@/components/ui/input';
 import { useT } from '@/i18n';
 
-/** 搜索候选的统一形状：value 是落进命令行的值，label/hint 仅辅助展示 */
+/** Shape of a searchable option: value is what lands on the command line; label/hint are display-only */
 export interface SearchOption {
   value: string;
   label?: string;
@@ -21,7 +23,7 @@ function matches(option: SearchOption, q: string): boolean {
   );
 }
 
-/** 过滤后的候选（空关键词时截断到前 50 条，避免一次渲染几百条 DOM） */
+/** Filtered options (truncated to the first 50 when the keyword is empty, to avoid rendering hundreds of DOM nodes at once) */
 function filterOptions(
   options: SearchOption[],
   q: string,
@@ -29,19 +31,13 @@ function filterOptions(
 ): SearchOption[] {
   const query = q.trim().toLowerCase();
   const hit = options.filter((o) =>
-    /* prefix：候选按 value 前缀命中（短词表场景，输入 t 不再命中 dataset）；
-       substring：子串包含（搜 jev 命中 open_jev_* 这类中段匹配，全站默认） */
+    /* prefix: match options by value prefix (short vocabularies; typing t no longer hits dataset); substring: substring containment (typing jev hits open_jev_* mid-string; site-wide default) */
     mode === 'prefix' ? o.value.toLowerCase().startsWith(query) : matches(o, q),
   );
   return query ? hit : hit.slice(0, 50);
 }
 
-/**
- * 可搜索下拉 + 自由输入的单值选择器。
- *
- * 候选来自 /api/catalog 等清单；用户键入的任意值（本地路径、清单外的 hub id）
- * 原样保留——「下拉是捷径，不是白名单」。失焦收起下拉，但不清空输入。
- */
+/** Searchable dropdown + free-input single-value selector. Options come from lists like /api/catalog; any typed value (local path, hub id outside the list) is kept as is - the dropdown is a shortcut, not a whitelist. Blur closes the dropdown without clearing the input. */
 export function SearchSelect({
   value,
   onChange,
@@ -56,7 +52,7 @@ export function SearchSelect({
   onChange: (v: string) => void;
   options: SearchOption[];
   placeholder?: string;
-  /** false = 只允许候选里的值（如二选一引擎），输入不匹配时按钮不可用 */
+  /** false = only option values allowed (e.g. a two-choice engine); the button is disabled when the input does not match */
   allowCustom?: boolean;
   /*
    * Caption rendered under the input (never inside it): when picking a local ckpt the
@@ -66,25 +62,18 @@ export function SearchSelect({
    * Not passed = no caption (existing behaviour unchanged).
    */
   display?: string;
-  /** 聚焦/键入时为 true，选中候选或失焦为 false（面板据此暂停远端探测）。 */
+  /** True while focused/typing, false after picking an option or on blur (the panel pauses remote probing on it). */
   onEditingChange?: (editing: boolean) => void;
-  /**
-   * true = 纯搜索形态：候选清单太大（如上千个 hub 模型），空输入弹全量前 50 条
-   * 只是噪音——聚焦不弹下拉、清空输入即收起，键入后才展示按输入过滤的搜索结果。
-   */
+  /** true = pure search mode: for huge option lists (thousands of hub models) showing the top 50 on empty input is just noise - no dropdown on focus, closes on clear, results appear only after typing. */
   searchOnly?: boolean;
 }) {
   const [open, setOpen] = useState(false);
   const rootRef = useRef<HTMLDivElement>(null);
-  /*
-   * 弹层走 Portal（fixed 定位）：外层任何 overflow-hidden 容器（如新建页
-   * 的 Panel 卡片）都会裁掉容器内 absolute 弹层，Portal 出去才真正可见。
-   * 坐标取输入框的视口矩形，滚动/缩放时同步重算。
-   */
+  /* The popover goes through a Portal (fixed): any overflow-hidden ancestor (e.g. the create page's Panel card) would clip an absolute popover, only a Portal is really visible. Coordinates come from the input's viewport rect and are recomputed on scroll/resize. */
   const inputRef = useRef<HTMLInputElement>(null);
   const panelRef = useRef<HTMLDivElement>(null);
   const [rect, setRect] = useState<DOMRect | null>(null);
-  /* 手动编辑过的字段放弃覆盖文本（用户改了底座名就别再替他显示旧 ckpt 名） */
+  /* Manually edited fields give up the override text (once the user changes the base name, stop showing the old ckpt name for them) */
   const [edited, setEdited] = useState(false);
   const shown = !edited && display ? display : value;
 
@@ -92,22 +81,21 @@ export function SearchSelect({
   const filtered = useMemo(() => filterOptions(options, value), [options, value]);
   const exact = options.some((o) => o.value === value);
 
-  /* 点在组件外才收起：onBlur 会先于候选项的 click 触发，用 mousedown 抢跑。
-   * Portal 后弹层不在 rootRef 里，点候选项要靠 panelRef 一并豁免。 */
+  /* Close only on outside clicks: onBlur fires before the option's click, so use mousedown to get ahead. After the Portal the popover is outside rootRef, so option clicks must also be exempt via panelRef. */
   const closeOnOutside = (e: MouseEvent) => {
     const target = e.target as Node;
     if (!rootRef.current?.contains(target) && !panelRef.current?.contains(target)) setOpen(false);
   };
 
   const openMenu = () => {
-    /* 纯搜索形态：空输入没有可展示的「搜索结果」，聚焦不弹（键入后 onChange 再开） */
+    /* Pure search mode: empty input has no 'results' to show, so focus does not open (onChange opens after typing) */
     if (searchOnly && !value.trim()) return;
     setRect(inputRef.current?.getBoundingClientRect() ?? null);
     setOpen(true);
     document.addEventListener('mousedown', closeOnOutside);
   };
 
-  /* 弹层已脱离滚动流：任何滚动（capture 抓内部滚动容器）与窗口缩放都重算坐标 */
+  /* The popover is out of the scroll flow: recompute coordinates on any scroll (capture catches inner scroll containers) and on window resize */
   useEffect(() => {
     if (!open) return;
     const sync = () => setRect(inputRef.current?.getBoundingClientRect() ?? null);
@@ -135,7 +123,7 @@ export function SearchSelect({
         }}
         onKeyDown={(e) => {
           if (e.key === 'Escape') setOpen(false);
-          /* 输入法组词中的 Enter 是选字，不当选中（与同文件自定义分支同一判据） */
+          /* Enter during IME composition selects a candidate, not an option (same check as the custom branch in this file) */
           if (e.key === 'Enter' && !allowCustom && !e.nativeEvent.isComposing) {
             e.preventDefault();
             const hit = filtered[0];
@@ -151,7 +139,7 @@ export function SearchSelect({
         }}
         className="h-8 text-[13px]"
       />
-      {/* searchOnly 下输入被删光时一并收起（open 状态留着，再键入即恢复展示搜索结果） */}
+      {/* In searchOnly mode, collapse when the input is cleared (the open state stays, so typing again restores the search results) */}
       {open && filtered.length > 0 && rect && (!searchOnly || !!value.trim()) && createPortal(
         <div
           ref={panelRef}
@@ -186,11 +174,7 @@ export function SearchSelect({
   );
 }
 
-/**
- * Tag 式多值输入（训练数据集等 list 参数）：已选值排成 chip，输入框实时
- * 过滤候选，Enter / 点击候选追加；也接受任意自由值（本地路径、`id#N` 采样
- * 写法）。chip 上的 × 删除该值。
- */
+/** Tag-style multi-value input (list params like training datasets): selected values render as chips, the input filters options live, Enter / clicking an option appends; any free value is accepted (local path, `id#N` sampling syntax). The x on a chip removes it. */
 export function TagInput({
   values,
   onChange,
@@ -204,25 +188,18 @@ export function TagInput({
   onChange: (v: string[]) => void;
   options: SearchOption[];
   placeholder?: string;
-  /**
-   * 候选清单为空时聚焦显示的一行说明。清单来自外部登记（如插件页）时，
-   * 空清单会让下拉整个消失——用户不知道「这里本可以选」，需要明示。
-   */
+  /** One-line note shown on focus when the option list is empty. When options come from an external registry (e.g. the plugin page), an empty list makes the whole dropdown disappear - the user would not know this was selectable, so say it explicitly. */
   emptyHint?: string;
-  /**
-   * 能否输入候选之外的自由值（默认能：脚本参数、训练参数等靠它）。关掉即
-   * 纯下拉选择——输入行只用于过滤候选，回车选过滤后第一条，未命中不算数。
-   */
+  /** Whether free values outside the options are allowed (default true; script/training params rely on it). Off = pure dropdown - the input only filters options, Enter picks the first filtered one, a miss does not count. */
   allowCustom?: boolean;
-  /** 候选匹配模式：substring=子串包含（默认）；prefix=按 value 前缀，适合 kind 这类短词表 */
+  /** Option matching: substring=substring containment (default); prefix=value prefix, for short vocabularies like kind */
   filterMode?: 'substring' | 'prefix';
 }) {
   const { t } = useT();
   const [draft, setDraft] = useState('');
   const [open, setOpen] = useState(false);
   const rootRef = useRef<HTMLDivElement>(null);
-  /* 弹层 Portal 化的坐标基准与豁免集合同 SearchSelect：对齐输入行、
-     滚动/缩放重算、外部点击判定带上 panelRef */
+  /* Portal popover coordinate base and exemption set are the same as SearchSelect: align to the input row, recompute on scroll/resize, outside-click detection includes panelRef */
   const rowRef = useRef<HTMLDivElement>(null);
   const panelRef = useRef<HTMLDivElement>(null);
   const [rect, setRect] = useState<DOMRect | null>(null);
@@ -263,7 +240,7 @@ export function TagInput({
               key={v}
               className="bg-secondary text-foreground inline-flex max-w-full items-center gap-1 rounded px-1.5 py-0.5 text-[12px]"
             >
-              {/* 候选里带 label 时 chip 显示 label（如插件显示登记名），自由值显示原文 */}
+              {/* Chips show the label when the candidate has one (e.g. plugins show the registered name); free values show the raw text */}
               <span className="truncate">
                 {options.find((o) => o.value === v)?.label ?? v}
               </span>
@@ -294,7 +271,7 @@ export function TagInput({
             if (e.nativeEvent.isComposing) return;
             if (e.key === 'Enter') {
               e.preventDefault();
-              /* 自由值原文收进 chip；仅选择模式跟随同文件 SearchSelect：选过滤后第一条，未命中不算数 */
+              /* Free values go into chips verbatim; select-only mode follows SearchSelect in this file: pick the first filtered one, a miss does not count */
               if (allowCustom) add(draft);
               else if (filtered[0]) add(filtered[0].value);
             } else if (e.key === 'Backspace' && !draft && values.length) {
@@ -329,7 +306,7 @@ export function TagInput({
               ))}
             </div>
           ) : (
-            /* 空清单也要有反馈：一行不可点的说明，告诉用户候选从哪来、还能手输 */
+            /* Empty lists still need feedback: a non-clickable line telling the user where options come from and that manual input works */
             <div
               ref={panelRef}
               className="text-muted-foreground border-border bg-popover fixed z-50 rounded-md border px-3 py-1.5 text-[12px] shadow-md"

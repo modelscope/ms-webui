@@ -1,3 +1,5 @@
+// Copyright (c) ModelScope Contributors. All rights reserved.
+
 import { useEffect, useRef, useState } from 'react';
 import { Link, useNavigate } from 'react-router-dom';
 import { Pencil, Plus, PowerOff, Trash2, Upload, Workflow as WorkflowIcon } from 'lucide-react';
@@ -32,12 +34,7 @@ import { releaseWorkflowSession } from '../../api/workflow';
 import { PRESETS, clonePreset } from './presets';
 import { useT, type MessageKey } from '@/i18n';
 
-/**
- * 编排实验列表。脚手架只是初始状态：新建时弹出卡片选择（每个脚手架
- * 一张 + 空白），点击即以该脚手架为起点创建一个可拖动编辑、可保存的
- * 实验；实验本体持久在 ~/.trainbench/flows.json，跨浏览器刷新与 dev server
- * 重启存活。
- */
+/** Workflow experiment list. Scaffolds are only initial state: 'new' shows a card picker (one per scaffold + blank), and clicking creates an editable, saveable experiment from that scaffold. Experiments persist in ~/.trainbench/flows.json and survive browser refreshes and dev server restarts. */
 export function WorkflowListPage() {
   const { t } = useT();
   const navigate = useNavigate();
@@ -53,14 +50,13 @@ export function WorkflowListPage() {
     return () => { alive = false; };
   }, []);
 
-  /** 从一张脚手架卡片（或空白）创建新实验并直接进入编辑 */
+  /** Create a new experiment from a scaffold card (or blank) and enter the editor directly */
   const startFrom = async (presetKey: string) => {
     if (creating) return;
     setCreating(true);
     try {
       const preset = PRESETS.find((p) => p.key === presetKey);
-      /* 脚手架本身即当前版本契约：新建时必须把版本章写进落盘图，否则编辑页读入
-       * 按「缺 version 记 v4」走升级服务，每个新实验都弹一次转换框。 */
+      /* Scaffolds are already the current-version contract: the version stamp must be written into the persisted graph on creation, otherwise the editor would read it as 'missing version = v4' and route through the upgrade service, popping a conversion dialog for every new experiment. */
       const graph = preset
         ? (() => {
             const copy = clonePreset(preset);
@@ -79,11 +75,7 @@ export function WorkflowListPage() {
     }
   };
 
-  /*
-   * 分享链路的导入端（导出在编辑页工具栏）：解析 YAML 工程文件并落一条
-   * 新记录，跳到它的编辑页——后续加载/升级/回填链路原样接管（旧版本图
-   * 自动弹升级窗）。画布几何/口位/slot/循环框是全量形态，round-trip 还原。
-   */
+  /* Import end of the share flow (export is on the editor toolbar): parse the YAML project file, add a new record and jump to its editor — the load/upgrade/backfill chain takes over from there (old-version graphs pop the upgrade dialog). Canvas geometry / port sides / slots / loop frames are in full form, round-trip preserved. */
   const fileRef = useRef<HTMLInputElement>(null);
   const importYamlFile = async (file: File) => {
     let parsed: unknown;
@@ -143,10 +135,7 @@ export function WorkflowListPage() {
       .catch((error) => toast.error(String(error)));
   };
 
-  /*
-   * 释放实验的常驻会话：终止数据源、关闭模型与采样引擎，显存归还。
-   * 运行中的不允许直接放（先停止本次运行），与编辑页同一档语义。
-   */
+  /* Release an experiment's resident session: terminate the data source, close the model and sampler, return GPU memory. Running experiments cannot be released directly (stop the run first), same semantics as the editor. */
   const release = async (flow: FlowSummary) => {
     if (!flow.session) return;
     try {
@@ -158,7 +147,7 @@ export function WorkflowListPage() {
     }
   };
 
-  /** 会话在途（不允许直接释放，先去编辑页停止） */
+  /** Session in flight (release not allowed; stop it from the editor first) */
   const inFlight = (state: string) =>
     ['queued', 'running', 'pausing', 'stopping', 'releasing'].includes(state);
 

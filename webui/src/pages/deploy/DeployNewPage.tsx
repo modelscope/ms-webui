@@ -1,3 +1,5 @@
+// Copyright (c) ModelScope Contributors. All rights reserved.
+
 import { useEffect, useMemo, useRef, useState } from 'react';
 import { useNavigate, useSearchParams } from 'react-router-dom';
 import { Info, Rocket } from 'lucide-react';
@@ -21,16 +23,7 @@ import { prefillIntro, usePrefill } from '@/store/prefill';
 import { useT } from '@/i18n';
 import { ParallelPlanner, type ParallelValue } from './ParallelPlanner';
 
-/**
- * 新建部署：表单直连 vite 任务执行器（POST /api/deploy）。
- * attached 模式（无 --detach）：任务由 TrainBench 持有，停止=SIGTERM 优雅关停；
- * 多部署各占一个端口、路径都是标准 /v1。就绪后 endpoint 自动进模型配置页。
- * 显卡分配两模式：本机选卡走 CUDA_VISIBLE_DEVICES；声明卡数只声明张数
- * （不挑具体卡：本机由驱动分配，远端卡由集群调度）。卡数统一进 --nproc_per_node——
- * Ray 据此给 sampler 分 N 张卡，张量并行由引擎从可见卡自动推出。
- * 集群档可另填 Ray 集群地址（--ray_address）连接已有集群；留空 = 任务内
- * 独立集群（RAY_TMPDIR 隔离，见 rayTmpDir）。
- */
+/** New deployment: the form talks directly to the vite task runner (POST /api/deploy). Attached mode (no --detach): the task is owned by TrainBench and stopping sends SIGTERM for a graceful shutdown. Each deployment owns a port, all serving the standard /v1 path. Once ready, the endpoint is added to the model config page automatically. GPU allocation has two modes: local mode selects cards via CUDA_VISIBLE_DEVICES; declaring a card count only states the number (no specific cards: locally the driver assigns them, remotely the cluster scheduler does). The card count feeds --nproc_per_node (Ray gives the sampler N cards; tensor parallelism is derived by the engine from the visible cards). The cluster tier optionally takes a Ray cluster address (--ray_address) to join an existing cluster; empty = a dedicated in-task cluster (isolated via RAY_TMPDIR, see rayTmpDir) */
 export function DeployNewPage() {
   const { t } = useT();
   const { mode } = useSettings();
@@ -38,44 +31,35 @@ export function DeployNewPage() {
   const [searchParams] = useSearchParams();
   const prefill = usePrefill('deploy');
   const [model, setModel] = useState('');
-  /* 部署模型名（--served_model_name）：留空提交则后端按模型路径尾段推导登记 */
+  /* Deployed model name (--served_model_name): if left empty on submit, the backend derives and registers it from the model path tail */
   const [servedName, setServedName] = useState('');
-  /* 名字是否自动跟随模型：手填/预填非空后置 false，换选模型不再覆盖；清空回自动 */
+  /* Whether the name auto-follows the model: set to false once manually entered or prefilled non-empty, so changing the model no longer overwrites it; clearing returns to auto */
   const servedNameAuto = useRef(true);
   const [engine, setEngine] = useState('vllm');
-  /* 服务端口默认 9000：改成 0 则交回后端自动挑空闲端口（pickFreePort(8100)） */
+  /* Service port defaults to 9000; set it to 0 to let the backend pick a free port (pickFreePort(8100)) */
   const [port, setPort] = useState<number | undefined>(9000);
   const [gpuSel, setGpuSel] = useState<GpuSelection>(EMPTY_GPU_SELECTION);
   const [plugins, setPlugins] = useState<string[]>([]);
   const [adapters, setAdapters] = useState<string[]>([]);
-  /* 合并单个 LoRA 进权重（--merge_lora）：与 adapters 直挂二选一——勾了它启动慢但请求免 adapter 路由 */
+  /* Merge a single LoRA into the weights (--merge_lora): mutually exclusive with directly attached adapters; slower startup, but requests need no adapter routing */
   const [mergeLora, setMergeLora] = useState(false);
-  /* 并行度（TP/PP/EP 抽象字段，按引擎映射旗标）：TP/PP 为 1、EP 关闭时命令行不输出 */
+  /* Parallelism (abstract TP/PP/EP fields mapped to engine flags): omitted from the command line when TP/PP are 1 and EP is off */
   const [parallel, setParallel] = useState<ParallelValue>({ tp: 1, pp: 1, ep: false });
   const [extraArgs, setExtraArgs] = useState('');
   const [submitting, setSubmitting] = useState(false);
   const [modelOptions, setModelOptions] = useState<SearchOption[]>([]);
-  /* 本机训练 ckpt：path -> 条目（选中时联动填 model/adapters） */
+  /* Local training checkpoints: path -> entry (selecting one also fills model/adapters) */
   const [ckptMap, setCkptMap] = useState<Record<string, CkptEntry>>({});
-  /*
-   * 选中 ckpt 的回显名（「底座:断点名」）：model 字段落到的是底座名，多个断点
-   * 同底座时回显 value 分不出选的是哪个——SearchSelect 的 display 覆盖文本
-   * 由此供给；未选 ckpt 时空串 = 回显 value 原文。
-   */
+  /* Display name of the selected checkpoint ('base:checkpoint'): the model field holds only the base name, so with several checkpoints on the same base the value alone cannot tell which one is selected; SearchSelect's display override text is supplied from here. Empty when no checkpoint is selected = show the value as is */
   const [pickedCkpt, setPickedCkpt] = useState('');
   const [pluginOptions, setPluginOptions] = useState<SearchOption[]>([]);
 
-  /*
-   * 模型选中入口（表单与「将要执行」共用）：单模型输入——命中本机训练 ckpt 时
-   * 自动分流，用户不感知：full 断点 model 直接填路径；LoRA 断点经 lineage.json
-   * 自动配出训练底座（model）并把断点路径写进 adapters（无输入框，仅命令预览
-   * 体现）。后改 model 不自动清 adapters。
-   */
+  /* Model selection entry (shared by the form and the 'will run' preview): a single model input that transparently routes local training checkpoints: a full checkpoint fills the path into model directly; a LoRA checkpoint resolves its training base into model via lineage.json and writes the checkpoint path into adapters (no input field, visible only in the command preview). Changing model afterwards does not clear adapters */
   const pickModel = (v: string) => {
     const hit = ckptPick(ckptMap, v);
     const next = hit ? hit.model : v;
     setModel(next);
-    /* 自动跟随模式下部署名取模型尾段（与后端推导同式）；手填过则保留用户起的名字 */
+    /* In auto-follow mode the deployment name is the model path tail (same formula as the backend); a manually entered name is kept */
     if (servedNameAuto.current) setServedName(next.split('/').pop() || '');
     if (hit) {
       setPickedCkpt(ckptOption(ckptMap[v]).label ?? '');
@@ -86,11 +70,7 @@ export function DeployNewPage() {
   };
 
   useEffect(() => {
-    /*
-     * 模型候选一次装配：注册表清单（python 探针，秒级）与本机 ckpt（实时扫描，
-     * 毫秒级）各自先行 set 会互相覆盖；两路到齐一次拼接，ckpt 排前——空关键
-     * 词下拉截前 50，排在千余条注册表后面永远轮不到显示。
-     */
+    /* Model candidates are assembled in one pass: setting the registry list (python probe, seconds) and the local checkpoints (live scan, milliseconds) separately would overwrite each other, so both are concatenated once both arrive, with checkpoints first: with an empty query the dropdown shows the first 50, and checkpoints placed after a thousand-plus registry entries would never be shown */
     void Promise.all([
       listCatalog().then((c) => c.models).catch(() => [] as CatalogEntry[]),
       listCkptCatalog(),
@@ -101,20 +81,15 @@ export function DeployNewPage() {
     listPlugins()
       .then((ps) => setPluginOptions(ps.map((p) => ({ value: p.source, label: p.id, hint: p.note }))))
       .catch(() => {
-        /* 同上 */
+        /* Same as above */
       });
   }, []);
 
-  /*
-   * 两个带参入口：?from=<部署任务 id>「以此为模板新建」预填该部署的参数
-   * （端口留 0 让新任务自选，避免与模板本体抢同一端口）；?model=<路径> 是
-   * 导出详情页「去部署」带来的产物目录，只预填模型字段。任务不存在（TrainBench
-   * 重启后内存表清空）时静默退化为普通新建。
-   */
+  /* Two parameterized entries: ?from=<deployment task id> prefills that deployment's parameters as a template ('new from this'; port stays 0 so the new task picks its own and does not contend with the template); ?model=<path> is the artifact directory brought by the export detail page's 'Deploy' action and only prefills the model field. A missing task (the in-memory table is cleared by a TrainBench restart) silently falls back to a plain new deployment */
   useEffect(() => {
     const from = searchParams.get('from');
     const presetModel = searchParams.get('model');
-    /* AI 预填与带参入口互斥：带了预填就不回填 URL 预设 */
+    /* AI prefill and URL params are mutually exclusive: with a prefill, URL presets are not applied */
     if (prefill) return;
     if (presetModel) setModel(presetModel);
     if (!from) return;
@@ -140,14 +115,11 @@ export function DeployNewPage() {
         setParallel({ tp: src.tp ?? 1, pp: src.pp ?? 1, ep: src.ep ?? false });
       })
       .catch(() => {
-        /* 后端暂不可达：保持空表单 */
+        /* Backend unreachable: keep the form empty */
       });
   }, [searchParams]);
 
-  /*
-   * 首页 AI 创建工具带来的预填：mount 时读取（读取即清），字段缺失静默忽略。
-   * 选卡两形态互斥：卡号列表（本机）或卡数（集群），优先卡号列表。
-   */
+  /* Prefill from the home-page AI create tool: read on mount (reading clears it); missing fields are silently ignored. The two card-selection forms are mutually exclusive: a card id list (local) or a card count (cluster); the id list wins */
   useEffect(() => {
     if (!prefill) return;
     const f = prefill.fields;
@@ -170,11 +142,11 @@ export function DeployNewPage() {
     } else if (Number.isInteger(f.gpuCount) && (f.gpuCount as number) > 0) {
       setGpuSel({ ...EMPTY_GPU_SELECTION, mode: 'cluster', count: f.gpuCount as number });
     }
-    /* AI 预填的 Ray 集群地址：独立分支（可与卡数同传），函数式更新不覆盖上面装配的档位 */
+    /* Ray cluster address from the AI prefill: a separate branch (can be passed together with the card count); the functional update does not overwrite the tier assembled above */
     if (typeof f.ray_address === 'string' && f.ray_address.trim()) {
       setGpuSel((prev) => ({ ...prev, rayAddress: f.ray_address as string }));
     }
-    /* AI 预填的并行度：>1/true 才收，函数式合并不覆盖上面已装配的值 */
+    /* Parallelism from the AI prefill: only values >1/true are accepted; the functional merge does not overwrite the values assembled above */
     setParallel((prev) => ({
       tp: Number.isInteger(f.tp) && (f.tp as number) > 1 ? (f.tp as number) : prev.tp,
       pp: Number.isInteger(f.pp) && (f.pp as number) > 1 ? (f.pp as number) : prev.pp,
@@ -183,9 +155,9 @@ export function DeployNewPage() {
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, []);
 
-  /* 卡数：本机模式取勾选数，集群模式取声明的卡数；进 --nproc_per_node */
+  /* Card count: number of selected cards in local mode, declared count in cluster mode; feeds --nproc_per_node */
   const nproc = gpuSel.mode === 'local' ? gpuSel.cards.length : (gpuSel.count ?? 0);
-  /* 合并只在真的挂着 adapter（选中 LoRA ckpt 联动写入）时生效：全量模型时开关置灰 */
+  /* Merging only applies when an adapter is actually attached (written when a LoRA checkpoint is selected); the switch is disabled for full models */
   const merging = mergeLora && adapters.length > 0;
 
   const preview = useMemo(() => {
@@ -198,15 +170,15 @@ export function DeployNewPage() {
       'swift deploy \\',
       `    --model ${model || t('dp.cmdModel')} \\`,
       `    --infer_backend ${engine} \\`,
-      /* 部署名跟随输入框；留空则与后端同式推导 basename（预览如实展示将生效的名字） */
+      /* Deployment name follows the input; when empty it is derived as basename, same as the backend (the preview shows the name that will take effect) */
       `    --served_model_name ${servedName.trim() || model.trim().split('/').pop() || t('dp.cmdServedName')} \\`,
       ...(adapters.length ? [`    --adapters ${adapters.join(' ')} \\`] : []),
-      /* merging 只在真的挂着 adapter 时为真：选的是全量模型时开关置灰且不生效 */
+      /* merging is true only when an adapter is actually attached; the switch is disabled and ineffective for full models */
       ...(merging ? ['    --merge_lora true \\'] : []),
       ...(plugins.length ? [`    --external_plugins ${plugins.join(' ')} \\`] : []),
       ...(nproc > 1 ? [`    --nproc_per_node ${nproc} \\`] : []),
       ...pFlags.map((f) => `    ${f} \\`),
-      /* 集群档指定了 Ray 地址：--ray_address 连接已有集群（空 = 任务内独立集群，不显示） */
+      /* Ray address given in the cluster tier: --ray_address joins an existing cluster (empty = dedicated in-task cluster, not shown) */
       ...(gpuSel.mode === 'cluster' && gpuSel.rayAddress.trim()
         ? [`    --ray_address ${gpuSel.rayAddress.trim()} \\`]
         : []),
@@ -232,7 +204,7 @@ export function DeployNewPage() {
         ...(adapters.length ? { adapters } : {}),
         ...(merging ? { mergeLora: true } : {}),
         ...(extraArgs.trim() ? { extraArgs: extraArgs.trim() } : {}),
-        /* 两模式互斥：本机给卡号列表，集群给卡数 */
+        /* Mutually exclusive modes: local gives a card id list, cluster gives a card count */
         ...(gpuSel.mode === 'local'
           ? gpuSel.cards.length
             ? { gpus: gpuSel.cards }
@@ -240,16 +212,16 @@ export function DeployNewPage() {
           : gpuSel.count
             ? { gpuCount: gpuSel.count }
             : {}),
-        /* 集群档的 Ray 集群地址：填了才传（空 = 任务内独立集群） */
+        /* Ray cluster address in the cluster tier: passed only when filled (empty = dedicated in-task cluster) */
         ...(gpuSel.mode === 'cluster' && gpuSel.rayAddress.trim()
           ? { rayAddress: gpuSel.rayAddress.trim() }
           : {}),
-        /* 并行度：TP/PP >1、EP 开启才传（服务端按引擎映射旗标） */
+        /* Parallelism: passed only when TP/PP > 1 or EP is on (the server maps them to engine flags) */
         ...(parallel.tp > 1 ? { tp: parallel.tp } : {}),
         ...(parallel.pp > 1 ? { pp: parallel.pp } : {}),
         ...(parallel.ep ? { ep: true } : {}),
       });
-      /* 启动即记入侧栏「最近」；任务 id 作去重键，重复启动别的部署不挤掉它 */
+      /* Recorded in the sidebar 'Recent' list on launch; the task id is the dedup key, so launching other deployments does not evict it */
       pushRecent({
         id: `deploy:${id}`,
         label: t('dp.taskLabel', { name: servedName.trim() || model.trim().split('/').pop() || model.trim() }),
@@ -264,13 +236,13 @@ export function DeployNewPage() {
     }
   };
 
-  /* 交给 AI 助手的字段（单模型语义：adapter 经 ckpt 联动自动配，不再单独暴露） */
+  /* Fields handed to the AI assistant (single-model semantics: the adapter is configured via checkpoint linkage and not exposed separately) */
   const fields: ConfigField[] = [
     { key: 'model', label: t('dp.modelLabel'), value: model, apply: pickModel },
     {
       key: 'served_name',
       label: t('dp.servedName'),
-      /* 展示实际生效值（空 = 后端推导 basename），与命令预览同源 */
+      /* Shows the value that actually takes effect (empty = backend-derived basename), from the same source as the command preview */
       value: servedName.trim() || model.trim().split('/').pop() || '',
       apply: (v) => {
         setServedName(v.trim());
@@ -308,11 +280,7 @@ export function DeployNewPage() {
       extraArgs={extraArgs}
       onExtraArgsChange={setExtraArgs}
       actions={
-        /*
-         * space(展览)模式创建置灰:部署会在运行机 spawn vLLM 常驻占 GPU,
-         * 服务端已一律 403(vite.config.ts expo 防线);入口保留、悬停说明。
-         * TooltipTrigger 包一层 span——disabled 按钮不冒泡 hover 事件。
-         */
+        /* Create is disabled in space (expo) mode: deployment would spawn a resident vLLM on the run machine and occupy GPUs; the server already returns 403 for it (expo guard in vite.config.ts). The entry is kept with a hover explanation. TooltipTrigger is wrapped in a span because disabled buttons do not emit hover events */
         mode === 'expo' ? (
           <Tooltip>
             <TooltipTrigger asChild>
@@ -342,7 +310,7 @@ export function DeployNewPage() {
                   options={modelOptions}
                   placeholder="Qwen/Qwen3-8B"
                   display={pickedCkpt || undefined}
-                  /* 注册表上千条：空输入不弹全量清单，键入后展示搜索结果（与训练页同款） */
+                  /* The registry has thousands of entries: no full list on empty input; search results are shown after typing (same as the training page) */
                   searchOnly
                 />
               </Field>
@@ -352,7 +320,7 @@ export function DeployNewPage() {
                   value={servedName}
                   onChange={(e) => {
                     setServedName(e.target.value);
-                    /* 清空视为回到自动跟随；非空手填后换选模型不再覆盖 */
+                    /* Clearing returns to auto-follow; after a non-empty manual entry, changing the model no longer overwrites the name */
                     servedNameAuto.current = e.target.value.trim() === '';
                   }}
                   placeholder={t('dp.servedNamePh')}
@@ -389,7 +357,7 @@ export function DeployNewPage() {
                 />
               </Field>
               <Field label={t('dp.mergeLora')} hint={t('dp.mergeLoraHint')}>
-                {/* 开关带状态字（一格网格里只放一枚 Switch 会显得空）；无 adapter（全量模型）时置灰，checked 显示实际生效值 */}
+                {/* Switch with a status label (a lone Switch in a grid cell looks empty); disabled without an adapter (full model), checked shows the effective value */}
                 <div className="flex h-8 items-center gap-2.5">
                   <Switch checked={merging} onCheckedChange={setMergeLora} disabled={!adapters.length} />
                   <span className="text-muted-foreground text-[12px]">{merging ? t('tn.switchOn') : t('tn.switchOff')}</span>

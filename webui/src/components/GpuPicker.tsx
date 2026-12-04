@@ -1,3 +1,5 @@
+// Copyright (c) ModelScope Contributors. All rights reserved.
+
 import { useEffect, useRef, useState } from 'react';
 import { cn } from 'cn';
 import { NumberInput, SegmentedControl } from '@/components/FormField';
@@ -5,21 +7,18 @@ import { Input } from '@/components/ui/input';
 import { useT } from '@/i18n';
 import { listGpus, type GpuInfo } from '@/api/deploy';
 
-/** 显卡分配的三种模式：本机选卡、声明卡数，或 remote（twinkle-server 端点） */
+/** Three GPU allocation modes: local GPU selection, declared GPU count, or remote (twinkle-server endpoint) */
 export interface GpuSelection {
   mode: 'local' | 'cluster' | 'remote';
-  /** local：选中的本机卡号 */
+  /** local: selected local GPU ids */
   cards: number[];
-  /** cluster：只声明张数不挑具体卡（本机直跑由驱动分配；ray 集群由调度器分配） */
+  /** cluster: only a count, no specific GPUs (assigned by the driver for local runs, by the scheduler on a ray cluster) */
   count: number | undefined;
-  /** remote：twinkle-server 地址（模型常驻 server，训练经 twinkle_client 打过去） */
+  /** remote: twinkle-server address (the model lives on the server; training goes through twinkle_client) */
   serverUrl: string;
-  /** remote：server 的 api key；空/无鉴权的 server 可留空 */
+  /** remote: server api key; may be left empty for a server without auth */
   serverApiKey: string;
-  /**
-   * cluster：Ray 集群地址（训练经 RAY_ADDRESS 环境变量、部署经 --ray_address
-   * 连接已有集群）；空 = 不指定，任务内起独立集群（auto/本机 head）。
-   */
+  /** cluster: Ray cluster address (training connects via the RAY_ADDRESS env var, deploy via --ray_address); empty = unspecified, the task starts its own cluster (auto / local head) */
   rayAddress: string;
 }
 
@@ -27,7 +26,7 @@ export const EMPTY_GPU_SELECTION: GpuSelection = {
   mode: 'local', cards: [], count: undefined, serverUrl: '', serverApiKey: '', rayAddress: '',
 };
 
-/** 一张 GPU 的选择卡片：型号 + 显存占用条，点击切换选中 */
+/** Selection card for one GPU: model + memory usage bar, click to toggle */
 function GpuCard({
   gpu,
   active,
@@ -53,7 +52,7 @@ function GpuCard({
         {busy && <span className="text-state-failed text-[11px]">{t('gpu.busy')}</span>}
       </div>
       <span className="text-muted-foreground w-full truncate text-[11px]">{gpu.name}</span>
-      {/* 显存占用条：满的那截跟着占用率换色，一眼看出哪张卡能用 */}
+      {/* VRAM usage bar: the filled part changes color with utilization so usable cards are obvious at a glance */}
       <div className="bg-muted h-1.5 w-full overflow-hidden rounded-full">
         <div
           className={cn('h-full rounded-full', busy ? 'bg-state-failed/70' : 'bg-primary/60')}
@@ -67,16 +66,7 @@ function GpuCard({
   );
 }
 
-/**
- * 显卡分配选择器：部署与训练的新建页共用。
- *
- * 三种模式互斥——本机选卡给出的是「用哪几张」（卡号进 CUDA_VISIBLE_DEVICES），
- * 声明卡数给出的是「要几张」（不挑具体卡：本机直跑由驱动分配，ray 集群等由
- * 调度器决定实际落在哪些卡上），remote 给出的是 twinkle-server 端点
- * （模型常驻 server，不占本机卡，训练经 twinkle_client 走 HTTP）。组件自己探测
- * 本机 GPU 并默认勾第一张空闲卡；探测不到（无 nvidia-smi / 无卡）时本机模式
- * 退化为「不设卡限制」。
- */
+/** GPU allocation picker shared by the deploy and train create pages. The three modes are mutually exclusive: local selection gives which GPUs (ids go into CUDA_VISIBLE_DEVICES), a declared count gives how many (assigned by the driver for local runs or by the scheduler on a ray cluster), remote gives a twinkle-server endpoint (the model lives on the server and no local GPU is used; training goes over HTTP via twinkle_client). The component probes local GPUs and preselects the first idle one; without nvidia-smi or GPUs the local mode degrades to no GPU restriction. */
 export function GpuPicker({
   value,
   onChange,
@@ -87,18 +77,18 @@ export function GpuPicker({
 }: {
   value: GpuSelection;
   onChange: (v: GpuSelection) => void;
-  /** false = 不展示本机选卡档（训练锁集群调度时：本机卡号对集群无意义） */
+  /** false = hide the local selection mode (when training is locked to cluster scheduling local GPU ids are meaningless) */
   allowLocal?: boolean;
-  /** false = 只本机选卡（代码训练等场景：声明卡数没有注入落点，不展示以免静默失效） */
+  /** false = local selection only (e.g. code training: a declared count has no injection point and would silently be a no-op) */
   allowCluster?: boolean;
-  /** false = 不展示 remote 档（默认：只有画布编排页的图会话消费 remote 端点） */
+  /** false = hide the remote mode (default: only the orchestrator page's graph session consumes remote endpoints) */
   allowRemote?: boolean;
-  /** false = cluster 档不展示 Ray 集群地址输入（导出等无 ray 场景的页面） */
+  /** false = the cluster mode hides the Ray cluster address input (pages without ray, such as export) */
   allowRayAddress?: boolean;
 }) {
   const [gpus, setGpus] = useState<GpuInfo[]>([]);
   const { t } = useT();
-  /* effect 只跑一次，但自动选卡要读「最新」选择（用户可能已切到集群模式），用 ref 保存 */
+  /* The effect runs once, but auto-selection must read the latest mode (the user may have switched to cluster), hence the ref */
   const valueRef = useRef(value);
   valueRef.current = value;
 
@@ -106,7 +96,7 @@ export function GpuPicker({
     listGpus()
       .then((list) => {
         setGpus(list);
-        /* 默认勾第一张看起来空闲的卡；全忙就勾第一张，让用户自己换 */
+        /* Preselect the first apparently idle GPU; if all are busy, the first one - the user can change it */
         const free = list.find((g) => g.total > 0 && g.used / g.total <= 0.5) ?? list[0];
         if (free && valueRef.current.mode === 'local' && !valueRef.current.cards.length) {
           onChange({ ...valueRef.current, cards: [free.index] });
@@ -124,7 +114,7 @@ export function GpuPicker({
         : [...value.cards, index].sort((a, b) => a - b),
     });
 
-  /* 档位清单随开关装配：只剩一档时不渲染切换条，直接呈现该档内容 */
+  /* Modes are assembled from the switches: with a single mode no switch bar is rendered, only that mode's content */
   const modeOptions = [
     ...(allowLocal ? [{ value: 'local', label: t('gpu.local') }] : []),
     ...(allowCluster ? [{ value: 'cluster', label: t('gpu.cluster') }] : []),

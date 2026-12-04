@@ -1,30 +1,22 @@
-/**
- * 对话会话的元数据注册：每段对话一个 {id, title, updatedAt}。
- *
- * 与 store/recent.ts 同一套模式（localStorage + useSyncExternalStore）：
- * 消息本体由 ChatPage 自行持久化（trainbench-turns），这里只登记
- * 「有哪些对话、各自叫什么」，供左侧会话列表与侧栏「最近」跳转使用。
- */
+// Copyright (c) ModelScope Contributors. All rights reserved.
+
+/** Chat session metadata registry: one {id, title, updatedAt} per chat. Same pattern as store/recent.ts (localStorage + useSyncExternalStore). Message bodies are persisted by ChatPage itself (trainbench-turns); this only records which chats exist and their titles, for the sidebar chat list and sidebar 'Recent' links. */
 
 import { useSyncExternalStore } from 'react';
 
 export interface ChatMeta {
-  /** 会话 id，同时是消息分桶（turns）的键 */
+  /** Chat id; also the key of the message (turns) bucket */
   id: string;
-  /** 列表标题，取该会话第一句话的截断 */
+  /** List title: truncated first message of the chat */
   title: string;
-  /** 最近一条消息的时间（ms 时间戳） */
+  /** Time of the latest message (ms timestamp) */
   updatedAt: number;
-  /**
-   * 归属页面（ModuleKey）：页面助手（PageAssistant）新建的会话带此标记，
-   * 只出现在本页助手面板的会话清单里，对话页（ChatPage）不列。缺省 =
-   * 首页对话，两边互不展示对方的面。
-   */
+  /** Owning page (ModuleKey). Chats created by a page assistant (PageAssistant) carry it and are listed only in that page's assistant panel, not in ChatPage. Default = home chat; neither side shows the other's chats. */
   page?: string;
 }
 
 const KEY = 'trainbench-chats';
-/** 项目改名 TrainBench 的一次性迁移：旧键只读一次并写回新键，对话列表不因改名清零 */
+/** One-time migration for the rename to TrainBench: the old key is read once and written back under the new key, so the chat list survives the rename */
 const LEGACY_KEY = 'swift-webui-chats';
 
 function load(): ChatMeta[] {
@@ -36,10 +28,7 @@ function load(): ChatMeta[] {
     }
     const parsed = raw ? (JSON.parse(raw) as ChatMeta[]) : [];
     if (!Array.isArray(parsed)) return [];
-    /*
-     * 存量清洗：旧版 pushChat 在新建会话时插入了两条同 id 记录（列表渲染
-     * 成对条目、删除时一起消失）。按 id 去重，同 id 保留 updatedAt 最新的一条。
-     */
+    /* Legacy cleanup: an older pushChat inserted two records with the same id when creating a chat (rendered as paired entries, removed together). Dedupe by id, keeping the one with the latest updatedAt. */
     const byId = new Map<string, ChatMeta>();
     for (const c of parsed) {
       const seen = byId.get(c.id);
@@ -47,7 +36,7 @@ function load(): ChatMeta[] {
     }
     return [...byId.values()];
   } catch {
-    /* 存储损坏（手改过/旧格式）时从零开始，不值得报错打断 */
+    /* Start from scratch on corrupted storage (hand-edited or old format); not worth interrupting with an error */
     return [];
   }
 }
@@ -59,13 +48,12 @@ function persist() {
   try {
     localStorage.setItem(KEY, JSON.stringify(items));
   } catch {
-    /* 写失败只影响持久化，不影响本次会话 */
+    /* Write failure only affects persistence, not this session */
   }
-  /* 服务端镜像：任何会话面写（含删除）都触发防抖推送 */
+  /* Server mirror: any session write (including delete) triggers a debounced push */
 }
 
-/** 注册/刷新一段会话：已存在的只上浮并更新时间，标题保持首句。page 归属
- * 只在新建时写入——续聊/上浮不改变归属（首页会话被助手续聊仍是首页的）。 */
+/** Register/refresh a chat: an existing one only bubbles up with an updated time, and the title stays the first message. page is written only on creation; resuming or bubbling never changes ownership (a home chat resumed by an assistant is still home). */
 export function pushChat(id: string, title: string, page?: string) {
   const prev = items.find((c) => c.id === id);
   items = [
@@ -76,14 +64,14 @@ export function pushChat(id: string, title: string, page?: string) {
   listeners.forEach((l) => l());
 }
 
-/** 删除一段会话（调用方负责同步清理消息与「最近」里的对应项） */
+/** Delete a chat (the caller is responsible for clearing its messages and the matching 'Recent' entry) */
 export function deleteChat(id: string) {
   items = items.filter((c) => c.id !== id);
   persist();
   listeners.forEach((l) => l());
 }
 
-/** 侧栏会话列表的订阅入口；发起方直接调 pushChat，不走 hook */
+/** Subscription entry for the sidebar chat list; initiators call pushChat directly instead of a hook */
 export function useChats(): ChatMeta[] {
   return useSyncExternalStore(
     (cb) => {

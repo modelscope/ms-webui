@@ -1,3 +1,5 @@
+// Copyright (c) ModelScope Contributors. All rights reserved.
+
 import type { ReactNode } from 'react';
 import { Link, useLocation, useNavigate } from 'react-router-dom';
 import {
@@ -43,17 +45,12 @@ const ICONS: Record<ModuleKey, ReactNode> = {
   plugins: <Plug size={14} />,
 };
 
-/**
- * 侧栏里弹出的菜单，配色跟侧栏同一套。
- *
- * 不用 shadcn 默认的 bg-popover（那是内容区/浮层的语义，比侧栏更亮），
- * 菜单用 sidebar-* 那组看起来就像从侧栏本身撑开的，跟 VS Code 一致。
- */
+/** Menus popping from the sidebar, colored with the sidebar's own palette. Not shadcn's default bg-popover (content-area/overlay semantics, lighter than the sidebar); sidebar-* makes the menu look like it grows out of the sidebar itself, as in VS Code. */
 const MENU_CLS = 'bg-sidebar border-sidebar-border text-sidebar-foreground min-w-[168px]';
 const MENU_ITEM_CLS =
   'text-sidebar-foreground/80 focus:bg-sidebar-accent focus:text-sidebar-foreground text-[13px]';
 
-/** 分组小标签，用来打断长列表，而不是一长条等距菜单 */
+/** Group label used to break up long lists instead of one long evenly spaced menu */
 function SectionLabel({ children }: { children: ReactNode }) {
   return (
     <div className="text-sidebar-foreground/40 mt-[18px] mb-1.5 px-[11px] text-xs select-none">
@@ -62,14 +59,10 @@ function SectionLabel({ children }: { children: ReactNode }) {
   );
 }
 
-/* 模块级 helper 不能用 hook：t 从调用方传进来（只收用到的签名子集） */
+/* Module-level helpers cannot use hooks: t is passed in from the caller (only the subset of the signature used) */
 type TFn = (key: MessageKey) => string;
 
-/**
- * 底部的 ModelScope 令牌状态行：图标 + 「MS Token · 已配置/未配置」，
- * 点击去设置页配置（PAT 是 research 对话默认模型与 Tinker 服务的凭据）。
- * 折叠时只剩图标，悬停 tooltip 出全名。
- */
+/** ModelScope token status row at the bottom: icon + "MS Token · configured/not configured"; click to open settings (the PAT is the credential for the research chat's default model and the Tinker service). Collapsed: icon only, with the full name in a hover tooltip. */
 function tokenRow(
   collapsed: boolean,
   configured: boolean,
@@ -112,24 +105,20 @@ function tokenRow(
   );
 }
 
-/**
- * 左侧导航。信息设计参考 Codex：小字号、紧凑行高、细图标，
- * 选中态只是一块低对比底色——导航里不出现品牌色，让内容区去承担强调。
- * 操作按钮走「非线性」：贴边的无框幽灵按钮，而非并排的按钮组。
- */
+/** Left navigation. Information design follows Codex: small font, compact line height, thin icons; the selected state is just a low-contrast background — no brand color in navigation, the content area does the emphasis. Action buttons go "non-linear": edge-hugging frameless ghost buttons rather than side-by-side button groups. */
 export function Sidebar({ collapsed }: { collapsed: boolean }) {
-  /* search 一起取：最近项的 path 带 ?conv= 这类参数，只比 pathname 会全部失配 */
+  /* Take search too: recent item paths carry params like ?conv=, comparing pathname alone would never match */
   const { pathname, search } = useLocation();
   const navigate = useNavigate();
   const { t, locale, setLocale } = useT();
 
-  /** 「最近」分组：用户真实发生过的操作（新对话、新部署…），见 store/recent.ts */
+  /** "Recent" group: actions the user actually performed (new chat, new deploy...), see store/recent.ts */
   const recent = useRecent();
 
-  /* 令牌状态（PAT 存全局设置；点击行进设置页配置） */
+  /* Token status (PAT lives in global settings; clicking the row opens settings) */
   const { settings } = useSettings();
 
-  /* 导航行的公共形状。选中/未选中只差一层底色和字重 */
+  /* Shared shape of nav rows. Selected/unselected differ only by a background layer and font weight */
   const row = (active: boolean, extra?: string) =>
     cn(
       'flex h-8 items-center gap-2.5 text-[13px] no-underline transition-colors',
@@ -140,10 +129,9 @@ export function Sidebar({ collapsed }: { collapsed: boolean }) {
       extra,
     );
 
-  /** 一个模块的导航行：折叠态包 tooltip（悬停见全名） */
+  /** Nav row for one module; wraps a tooltip when collapsed (hover for the full name) */
   const renderModule = (m: (typeof MODULES)[ModuleKey]) => {
-    /* 选中态按真实前缀命中判定，不走 moduleOf：/settings 这类独立路由会被
-     * 兜底回落成 chat，新建对话行就会在设置页亮起（Titlebar 同口径） */
+    /* The selected state is decided by real prefix match, not moduleOf: standalone routes like /settings fall back to chat there, so the new-chat row would light up on the settings page (same rule in Titlebar) */
     const active = pathname === m.path || pathname.startsWith(`${m.path}/`);
     const link = (
       <Link to={m.path} data-tour={m.key} className={row(active)}>
@@ -166,7 +154,7 @@ export function Sidebar({ collapsed }: { collapsed: boolean }) {
       className="bg-sidebar border-sidebar-border flex h-full shrink-0 flex-col overflow-hidden border-r transition-[width] duration-200"
       style={{ width: collapsed ? 60 : 240 }}
     >
-      {/* 品牌区：logo + 字标（无下拉菜单），右侧贴边的无框图标 */}
+      {/* Brand area: logo + wordmark (no dropdown), borderless icons pinned to the right */}
       <div
         className={cn(
           'flex h-[46px] shrink-0 items-center gap-1.5',
@@ -174,7 +162,7 @@ export function Sidebar({ collapsed }: { collapsed: boolean }) {
         )}
       >
         {collapsed ? (
-          /* 品牌标即回首页入口：首页是 /chat（index 与 404 兜底一致） */
+          /* Brand mark doubles as the home link: home is /chat (index and 404 fallback agree) */
           <Link
             to="/chat"
             className="transition-opacity hover:opacity-75"
@@ -191,7 +179,7 @@ export function Sidebar({ collapsed }: { collapsed: boolean }) {
               TrainBench
             </Link>
 
-            {/* 语言切换（品牌名右侧）：当前语种短码 + 下拉；语言名恒用自身语言书写 */}
+            {/* Language switch (right of the brand name): current language short code + dropdown; language names are always written in their own language */}
             <DropdownMenu>
               <DropdownMenuTrigger asChild>
                 <button
@@ -217,10 +205,7 @@ export function Sidebar({ collapsed }: { collapsed: boolean }) {
       </div>
 
       <div className="flex-1 overflow-y-auto px-2 py-0.5">
-        {/*
-         * 模块导航：对话是主入口单独置顶，其余九项不分组成一列——NAV_GROUPS
-         * 只承担罗列次序，组标题不再渲染（「最近」分组标签不受影响）。
-         */}
+        {/* Module navigation: chat is the main entry and sits on top alone; the other nine items form one ungrouped column. NAV_GROUPS only defines the listing order, group titles are no longer rendered (the 'Recent' group label is unaffected). */}
         {features.modules.includes('chat') && (
           <div className="mb-1">{renderModule(MODULES.chat)}</div>
         )}
@@ -228,7 +213,7 @@ export function Sidebar({ collapsed }: { collapsed: boolean }) {
           .filter((k) => features.modules.includes(k))
           .map((k) => renderModule(MODULES[k]))}
 
-        {/* 最近：用户真实操作过的对象（对话、部署……），来自 store/recent.ts */}
+        {/* Recent: objects the user actually touched (chats, deployments, ...), from store/recent.ts */}
         {!collapsed && recent.length > 0 && (
           <>
             <SectionLabel>{t('common.recent')}</SectionLabel>
@@ -238,7 +223,7 @@ export function Sidebar({ collapsed }: { collapsed: boolean }) {
                 to={item.path}
                 title={item.label}
                 className={row(
-                  /* here 与 item.path 同构（pathname + ?query），对话项才能对上号 */
+                  /* here is shaped like item.path (pathname + ?query) so chat items can match */
                   pathname + search === item.path || (pathname + search).startsWith(`${item.path}/`),
                   'h-[30px]',
                 )}
@@ -250,11 +235,7 @@ export function Sidebar({ collapsed }: { collapsed: boolean }) {
         )}
       </div>
 
-      {/*
-       * 底部：ModelScope 令牌状态行（点击去设置页的令牌分组——#ms-token 锚点
-       * 直达对应行；展览模式令牌只在本浏览器会话内存，本地模式存本机设置
-       * 文件）；齿轮进设置页，贴右下角。
-       */}
+      {/* Bottom: ModelScope token status row (click goes to the token group in settings via the #ms-token anchor; the demo-mode token lives only in this browser session's memory, local mode stores it in the local settings file); gear opens settings, pinned bottom-right. */}
       <div className="border-sidebar-border shrink-0 border-t p-2">
         {tokenRow(collapsed, Boolean(settings.msToken), () => navigate('/settings#ms-token'), t)}
 

@@ -1,3 +1,5 @@
+// Copyright (c) ModelScope Contributors. All rights reserved.
+
 import { useEffect, useMemo, useRef, useState } from 'react';
 import { Link, useNavigate, useParams } from 'react-router-dom';
 import { toast } from 'sonner';
@@ -51,10 +53,7 @@ import { contentHeight } from '@/layout/metrics';
 import { useSettings } from '@/settings/SettingsContext';
 import { MODULES } from '@/theme/modules';
 
-/**
- * 给每个节点起一个能在 YAML 和代码里被引用的名字。
- * 同类型出现多次才加序号——只有一个 loss 时就叫 loss，不叫 loss_1。
- */
+/** Name each node so it can be referenced in YAML and code. A numeric suffix is added only when the type repeats — a single loss is named loss, not loss_1. */
 function stepNames(nodes: GraphNode[]): Map<string, string> {
   const seen: Record<string, number> = {};
   return new Map(
@@ -65,7 +64,7 @@ function stepNames(nodes: GraphNode[]): Map<string, string> {
   );
 }
 
-/** 某个节点的上游名字。YAML 的 needs: 和代码里的 needs= 用的是同一份 */
+/** Upstream names of a node. YAML needs: and code needs= share this */
 function upstream(edges: GraphEdge[], nameOf: Map<string, string>, id: string): string[] {
   return edges
     .filter((e) => e.to === id)
@@ -73,12 +72,7 @@ function upstream(edges: GraphEdge[], nameOf: Map<string, string>, id: string): 
     .filter((n): n is string => !!n);
 }
 
-/**
- * 一条边落图的纯语义：一个输入口只接一条线，重连即替换；many 口除外
- * （多路即多槽，slot 是消费端参数名，先以源节点 id 落名，检查面板里可改，
- * 与后端显式升级器的 name_slot 同语义）。手拉连线与 AI 提议共用；节点表
- * 由调用方给——AI 落新节点时表里已含它，many 判定才看得见新节点的口。
- */
+/** Pure semantics of landing an edge: an input accepts one wire, reconnect replaces it; many ports are the exception (multiple wires = multiple slots; the slot is the consumer-side param name, initially named after the source node id and editable in the inspector, same semantics as the backend explicit upgrader's name_slot). Shared by hand-drawn wires and AI proposals; the node table comes from the caller — when the AI lands a new node, the table already contains it so the many check sees the new node's ports. */
 function appendEdge(
   es: GraphEdge[], allNodes: GraphNode[],
   from: string, fromPort: string, to: string, toPort: string, id: string,
@@ -92,12 +86,7 @@ function appendEdge(
   return [...kept, { id, from, fromPort, to, toPort, ...(slot ? { slot } : {}) }];
 }
 
-/*
- * GraphUpgrade 副本（声明形态）→ 画布作者格式。params dict → NodeParam[]
- * （面板值恒为文本，对象/数组走 JSON——与 serializeGraph 的提交边界互逆）；
- * 边字段名对齐 python 声明；坐标是纯展示：旧 id 保留原位，升级插入的
- * 新节点排在主链下方，用户自己拖到想要的位置。
- */
+/* GraphUpgrade copy (declaration form) -> canvas author format. params dict -> NodeParam[] (panel values are always text; objects/arrays go through JSON — inverse of the serializeGraph boundary); edge field names match the python declaration; coordinates are presentational only: old ids keep position, upgrade-inserted nodes line up under the main chain for the user to drag. */
 function canvasNodesFromDeclaration(
   declNodes: WorkflowNodeDecl[],
   original: GraphNode[],
@@ -120,7 +109,7 @@ function canvasNodesFromDeclaration(
         ptype: NODE_TYPES[n.type]?.params.find((p) => p.label === label)?.ptype,
       })),
       ...(n.code ? { code: n.code } : {}),
-      /* 自定义名只活在画布上（不进声明）：升级重建时从旧节点带回来，别冲掉 */
+      /* Custom names live only on the canvas (not in the declaration): carried over from old nodes on upgrade rebuild */
       ...(prior?.name ? { name: prior.name } : {}),
     };
   });
@@ -155,7 +144,7 @@ function canvasFramesFromDeclaration(
   });
 }
 
-/** 图 → YAML。图形是唯一事实来源，YAML 与代码都由它生成 */
+/** Graph -> YAML. The graph is the single source of truth; YAML and code are generated from it */
 function graphToYaml(
   nodes: GraphNode[],
   edges: GraphEdge[],
@@ -168,7 +157,7 @@ function graphToYaml(
     '# workflow.yaml —— 图形编辑器的序列化产物（定义，可反复运行）',
     `name: ${name}`,
   ];
-  /* 循环框在图上只是视觉分区，落到 YAML 里也只能是注释 */
+  /* Loop frames are only visual groups on the canvas, so they become comments in YAML */
   frames.forEach((f) => {
     lines.push(`# ${t(f.label)}：${f.note ? t(f.note) : ''}`);
   });
@@ -181,7 +170,7 @@ function graphToYaml(
     if (needs.length) lines.push(`    needs: [${needs.join(', ')}]`);
     if (def.lockedPorts) lines.push('    locked: true  # 连线不允许改，只能改参数');
     paramsOf(n).forEach((p) => lines.push(`    ${p.label}: ${p.value}`));
-    /* 代码节点：把片段原样带上，否则它就只剩一个类型名 */
+    /* Code nodes: carry the snippet verbatim, otherwise only a type name remains */
     const code = n.code ?? def.code;
     if (code) {
       lines.push('    code: |');
@@ -199,7 +188,7 @@ function graphToCode(nodes: GraphNode[], edges: GraphEdge[], name: string): stri
     'from swift.workflow import Workflow',
     '',
   ];
-  /* 代码节点的函数体先定义在前面，后面的装配语句才能引用 */
+  /* Code node function bodies are defined first so later assembly statements can reference them */
   nodes.forEach((n) => {
     const code = n.code ?? NODE_TYPES[n.type].code;
     if (!code) return;
@@ -223,48 +212,36 @@ const VIEWS = [
   { value: 'code', labelKey: 'wf.viewCode' },
 ] as const;
 
-/**
- * 编排编辑器。图形 / YAML / 代码 三视图，图形是事实来源。
- *
- * 图形改动重新生成 YAML 与代码；手改代码后指纹不匹配则提示不一致，
- * 此时再动图形会弹「fork / 覆盖」二选一。不做代码 → 图形的反向解析。
- */
+/** Workflow editor with graph / YAML / code views; the graph is the source of truth. Graph edits regenerate YAML and code; a fingerprint mismatch after manual code edits shows an inconsistency prompt and further graph edits ask fork or overwrite. No code -> graph parsing. */
 export function WorkflowEditorPage() {
   const mod = MODULES.workflow;
   const { settings, update, mode } = useSettings();
   const { t } = useT();
   const navigate = useNavigate();
-  /** 路由上的实验 id（/workflow/:id/edit）。/workflow/new 没有它：脚手架即初始画布，保存时才落第一条记录 */
+  /** Experiment id on the route (/workflow/:id/edit). /workflow/new has none: the scaffold is the initial canvas and the first record is written on save */
   const { id: flowId } = useParams();
   const [view, setView] = useState<ViewKey>('graph');
   const [preset, setPreset] = useState(DEFAULT_PRESET);
-  /** 脚手架的训练类型：切脚手架或切它都整图重建（LoRA：一个模型，参考=策略禁 adapter；全参：独立冻结参考） */
+  /** Training type of the scaffold: switching either rebuilds the whole graph (LoRA: one model, reference = policy with adapter disabled; full: a separate frozen reference) */
   const [trainType, setTrainType] = useState<TrainType>('lora');
   const [graph, setGraph] = useState(() => clonePreset(DEFAULT_PRESET));
-  /** 实验名：列表展示与落盘名。空时回落来源脚手架的名（placeholder 同步体现） */
+  /** Experiment name: shown in the list and used as the persisted name. Empty falls back to the source scaffold's name (reflected in the placeholder) */
   const [flowName, setFlowName] = useState('');
-  /* 刚在本实例里创建的实验：路由跳过来时不用再从持久层回读一遍自己刚写的图 */
+  /* Experiment just created in this instance: no need to re-read the freshly written graph from storage on route jump */
   const createdLocally = useRef(false);
-  /** 已保存实验的加载是否完成：完成前自动保存不写盘——GpuPicker 挂载即自动
-   * 勾第一张空闲卡，若先于 getFlow 回填触发写盘，会把用户上次的选卡盖掉 */
+  /** Whether the saved experiment finished loading: no autosave writes before it completes — GpuPicker auto-checks the first free GPU on mount, and a write before the getFlow backfill would overwrite the user's last GPU choice */
   const flowLoaded = useRef(false);
   const [selected, setSelected] = useState<string | null>(null);
   const [codeDirty, setCodeDirty] = useState(false);
   const [confirmOpen, setConfirmOpen] = useState(false);
-  /** 右侧检查面板：开合 + 当前 tab。tab 由节点上的入口决定 */
+  /** Right inspector panel: open state + current tab. The tab is decided by the entry point on the node */
   const [inspectorOpen, setInspectorOpen] = useState(false);
   const [inspectorTab, setInspectorTab] = useState<InspectorTab>('params');
   const [assistantOpen, setAssistantOpen] = useState(false);
-  /*
-   * 拖拽页 AI 会话（整图抽屉与节点面板共用）：模型列表 mount 拉一次，列由
-   * 用户选；会话锚点按 flow 实验固定（wf-<flowId>）——重开画布续上历史图
-   * 对话，助手会话单流（历史与模型无关，固定 '*' 桶）。未保存实验（无
-   * flowId）首发建临时会话。
-   */
+  /* Editor-page AI session (shared by the graph drawer and node panel): the model list is fetched once on mount, the column is user-chosen; the session anchor is fixed per flow experiment (wf-<flowId>) so reopening the canvas resumes the conversation. Single assistant stream (history is model-independent, fixed '*' bucket). Unsaved experiments (no flowId) create a temporary session on first send. */
   const [modelConfigs, setModelConfigs] = useState<ModelConfig[]>([]);
   const [aiModel, setAiModel] = useState('');
-  /* 与对话页同源：配了 MS 令牌时官方默认模型前置进清单，发送随回合带 token
-   * 鉴权（它们不在 models.json，服务端凭 x-swift-api-key 头查默认清单） */
+  /* Same source as the chat page: with an MS token configured, the official default model is prepended to the list and sends carry the token for auth (they are not in models.json; the server checks the default list via the x-swift-api-key header) */
   const msToken = settings.msToken;
   const [msModelIds, setMsModelIds] = useState<Set<string>>(new Set());
   useEffect(() => {
@@ -275,17 +252,16 @@ export function WorkflowEditorPage() {
           msToken ? listMsModels().catch(() => null) : Promise.resolve(null),
         ]);
         setMsModelIds(new Set((ms?.models ?? []).map((m) => m.model)));
-        /* 手动添加的 MS 推理条目与热度清单去重合并（重合只显示一次） */
+        /* Merge manually added MS inference entries with the popularity list, deduplicated */
         const merged = mergeMsModels(ms, configs);
         setModelConfigs(merged);
         setAiModel((prev) => prev || ms?.default || merged[0]?.id || '');
       } catch {
-        /* 模型清单不可达：AI 面板显示无可用模型，发送回落离线剧本 */
+        /* Model list unreachable: the AI panel shows no available model and send falls back to the offline script */
       }
     })();
   }, [msToken]);
-  /* 模型选择全局记忆：settings 加载完成后恢复上次选择（仍在清单里才认）；
-   * 本页切换经 onModelChange 写回 settings，各页助手共用同一份记忆 */
+  /* Model selection is global memory: restore the last choice after settings load (only if still in the list); this page writes back via onModelChange so all assistants share it */
   useEffect(() => {
     if (settings.aiModel && modelConfigs.some((c) => c.id === settings.aiModel)) {
       setAiModel(settings.aiModel);
@@ -295,31 +271,22 @@ export function WorkflowEditorPage() {
   const aiModelOptions = modelConfigs.map((m) => ({ value: m.id, label: m.id }));
   const aiApiKey = msModelIds.has(aiModel) ? msToken : undefined;
   const [runState, setRunState] = useState<RunState>('idle');
-  /**
-   * 当前常驻会话 id（vite 会话表的键）。run 结束后仍保留：输出页的 preview
-   * 打的就是这个常驻会话（run_end 不携带输出，点击查看是唯一物化通道）；
-   * 只有切换示例才丢弃。
-   */
+  /** Current resident session id (key of the vite session table). Kept after a run ends: the output page's preview targets this session (run_end carries no outputs); only discarded on example switch. */
   const [runId, setRunId] = useState<string | null>(null);
-  /**
-   * 待确认的旧图升级提议（v5 前的 flows 读入后升副本）：确认前画布保持原
-   * 图占位、运行入口关闭；待确认项未清零时确认也只能拿到可读的未知节点，
-   * 不能静默把用户代码替换掉。
-   */
+  /** Pending upgrade proposal for an old graph (copy produced after reading a pre-v5 flow): until confirmed the canvas shows the original graph with run entries disabled; while pending items remain, confirmation only exposes readable unknown nodes and never silently replaces user code. */
   const [upgradeOffer, setUpgradeOffer] = useState<WorkflowUpgradePreview | null>(null);
   const [upgradeOpen, setUpgradeOpen] = useState(false);
-  /** 运行日志：与状态同一拍拉回；失败时这里是唯一能看到「为什么」的地方 */
+  /** Run log: fetched with the state; on failure this is the only place to see why */
   const [logLines, setLogLines] = useState<string[]>([]);
   const [logOpen, setLogOpen] = useState(false);
   const [submitting, setSubmitting] = useState(false);
-  /** 提交等待中的目标节点（'' = 整图）：会话冷启动期间 HTTP 还没回，节点灯
-   * 由轮询驱动还没开始——先给被点的节点转圈与日志占位行，不让它看起来没点上 */
+  /** Pending submit target node ('' = whole graph): during session cold start HTTP has not returned and node lights (polling-driven) have not started — the clicked node gets a spinner and a log placeholder so it does not look unclicked */
   const [submitTarget, setSubmitTarget] = useState<string | null>(null);
   const submittingRef = useRef(false);
   const activeRun = useRef<WorkflowRunSubmission | null>(null);
   const [activeEdges, setActiveEdges] = useState<string[] | null>(null);
   const [usedEdges, setUsedEdges] = useState<string[]>([]);
-  /** 单个在途轮询；代次使切图前已发出的响应失效。 */
+  /** Single in-flight poll; the generation counter invalidates responses sent before a graph switch. */
   const pollRef = useRef<number | undefined>(undefined);
   const pollGeneration = useRef(0);
   const stopPoll = () => {
@@ -331,15 +298,10 @@ export function WorkflowEditorPage() {
   };
   useEffect(() => stopPoll, []);
 
-  /*
-   * 按路由 :id 加载实验：脚手架只是初始状态，实验本体（画布形态 + 名称）
-   * 来自 flows 持久层，刷新页面也不丢。加载完成前先显示默认画布再整图替换——
-   * 首次挂载到已保存实验时会短暂闪一下默认图，换来的是不用再画「加载中」空态。
-   */
+  /* Load the experiment by route :id: the scaffold is only the initial state; the experiment itself (canvas + name) comes from the flows store and survives refresh. The default canvas is shown before loading completes and then replaced wholesale — a brief flash on first mount of a saved experiment in exchange for not drawing a loading state. */
   useEffect(() => {
     if (!flowId || createdLocally.current) {
-      /* 本实例刚创建的实验：图已在 state 里（刚写过盘），无需回读，
-       * 自动保存直接放行 */
+      /* Experiment just created in this instance: the graph is already in state (just written), no re-read; autosave passes through */
       if (flowId) flowLoaded.current = true;
       createdLocally.current = false;
       return;
@@ -351,8 +313,7 @@ export function WorkflowEditorPage() {
         const flow = await getFlow(flowId);
         if (cancelled) return;
         setFlowName(flow.name);
-        /* 当前版本前的历史图（缺 version 字段按 v4 记）：先走后端升级服务出副本，
-         * 不拿 label/value 编辑态直接当执行声明——声明转换在后端 normalizeGraph。 */
+        /* Historical graph older than the current version (missing version counts as v4): go through the backend upgrade service for a copy rather than treating label/value edit state as an execution declaration — declaration conversion lives in the backend normalizeGraph. */
         const rawVersion = typeof flow.graph.version === 'number' && Number.isInteger(flow.graph.version)
           ? flow.graph.version : 4;
         if (rawVersion < 6) {
@@ -369,9 +330,7 @@ export function WorkflowEditorPage() {
             if (!cancelled) toast.error(String(error));
           }
         }
-        /* graph state 的形态是 Preset（画布三件套 + 脚手架元信息）：只换三件套；
-         * version 记下画布真实的声明版本——未应用升级副本前保存/提交都写回它，
-         * 重读才会再次触发升级，退路不被版本盖章烧断。 */
+        /* The graph state is shaped as Preset (canvas triple + scaffold meta): only swap the triple. version records the canvas's real declaration version — save/submit write it back before the upgrade copy is applied, so re-reading triggers the upgrade again and the fallback is not burned by a version stamp. */
         setGraph((g) => ({
           ...g,
           version: rawVersion,
@@ -388,8 +347,7 @@ export function WorkflowEditorPage() {
         if (p) setPreset(p);
         setFitSignal((s) => s + 1);
         flowLoaded.current = true;
-        /* 资源页按落盘声明回填：选卡随实验持久化，重启/未运行过也不丢。
-         * 记下来源，会话快照回填不再覆盖它（快照是上次运行的旧声明）。 */
+        /* The resource page backfills from the persisted declaration: GPU selection persists with the experiment across restarts. Record the source so session snapshot backfill no longer overrides it (the snapshot is the stale declaration of the last run). */
         const res = flow.graph.resource;
         if (res?.mode === 'cluster') {
           setGpuSel({ ...EMPTY_GPU_SELECTION, mode: 'cluster', count: res.cluster_gpus });
@@ -405,7 +363,7 @@ export function WorkflowEditorPage() {
           setGpuSel({ ...EMPTY_GPU_SELECTION, mode: 'local', cards: res.cards });
           resourceFromGraph.current = true;
         }
-        /* 画布就位后接管会话：setNodes 的恢复要落到加载后的节点上 */
+        /* Take over the session once the canvas is in place: setNodes restore must land on the loaded nodes */
         restoreSession(flowId);
       } catch (error) {
         if (!cancelled) toast.error(String(error));
@@ -416,18 +374,15 @@ export function WorkflowEditorPage() {
     };
   }, [flowId]);
 
-  /* 未落盘的编辑（/workflow/new）：按当前脚手架 key 接管会话（切脚手架换 key 也走这里） */
+  /* Unsaved edits (/workflow/new): take over the session keyed by the current scaffold key (switching scaffold changes the key, same path) */
   useEffect(() => {
     if (flowId) return;
     restoreSession(preset.key);
   }, [flowId, preset.key]);
-  /** 变一下就让画布重新 fit，切示例时用 */
+  /** Bump to re-fit the canvas; used when switching examples */
   const [fitSignal, setFitSignal] = useState(0);
   const seq = useRef(100);
-  /* 整图替换（加载已存实验/升级副本/切脚手架）后把 id 计数器续接到图内
-   * 最大数字后缀之后：seq 硬编码 100 起步，存量图里已有 n100 时重开画布
-   * 再加节点会撞出重复 id（实测：新 model_forward 与旧 n100 同名，画布上
-   * 看似同一个节点，新边也绑到歧义 id 上）。n/e/f 三类 id 共用一个计数器。 */
+  /* After a wholesale graph replacement (loading a saved experiment / upgrade copy / scaffold switch), continue the id counter past the largest numeric suffix in the graph: seq starts at 100, and an existing graph with n100 would collide on reopen (observed: a new model_forward sharing id n100, new edges bound to the ambiguous id). n/e/f ids share one counter. */
   const reseedSeq = (ns: GraphNode[], es: GraphEdge[], fs: GraphFrame[]) => {
     let max = 99;
     for (const id of [...ns.map((n) => n.id), ...es.map((e) => e.id), ...fs.map((f) => f.id)]) {
@@ -436,12 +391,12 @@ export function WorkflowEditorPage() {
     }
     seq.current = max + 1;
   };
-  /** 画布往里写当前视口中心，点组件面板新增的节点就落在眼前 */
+  /** The canvas writes the viewport center here so palette-added nodes land in view */
   const viewCenter = useRef({ x: 380, y: 260 });
 
   const { nodes, edges, frames = [] } = graph;
   const selectedNode = nodes.find((n) => n.id === selected) ?? null;
-  /** 展示与序列化共用的实验名：用户起的名优先，未命名回落来源脚手架的名 */
+  /** Experiment name shared by display and serialization: the user's name wins, falling back to the source scaffold's name */
   const displayName = flowName.trim() || t(preset.label);
   const setNodes = (fn: (ns: GraphNode[]) => GraphNode[]) =>
     setGraph((g) => ({ ...g, nodes: fn(g.nodes) }));
@@ -454,46 +409,38 @@ export function WorkflowEditorPage() {
   );
   const code = useMemo(() => graphToCode(nodes, edges, displayName), [nodes, edges, displayName]);
 
-  /** 悬浮全局配置：资源页（本机选卡 / 集群地址+卡数），进声明的 resource 段 */
+  /** Floating global config: resource page (local GPU pick / cluster address + GPU count), entering the declaration's resource section */
   const [gpuSel, setGpuSel] = useState<GpuSelection>(EMPTY_GPU_SELECTION);
   const [clusterAddress, setClusterAddress] = useState('');
-  /** 资源声明已从落盘图回填：会话快照的旧声明不再覆盖（见加载 effect） */
+  /** The resource declaration has been backfilled from the persisted graph: the session snapshot's stale declaration no longer overrides it (see the load effect) */
   const resourceFromGraph = useRef(false);
 
-  /** 资源页声明的唯一转换口径：运行提交（serializeGraph）与保存（graphOut）共用 */
+  /** The single conversion for resource page declarations, shared by run submit (serializeGraph) and save (graphOut) */
   const resourceDecl = (): WorkflowResourceDecl => gpuSel.mode === 'cluster'
     ? { mode: 'cluster', cluster_address: clusterAddress.trim(), cluster_gpus: gpuSel.count ?? 1 }
     : gpuSel.mode === 'remote'
       ? { mode: 'remote', server_url: gpuSel.serverUrl.trim(), server_api_key: gpuSel.serverApiKey.trim() }
       : { mode: 'local', cards: gpuSel.cards };
 
-  /* 展览模式锁档：local 档整档不可选（服务端档位守卫同样会拒），落盘图
-   * 或会话快照恢复出的 local 声明在挂载时收敛到集群档。依赖只挂 mode，
-   * 一次性收敛不持续强制——之后用户手动切档不会被拉回。 */
+  /* Demo-mode lock: the local tier is entirely unselectable (the server-side tier guard rejects it too); a local declaration restored from the persisted graph or a session snapshot converges to the cluster tier on mount. Depends only on mode, so convergence is one-shot — later manual switches are not pulled back. */
   useEffect(() => {
     if (mode === 'expo') {
       setGpuSel((s) => (s.mode === 'local' ? { ...s, mode: 'cluster' } : s));
     }
   }, [mode]);
 
-  /** 画布三件套 + 资源声明的持久化形态（frames 为空时不带键；version 写画布真实版本——
-   * 未升级的旧图存回去仍是旧版本，重读时升级流会再次接管，而不是被盖成 v5） */
+  /** Persisted form of the canvas triple + resource declaration (no frames key when empty; version is the canvas's real version — an unupgraded old graph is saved back still old so the upgrade flow takes over again on re-read instead of being stamped v5) */
   const graphOut = (): FlowGraph => ({
     version: graph.version ?? 6,
-    /* 运行灯是运行态不是图结构：持久层一律剥成 idle，刷新/重启不残留旧灯 */
+    /* Run lights are runtime state, not graph structure: always stripped to idle on persist, no stale lights after refresh/restart */
     nodes: nodes.map((n) => ({ ...n, status: 'idle' as const })),
     edges,
     ...(frames.length ? { frames } : {}),
-    /* 选卡/集群声明随实验落盘：重进编辑页回填，不依赖会话还活着 */
+    /* GPU / cluster declarations persist with the experiment: backfilled on re-entering the editor, independent of the session being alive */
     resource: resourceDecl(),
   });
 
-  /*
-   * 自动保存：画布结构改动后防抖 1 秒写回持久层（仅已保存实验；/workflow/new
-   * 保持「保存时才落第一条记录」语义）。结构指纹剥掉运行灯——灯亮灯灭不触
-   * 发写盘；升级提议待决时画布是原图占位，不写回。手动「保存」与运行前
-   * 保存仍走各自即时路径，这里只兼底「改了忘存刷新即丢」。
-   */
+  /* Autosave: debounce 1s after canvas structure changes, then write back to the flows store (saved experiments only; /workflow/new keeps 'first record on save' semantics). The structure fingerprint strips run lights — light changes do not trigger writes; while an upgrade proposal is pending the canvas is the original placeholder and is not written. Manual save and pre-run save keep their immediate paths; this only covers 'edited, forgot to save, lost on refresh'. */
   const structuralKey = useMemo(
     () => JSON.stringify({ nodes: nodes.map(({ status, ...rest }) => rest), edges, frames, resource: resourceDecl() }),
     // eslint-disable-next-line react-hooks/exhaustive-deps
@@ -510,26 +457,12 @@ export function WorkflowEditorPage() {
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [structuralKey, flowName, flowId, upgradeOffer, gpuSel, clusterAddress]);
 
-  /*
-   * 保存实验：画布形态连同名称写回 flows 持久层。带 :id 的路由直接覆盖；
-   * /workflow/new（无 id）先落一条新记录，再原地跳转到它的编辑地址——
-   * 此后同一实例继续编辑，保存就稳定在「覆盖」这一档。
-   */
-  /*
-   * 分享：导出 YAML 工程文件（导入入口在编排列表页，与新建编排并排）。
-   * 走的是 graphOut 的全量形态（坐标/口位/slot/循环框都在），round-trip
-   * 完整还原；运行定义 YAML（YAML 预览 tab）是给 python 会话的，不含
-   * 画布几何，不承担分享职责。
-   */
+  /* Save experiment: write canvas + name back to the flows store. Routes with :id overwrite directly; /workflow/new (no id) creates a new record and redirects in place to its edit URL — the same instance keeps editing, and saves settle on overwrite. */
+  /* Share: export the YAML project file (import lives on the workflow list page next to 'new workflow'). Uses the full graphOut form (coordinates / port sides / slots / loop frames) for a complete round-trip; the run-definition YAML (preview tab) is for the python session, has no canvas geometry, and is not for sharing. */
   const exportYamlFile = async () => {
     const text = stringifyYaml({ name: displayName, ...graphOut() });
     const fileName = `${displayName.replace(/[\\/:*?"<>|]/g, '_')}.yaml`;
-    /*
-     * 优先走 File System Access API：弹原生保存框，用户自己改文件名、选
-     * 目录（Chromium 系可用）。用户取消保存框（AbortError）到此为止，
-     * 不再落下载；环境不支持（Firefox/Safari/非安全上下文）退回直接下载
-     * 兑底。
-     */
+    /* Prefer the File System Access API: native save dialog where the user picks file name and directory (Chromium). Cancelling (AbortError) ends here with no download; unsupported environments (Firefox/Safari/non-secure context) fall back to direct download. */
     const picker = (window as unknown as {
       showSaveFilePicker?: (opts: {
         suggestedName?: string;
@@ -583,12 +516,7 @@ export function WorkflowEditorPage() {
       .catch((error) => toast.error(String(error)));
   };
 
-  /*
-   * 应用升级副本：确认后才替换编辑态。坐标/帧几何是纯展示，旧节点保原位；
-   * 待确认项未清零时副本里仍有未知类型节点，画布按兜底卡片渲染，运行
-   * 由会话侧的声明校验把住——用户手动处置后重新保存。替换不自动落盘：
-   * 保存仍由用户显式触发。
-   */
+  /* Apply the upgrade copy: the editing state is replaced only after confirmation. Coordinates / frame geometry are presentational; old nodes keep position. While pending items remain the copy still has unknown-type nodes, rendered as fallback cards, and the session-side declaration validation gates the run — the user handles them and saves again. Replacing does not auto-persist: saving stays explicit. */
   const acceptUpgrade = () => {
     if (!upgradeOffer) return;
     const upNodes = canvasNodesFromDeclaration(upgradeOffer.candidate.nodes, graph.nodes);
@@ -608,7 +536,7 @@ export function WorkflowEditorPage() {
     toast.success(t('wf.upgradeApplied'));
   };
 
-  /** 切示例：整图换掉并重新 fit 视角（在跑的运行不跟过去——产物留在它自己的 run 目录） */
+  /** Switch example: replace the whole graph and re-fit (a running run does not follow — its artifacts stay in its own run dir) */
   const loadPreset = (key: string, train: TrainType = trainType) => {
     const p = buildPreset(key, train);
     setTrainType(train);
@@ -633,7 +561,7 @@ export function WorkflowEditorPage() {
     toast.success(t('wf.presetLoaded', { name: t(p.label) }), { description: t(p.desc) });
   };
 
-  /** 任何图形改动都要过这里：代码被手改过时先问 fork 还是覆盖 */
+  /** Every graph change goes through here: when code has been manually edited, ask fork or overwrite first */
   const guard = (fn: () => void) => {
     if (codeDirty) {
       setConfirmOpen(true);
@@ -649,10 +577,7 @@ export function WorkflowEditorPage() {
       setSelected(id);
     });
 
-  /**
-   * 加节点到当前视野中心。组件面板和 AI 的「加个节点」都走这里。
-   * 减掉半个节点的宽高是因为落点是左上角——不减的话新节点会偏在视野的右下角。
-   */
+  /** Add a node at the center of the current viewport. Used by the palette and AI 'add a node'. Half the node width/height is subtracted because the drop point is the top-left corner. */
   const addAtViewCenter = (typeKey: string) =>
     addNode(typeKey, viewCenter.current.x - NODE_W / 2, viewCenter.current.y - 60);
 
@@ -666,11 +591,7 @@ export function WorkflowEditorPage() {
       toast.success(t('wf.duplicated'));
     });
 
-  /*
-   * 整对翻转顺序口朝向：正向 after左/then右（流从左穿到右），
-   * 反向 then左/after右（流从右穿到左）——环下方那一段反向后整个环闭合。
-   * 只有带 CTRL 口的节点可翻，已反向则回默认。
-   */
+  /* Flip the orientation of a sequential port pair: forward after-left/then-right (flow crosses left to right), reversed then-left/after-right (right to left) — the segment under the loop closes the loop after reversal. Only nodes with CTRL ports can flip; flipping a reversed node restores the default. */
   const flipNode = (id: string) =>
     guard(() => {
       setNodes((ns) =>
@@ -684,10 +605,7 @@ export function WorkflowEditorPage() {
       );
     });
 
-  /*
-   * 自定义组件名：空值视为清除（回落类型默认名）。只动显示层——
-   * YAML/代码的 step 名仍按 type 派生，改名不产生结构 diff。
-   */
+  /* Custom component name: empty clears it (falls back to the default type name). Display only — YAML/code step names still derive from type, so renaming produces no structural diff. */
   const renameNode = (id: string, name: string) =>
     guard(() => {
       setNodes((ns) =>
@@ -706,7 +624,7 @@ export function WorkflowEditorPage() {
     guard(() => {
       setNodes((ns) => ns.filter((n) => n.id !== id));
       setEdges((es) => es.filter((e) => e.from !== id && e.to !== id));
-      /* 成员驱动的框：删节点同步剔除成员；循环框至少要两个成员，剩下的不足就散框 */
+      /* Member-driven frames: deleting a node removes it from members; a loop frame needs at least two members, else it disbands */
       setGraph((g) => ({
         ...g,
         frames: (g.frames ?? [])
@@ -719,33 +637,24 @@ export function WorkflowEditorPage() {
   const connect = (from: string, fromPort: string, to: string, toPort: string) =>
     guard(() => {
       setEdges((es) => appendEdge(es, nodes, from, fromPort, to, toPort, `e${seq.current++}`));
-      /*
-       * 迭代边闭合即成框，三类迭代器同一条规则：流式（driver/challenger 的
-       * 流向打分链）、离线（loader 的 batch 流向 encode——数据集是声明在框外，
-       * loader 是迭代器在框内）与同步生成（loader 的 batch 流向 generate）。
-       * 不是拖出迭代器就出框——消费者还没落位时循环无从闭合，框跟着边走才不悬空。
-       * 框成员沿数据边收集环内阶段组件（lifecycle 判定，新增组件自动跟随）。
-       */
+      /* A frame forms when the iteration edge closes, same rule for three iterator kinds: streaming (driver/challenger flow to the scoring chain), offline (loader batch to encode — the dataset is declared outside the frame, the loader is the iterator inside) and synchronous generation (loader batch to generate). Dragging out of an iterator alone does not create a frame — the loop cannot close until the consumer lands, so the frame follows the edge. Members are collected along data edges inside the loop (lifecycle-based, new components follow automatically). */
       const fromType = nodes.find((n) => n.id === from)?.type;
       const toType = nodes.find((n) => n.id === to)?.type;
       const streaming = (fromType === 'streaming_driver' || fromType === 'challenger') && toPort !== 'after';
-      /* 离线：loader 的 batch 流向任何每批阶段（train_step / model_forward…）即闭环 */
+      /* Offline: closes the loop when the loader batch flows to any per-batch stage (train_step / model_forward, ...) */
       const offline = fromType === 'dataloader' && !!toType
         && NODE_TYPES[toType]?.lifecycle === 'Stage';
       const colocate = fromType === 'dataloader' && toType === 'generate' && toPort === 'prompts';
       if (streaming || offline || colocate) {
         setGraph((g) => {
-          /* 目标已在某个循环框里：不再重复建框（成员跨框共享会被 python 校验拒） */
+          /* Target already in a loop frame: no second frame (members shared across frames are rejected by python validation) */
           if ((g.frames ?? []).some((f) => f.memberIds?.includes(to))) return g;
           const mids = streaming
             ? edges
                 .flatMap((e) => (e.from === from && e.to !== to ? [e.to] : []).concat(e.to === from && (e.toPort === 'after' || e.toPort === 'prompts') ? [e.from] : []))
                 .filter((id) => nodes.some((n) => n.id === id && nodeDefOf(n)?.lifecycle === 'Stage'))
             : [];
-          /*
-           * 成员里已在别的框的节点剔除（如把已有框的 driver 再连给新阶段）——跨框
-           * 共享是提交期硬拒，不能靠用户自查；全被剔除则不建框（toast 不再吹闭环）。
-           */
+          /* Drop members already in another frame (e.g. connecting an already-framed driver to a new stage) — cross-frame sharing is a hard reject at submit and cannot be left to the user; if all are dropped, no frame is created (no 'loop closed' toast). */
           const owned = new Set((g.frames ?? []).flatMap((f) => f.memberIds ?? []));
           const members = [from, ...mids, to].filter((id) => !owned.has(id));
           if (!members.length) return g;
@@ -774,15 +683,7 @@ export function WorkflowEditorPage() {
       }
     });
 
-  /**
-   * 选中节点：把右侧面板开出来。
-   *
-   * 只有真的换了节点才回到参数页。无条件重置会把 openInspector 刚指定的那一页
-   * 顶掉——点节点上的「问 AI」本来要直接开到 AI 页，被顶一下就只能看到参数页。
-   *
-   * 没选中节点时面板自然就不渲染了（靠 selectedNode 为空卡住），
-   * 不需要再额外写一次 inspectorOpen。
-   */
+  /** Select a node: open the right panel. Only return to the params tab when the node actually changes; an unconditional reset would override the tab just set by openInspector — 'ask AI' on a node should open the AI page directly. With no selected node the panel simply does not render (selectedNode is empty), so inspectorOpen needs no extra write. */
   const selectNode = (id: string | null) => {
     setSelected(id);
     if (!id) return;
@@ -796,25 +697,15 @@ export function WorkflowEditorPage() {
     setInspectorOpen(true);
   };
 
-  /**
-   * 画布 → 声明 JSON：params 数组转 dict（label 即参数名，与 registry 的
-   * ParamSpec.name 对齐）、边字段名对齐 python 侧声明格式、循环框转训练帧
-   * 声明（成员 + 把闭合回环的 CTRL 边登记为 feedback——环必须显式声明，
-   * 同轮数据依赖成环会被校验拒绝）。只如实携带，闭包补全与拓扑在
-   * python 会话里算。
-   */
+  /** Canvas -> declaration JSON: params array to dict (label is the param name, aligned with registry ParamSpec.name), edge field names aligned with the python declaration format, loop frames to training frame declarations (members + the CTRL edges closing the loop registered as feedback — loops must be explicit; same-round data dependencies forming a cycle are rejected by validation). Carries facts only; closure completion and topology are computed in the python session. */
   const serializeGraph = () => {
     const typeOf = (id: string) => nodes.find((n) => n.id === id)?.type ?? '';
     const defOf = (id: string) => NODE_TYPES[typeOf(id)];
-    /*
-     * 资源页声明（左上角 GpuPicker）：本机模式给卡号（会话据此设
-     * CUDA_VISIBLE_DEVICES 并规划 DeviceGroup），集群模式给 ray 地址 + 总卡数。
-     * 只如实携带；空本机卡表会被会话响亮拒绝（空分配 = 没有 GPU）。
-     */
+    /* Resource page declaration (GpuPicker top-left): local mode gives GPU indices (the session sets CUDA_VISIBLE_DEVICES and plans DeviceGroups accordingly), cluster mode gives the ray address + total GPU count. Carries facts only; an empty local GPU list is loudly rejected by the session (empty allocation = no GPU). */
     const resource: WorkflowResourceDecl = resourceDecl();
     return {
       version: graph.version ?? 6,
-      /* 声明身份跟实验走（flow id）：同一预设开两个实验各自有会话与声明身份 */
+      /* Declaration identity follows the experiment (flow id): two experiments from the same preset each have their own session and declaration identity */
       workflow_id: flowId ?? preset.key,
       resource,
       nodes: nodes.map((n) => ({
@@ -831,34 +722,24 @@ export function WorkflowEditorPage() {
         target_port: e.toPort,
         ...(e.slot ? { slot: e.slot } : {}),
       })),
-      /*
-       * 只有带成员的框才进提交：无成员的是纯视觉分区（GraphFrame 契约：没给
-       * memberIds 就是手排坐标的视觉框），发出去会被 python 以「members 不能
-       * 为空」硬拒——历史编辑残留的空框（memberIds: []）同样不携带。序号在
-       * 这层就别让它带进提交面。
-       */
+      /* Only frames with members are submitted: member-less frames are purely visual (GraphFrame contract: no memberIds = manual-coordinate visual frame) and would be rejected by python with 'members must not be empty' — legacy empty frames (memberIds: []) are not carried either. */
       frames: frames
         .filter((f) => (f.memberIds ?? []).length > 0)
         .map((f) => {
         const members = f.memberIds ?? [];
-        /* v3 帧契约：sources 必须明确列出全部 Iterator 成员；consumers 是全部
-         * 非 source 成员（覆盖全部带 effects 的节点）；budget_owner 是其中
-         * 真正的训练节点；feedback 只登记回到 source 的 CTRL 回环边——数据边
-         * 绝不能进 feedback（那会被豁免出同轮依赖，图就断了）。 */
+        /* v3 frame contract: sources must list all Iterator members; consumers are all non-source members (covering every node with effects); budget_owner is the actual training node among them; feedback registers only CTRL loop edges returning to a source — data edges must never enter feedback (that would exempt a same-round dependency and break the graph). */
         const sources = members.filter((id) => defOf(id)?.lifecycle === 'Iterator');
         const consumers = members.filter((id) => defOf(id)?.lifecycle !== 'Iterator');
         const owner = consumers.find((id) => (defOf(id)?.effects ?? []).includes('train'));
         return {
-          /* 帧身份必须带上：后端 FrameSpec 要求非空 id（会话拒绝空身份），
-           * 画布的 frame id 就是这个身份，序列化层无权丢字段。 */
+          /* Frame identity is required: the backend FrameSpec demands a non-empty id (the session rejects empty identity). The canvas frame id is that identity; the serializer must not drop it. */
           id: f.id,
           name: f.label,
           members,
           sources,
           consumers,
           budget_owner: owner ?? consumers[0] ?? '',
-          /* feedback 只登记「回到本框 source 的 CTRL 回环」；成员内其余 CTRL 边
-           * （如 train.then→sync.after）是正向顺序，属同轮依赖，绝不能豁免。 */
+          /* feedback registers only 'CTRL loop edges returning to a source of this frame'; other CTRL edges among members (e.g. train.then->sync.after) are forward ordering, same-round dependencies that must never be exempted. */
           feedback: edges
             .filter((e) => members.includes(e.from) && sources.includes(e.to))
             .filter((e) => findPortOf(nodes.find((n) => n.id === e.to), e.toPort, 'in')?.type === 'CTRL')
@@ -868,7 +749,7 @@ export function WorkflowEditorPage() {
     };
   };
 
-  /** 串行读本次请求快照；历史终态与冷启动 idle 都不能结束本次等待。 */
+  /** Read this request's snapshot serially; historical terminal states and cold-start idle must not end the wait. */
   const poll = (submission: WorkflowRunSubmission, generation: number) => {
     const current = () => pollGeneration.current === generation
       && activeRun.current?.request_id === submission.request_id;
@@ -905,7 +786,7 @@ export function WorkflowEditorPage() {
         }));
         setActiveEdges(session.activeEdges);
         setUsedEdges(session.usedEdges);
-        /* 会话状态机推进暂停/恢复（按钮之外还有 AI 控制卡这条入口） */
+        /* Session state machine advances pause/resume (the AI control card is an entry besides the buttons) */
         if (!ended) {
           setRunState(session.state === 'paused' ? 'paused' : 'running');
         }
@@ -920,7 +801,7 @@ export function WorkflowEditorPage() {
       }
       stopPoll();
       activeRun.current = null;
-      /* runId 故意保留：输出页的 preview 继续打这个常驻会话。 */
+      /* runId deliberately kept: the output page's preview keeps targeting this resident session. */
       setRunState('idle');
       if (!runEnd || runEnd.state === 'failed') {
         setLogOpen(true);
@@ -934,26 +815,20 @@ export function WorkflowEditorPage() {
     void tick();
   };
 
-  /*
-   * 回到页面时接管本实验的常驻会话：切走再回来（组件卸载重挂）或刷新后，
-   * 运行态（在途运行、节点灯、停止/释放入口）从服务端会话快照恢复。会话
-   * 本体常驻 vite 侧不受页面切换影响，丢的只是前端引用——这里把引用接回。
-   */
+  /* On returning to the page, take over this experiment's resident session: after navigating away and back (remount) or a refresh, runtime state (in-flight run, node lights, stop/release entries) is restored from the server session snapshot. The session itself lives in vite and is unaffected by page switches; only the frontend reference is lost, and this reconnects it. */
   const restoreSession = (key: string) => {
     void (async () => {
       let snapshot: WorkflowSessionSnapshot | null;
       try {
         snapshot = await getWorkflowSessionByKey(key);
       } catch {
-        return; /* 网关故障不挡编辑，保持全新状态 */
+        return; /* Gateway failure does not block editing; stay brand new */
       }
       if (!snapshot || activeRun.current || submittingRef.current) return;
       const session = snapshot.session;
       if (['released', 'lost'].includes(session.state)) return;
       setRunId(session.id);
-      /* 资源页按最近一次提交生效的声明回填：切页回来选卡不丢，重新运行
-       * 不会因为「选卡丢了只勾了一张」而被放置规划拒绝。落盘声明已回填
-       * 时跳过——快照是上次运行的旧声明，不能盖掉用户之后的新选择。 */
+      /* The resource page backfills from the last submitted declaration: GPU selection survives page switches and a rerun is not rejected by placement planning because 'GPU picks were lost, only one checked'. Skipped when the persisted declaration was already backfilled — the snapshot is the stale last-run declaration and must not overwrite later user choices. */
       if (!resourceFromGraph.current) {
         if (session.resource?.mode === 'remote' && session.resource.server_url) {
           setGpuSel({
@@ -978,7 +853,7 @@ export function WorkflowEditorPage() {
         poll(activeRun.current, pollGeneration.current);
         return;
       }
-      /* 已结束的运行：一次性恢复节点灯、用过的边与日志，不启动轮询 */
+      /* Finished run: restore node lights, used edges and the log once, without starting polling */
       const done = new Set(session.nodesDone);
       const failed = new Set(session.nodesFailed);
       setNodes((ns) => ns.map((n) => {
@@ -990,19 +865,17 @@ export function WorkflowEditorPage() {
       try {
         setLogLines(await getWorkflowLog(session.id));
       } catch {
-        /* 日志拉不到不影响其余恢复 */
+        /* Logs failing to load does not affect the rest of recovery */
       }
     })();
   };
 
   const [panelOpen, setPanelOpen] = useState(true);
 
-  /** 提交与执行分开：提交中只锁入口，节点转动必须等真实 node.running。 */
+  /** Submit and execution are separate: submission only locks the entry; a node spinner must wait for the real node.running. */
   const beginRun = (target?: string) => {
     if (submittingRef.current || activeRun.current) return;
-    /* 旧图未确认升级副本前禁止执行：画布真实版本 < 6 的提交声明会被会话响亮
-     * 拒绝，在这里提前拦住并把升级对话框立起来，不让用户拿报错猜原因；
-     * 升级服务失败（无 offer）时同样拦住，但只警告不开空对话框。 */
+    /* No execution before the old graph's upgrade copy is confirmed: a declaration from a canvas with real version < 6 is loudly rejected by the session, so block here and raise the upgrade dialog instead of making the user guess from an error; when the upgrade service fails (no offer) it is blocked too, but with only a warning and no empty dialog. */
     if (upgradeOffer || (graph.version ?? 6) < 6) {
       if (upgradeOffer) setUpgradeOpen(true);
       toast.warning(t('wf.upgradePendingRun'));
@@ -1016,11 +889,10 @@ export function WorkflowEditorPage() {
     setActiveEdges([]);
     setUsedEdges([]);
     setSubmitTarget(target ?? '');
-    /* 占位行：会话启动（含冷启动 bootstrap）期间日志面板不空转，首轮轮询
-     * 拉回真实日志后自然覆盖 */
+    /* Placeholder row: keeps the log panel from sitting empty while the session starts (including cold-start bootstrap); overwritten by real logs on the first poll */
     setLogLines([t('wf.startingSession')]);
     setLogOpen(true);
-    /* 已落盘的实验：把这次跑的画布形态先写回持久层，列表页看到的与跑的一致 */
+    /* Saved experiment: write the canvas being run to the store first so the list page matches what ran */
     if (flowId) {
       saveFlow(flowId, { graph: graphOut() })
         .catch((error) => toast.error(String(error)));
@@ -1028,7 +900,7 @@ export function WorkflowEditorPage() {
     void (async () => {
       try {
         const submission = await startWorkflowRun(serializeGraph(), {
-          /* 会话 key 跟实验走：同预设的多个实验不共享常驻会话，update 不互相顶 */
+          /* Session key follows the experiment: multiple experiments from one preset do not share a resident session and updates do not clobber each other */
           workflowKey: flowId ?? preset.key, target,
         });
         if (pollGeneration.current !== generation) return;
@@ -1050,25 +922,17 @@ export function WorkflowEditorPage() {
     })();
   };
 
-  /** 单点与整体提交共享入口；目标闭包只由后端实际执行计划决定。 */
+  /** Single-node and whole-graph submit share this entry; the target closure is decided only by the backend's actual execution plan. */
   const runNode = (id: string) => {
     if (nodes.some((n) => n.id === id)) beginRun(id);
   };
 
-  /*
-   * 预热常驻会话：进编辑页就把冷启动（python import + ray + DeviceGroup
-   * 声明，实测十秒级）藏在用户看图的时间里，首次点运行不再干等。已保存
-   * 实验等加载完成（选卡回填就位）才预热，拿默认选卡预热会规划错
-   * DeviceGroup；未保存实验等选卡落定。防抖合并连续改卡；同 key 已有活
-   * 会话时后端只复用不重起。预热后改选卡的 rebuild_required 由运行提交
-   * 路径对从未运行过的会话自动释放重建兜底。失败静默：预热是优化不是
-   * 前置条件，运行提交会重走 ensureSession 并报真实错误。
-   */
+  /* Pre-warm the resident session: hide the cold start (python imports + ray + DeviceGroup declaration, ~10s measured) inside the time the user spends looking at the graph. Saved experiments wait for load (GPU backfill in place) — default picks would plan the wrong DeviceGroup; unsaved experiments wait for a GPU pick. Debounce merges rapid pick changes; an existing live session with the same key is reused, not restarted. rebuild_required after pre-warm is handled on the run-submit path by auto-releasing a never-run session. Failure is silent: pre-warm is an optimization, and run submit re-runs ensureSession and reports real errors. */
   useEffect(() => {
     if (submittingRef.current || activeRun.current) return;
     if (flowId && !flowLoaded.current) return;
     const res = resourceDecl();
-    /* remote 只需端点就绪（模型在 server 上，无卡可探）；url 空则不预热 */
+    /* remote only needs the endpoint ready (model is on the server, no GPU to probe); no pre-warm when url is empty */
     const resourceReady = res.mode === 'local' ? !!res.cards?.length
       : res.mode === 'remote' ? !!res.server_url : !!res.cluster_address;
     if (!resourceReady) return;
@@ -1080,18 +944,13 @@ export function WorkflowEditorPage() {
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [gpuSel, clusterAddress, flowId, preset.key]);
 
-  /**
-   * 启停控制。AI 的控制卡片和工具条上的按钮走的是同一条路。
-   *
-   * pause/resume/stop 都发会话命令，不关闭常驻资源；pause 在下一个
-   * 节点边界生效（运行中的节点完成），resume 立即恢复调度。
-   */
+  /** Run controls. The AI control card and the toolbar buttons share this path. pause/resume/stop send session commands without releasing resident resources; pause takes effect at the next node boundary (the running node finishes), resume resumes scheduling immediately. */
   const control = (op: 'start' | 'pause' | 'resume' | 'stop') => {
     if (op === 'start') {
       beginRun();
       return;
     }
-    /* 刷新后 activeRun 已丢：停不下东西，得让点按钮的人知道而不是静默吞掉 */
+    /* activeRun is lost after a refresh: nothing can be stopped, so tell the user instead of swallowing silently */
     if (!activeRun.current) {
       toast.warning(t('wf.noActiveRun'));
       return;
@@ -1111,11 +970,7 @@ export function WorkflowEditorPage() {
       .catch((error) => toast.error(String(error)));
   };
 
-  /**
-   * 释放常驻会话：终止 source、关闭模型/采样器/工具，GPU 归还。会话与
-   * 资源常驻（刷新不释放）的代价由这里兑现——不再需要现场时显式释放。
-   * 释放后同 key 再提交会自动重建会话；运行中须先停止再释放。
-   */
+  /** Release the resident session: terminate the source, close the model/samplers/tools, return the GPU. This is where the cost of resident sessions and resources (not released on refresh) is paid off. Submitting with the same key after release rebuilds the session; a running session must be stopped first. */
   const releaseSession = () => {
     if (!activeRun.current || runState === 'running') return;
     const id = activeRun.current.id;
@@ -1133,7 +988,7 @@ export function WorkflowEditorPage() {
       .catch((error) => toast.error(String(error)));
   };
 
-  /** 按下标改参数。节点本来没有 params 时，先从类型默认值实体化一份 */
+  /** Update a param by index. When the node has no params, materialize one from the type defaults first */
   const setParamAt = (nodeId: string, index: number, value: string) =>
     guard(() =>
       setNodes((ns) =>
@@ -1141,8 +996,7 @@ export function WorkflowEditorPage() {
           n.id === nodeId
             ? {
                 ...n,
-                /* 与面板同源：面板渲染的是 paramsOf 合并列表，下标必须对齐
-                 * 同一份列表；写回合并全量，preset 覆盖子集从此不再遮蔽默认参数 */
+                /* Same source as the panel: the panel renders the paramsOf merged list, so the index must align with the same list; the merged full set is written back so the preset override subset no longer hides default params */
                 params: paramsOf(n).map((p, i) =>
                   i === index ? { ...p, value } : p,
                 ),
@@ -1152,7 +1006,7 @@ export function WorkflowEditorPage() {
       ),
     );
 
-  /** AI 提议被点了应用。注意这是唯一一条 AI 能改到图上的路径 */
+  /** An AI proposal was applied. This is the only path by which AI can modify the graph */
   const applyAction = (a: AiAction) => {
     if (a.kind === 'control') {
       control(a.op);
@@ -1160,15 +1014,13 @@ export function WorkflowEditorPage() {
     }
     if (a.kind === 'addNode') {
       const label = nodeLabel(NODE_TYPES[a.typeKey], t) || a.typeKey;
-      /* 裸提议（无参数/连线/进环）走老路：落一个默认节点让用户自己接 */
+      /* A bare proposal (no params/edges/loop entry) takes the old path: land a default node for the user to wire */
       if (!a.params && !a.connections?.length && !a.frameId) {
         addAtViewCenter(a.typeKey);
         toast.success(t('wf.nodeAdded', { label }));
         return;
       }
-      /* 完整提议：节点 + 参数 + 连线 + 进环一次 guard 原子落图。
-       * 不走 connect()：它的自动建框读的是闭包里的旧节点表，看不见
-       * 刚落的新节点；AI 路径的进环由 frameId 显式声明，不靠自动推断。 */
+      /* Full proposal: node + params + edges + loop entry land atomically in one guard. Does not go through connect(): its auto-framing reads the stale node table in the closure and cannot see the just-landed node; on the AI path loop entry is declared explicitly via frameId, not inferred. */
       guard(() => {
         const id = `n${seq.current++}`;
         const overrides = a.params;
@@ -1211,8 +1063,7 @@ export function WorkflowEditorPage() {
       return;
     }
     if (a.kind === 'addEdge') {
-      /* 两端都是已有节点：出卡时已校验端口/类型，这里只防应用前节点被删。
-       * 不自动建框：AI 路径的进环由 add_node 的 frameId 显式声明（同 addNode 口径） */
+      /* Both ends are existing nodes: ports/types were validated when the card was issued, this only guards against nodes deleted before apply. No auto-framing: on the AI path loop entry is declared explicitly via add_node's frameId (same as addNode). */
       if (!nodes.some((n) => n.id === a.from) || !nodes.some((n) => n.id === a.to)) {
         toast.warning(t('wf.nodeGone'));
         return;
@@ -1239,7 +1090,7 @@ export function WorkflowEditorPage() {
 
   return (
     <div className="flex flex-col" style={{ height: contentHeight() }}>
-      {/* 画布应用用细工具条，不用大标题页头 */}
+      {/* Canvas apps use a slim toolbar, not the large page header */}
       <div className="bg-background border-border/60 flex h-[46px] flex-none items-center gap-2.5 border-b px-3">
         <Link
           to={mod.path}
@@ -1248,7 +1099,7 @@ export function WorkflowEditorPage() {
           <ChevronLeft className="size-3" />
           {t(mod.label)}
         </Link>
-        {/* 实验名就地可改：输入为空时回落来源脚手架的名（placeholder），保存时一并落盘 */}
+        {/* Experiment name is editable in place: falls back to the source scaffold name as placeholder when empty, and is persisted on save */}
         <Input
           className="h-7 w-44 text-sm font-medium"
           value={flowName}
@@ -1257,7 +1108,7 @@ export function WorkflowEditorPage() {
           onChange={(e) => setFlowName(e.target.value)}
         />
 
-        {/* 示例切换：拆成组件后「怎么接」本身就是知识，先给几张能跑的 */}
+        {/* Example switcher: once split into components the wiring itself is the knowledge to show, so start with a few that run */}
         <DropdownMenu>
           <DropdownMenuTrigger asChild>
             <Button variant="ghost" size="sm" className="text-muted-foreground gap-1.5">
@@ -1265,7 +1116,7 @@ export function WorkflowEditorPage() {
               <ChevronDown className="size-3" />
             </Button>
           </DropdownMenuTrigger>
-          {/* 用单选组而不是普通菜单项：这是「当前在看哪张图」，得有个选中标记 */}
+          {/* Radio group rather than plain menu items: this is 'which graph am I viewing' and needs a selected marker */}
           <DropdownMenuContent align="start" className="w-64">
             <DropdownMenuRadioGroup value={preset.key} onValueChange={(k) => loadPreset(k)}>
               {PRESETS.map((p) => (
@@ -1280,7 +1131,7 @@ export function WorkflowEditorPage() {
           </DropdownMenuContent>
         </DropdownMenu>
 
-        {/* 训练类型：同一脚手架的两种拓扑，切换即整图重建 */}
+        {/* Training type: two topologies of the same scaffold; switching rebuilds the whole graph */}
         <SegmentedControl
           value={trainType}
           onChange={(v) => loadPreset(preset.key, v as TrainType)}
@@ -1308,10 +1159,7 @@ export function WorkflowEditorPage() {
 
         {codeDirty && (
           <Hint title={t('wf.dirtyHint')}>
-            {/*
-              警示色直接用 amber 而不是主题色：这是「有件事没对齐」的通用信号。
-              底色用半透明的同色，这样深浅两套皮肤下都不用各配一个值。
-            */}
+            {/* amber directly rather than a theme color: generic 'something is misaligned' signal; a translucent same-hue background works under both light and dark skins without a per-skin value */}
             <span className="inline-flex cursor-default items-center gap-1.5 rounded-full border border-amber-500/30 bg-amber-500/10 px-2.5 py-1 text-xs text-amber-700 dark:text-amber-400">
               <TriangleAlert className="size-3" /> {t('wf.dirtyBadge')}
             </span>
@@ -1338,8 +1186,7 @@ export function WorkflowEditorPage() {
               <Bot /> {t('wf.assistant')}
             </Button>
           </Hint>
-          {/* 运行控制面唯一入口：运行中暂停/停止，暂停中恢复/停止。
-              助手抽屉不再重复这套按钮，AI 提议的启停卡也走同一个 control() */}
+          {/* Single entry point for run control: pause/stop while running, resume/stop while paused. The assistant drawer does not duplicate these buttons; the AI-proposed start/stop cards go through the same control() */}
           {runState === 'running' || runState === 'paused' ? (
             <>
               {runState === 'running' ? (
@@ -1379,7 +1226,7 @@ export function WorkflowEditorPage() {
       {view === 'graph' ? (
         <div className="relative flex min-h-0 flex-1">
           <NodePalette onAdd={addAtViewCenter} />
-          {/* 悬浮全局配置面板：左上角常驻入口，可收起；提交运行时生效 */}
+          {/* Floating global config panel: persistent top-left entry, collapsible; takes effect when a run is submitted */}
           {panelOpen ? (
             <div className="border-border bg-card/95 absolute left-56 top-2 z-30 w-72 rounded-xl border p-3 shadow-lg">
               <div className="flex w-full items-center justify-between">
@@ -1396,7 +1243,7 @@ export function WorkflowEditorPage() {
                 {t('wf.globalConfigHint')}
               </p>
               <div className="mt-2">
-                {/* 展览模式锁档：本机选卡档不展示（收敛 effect + 服务端守卫双保险） */}
+                {/* Exhibition-mode tier lock: the local GPU tier picker is hidden (converging effect + server-side guard) */}
                 <GpuPicker value={gpuSel} onChange={setGpuSel} allowRemote allowLocal={mode !== 'expo'} />
                 {gpuSel.mode === 'cluster' && (
                   <label className="mt-2.5 block">
@@ -1491,7 +1338,7 @@ export function WorkflowEditorPage() {
               </span>
             </div>
           )}
-          {/* 换成 CodeBlock 之后顺带有了复制——这两份内容本来就是要拿去用的 */}
+          {/* CodeBlock brings copy along for free; this content is meant to be taken and used */}
           <CodeBlock code={view === 'yaml' ? yaml : code} label={view === 'yaml' ? 'YAML' : t('wf.viewCode')} />
           <div className="text-muted-foreground mt-2.5 text-xs">
             {t('wf.genHint')}
@@ -1499,11 +1346,7 @@ export function WorkflowEditorPage() {
         </div>
       )}
 
-      {/*
-       * 运行日志抽屉：跨全宽钉在页面底部。启动即展开并跟随滚动；失败时强制摊开
-       * （报错文案、Traceback、compile 期拒绝都在这里）；[workflow] 边界行着色成
-       * 节段标记，扫一眼就知道跑到哪个节点。收起后留一条细横条可随时再摊开。
-       */}
+      {/* Run log drawer: pinned across the full width at the page bottom. Expanded and auto-following on launch; forced open on failure (error text, Traceback and compile-time rejections all land here); [workflow] boundary lines are colored as section markers so a glance shows which node is running. Collapsed leaves a thin bar to reopen it anytime */}
       {logOpen ? (
         <div className="bg-background border-border/60 flex-none border-t">
           <div className="flex h-9 flex-none items-center gap-2 px-3">
@@ -1567,11 +1410,7 @@ export function WorkflowEditorPage() {
             <li>{t('wf.overwriteOption')}</li>
           </ul>
           <AlertDialogFooter>
-            {/*
-              「先不动」得自己占一个按钮：原来「覆盖手改」挂在弹窗的取消位上，
-              于是按 Esc 或点遮罩关掉弹窗，手改的代码就被静默丢掉了。
-              会丢东西的动作不能是关窗口的副作用。
-            */}
+            {/* 'Keep mine' needs its own button: overwriting hand edits must never be a side effect of dismissing the dialog (Esc / backdrop click) */}
             <AlertDialogCancel>{t('wf.keepForNow')}</AlertDialogCancel>
             <AlertDialogAction
               variant="destructive"
@@ -1594,10 +1433,7 @@ export function WorkflowEditorPage() {
         </AlertDialogContent>
       </AlertDialog>
 
-      {/*
-       * 旧图升级确认：存在 choices 时先展示升级问题和原图占位，禁止执行；
-       * 用户确认副本后才替换编辑态（reject 一律不改画布，只关弹窗）。
-       */}
+      {/* Legacy graph upgrade confirmation: when choices exist, show the upgrade issues and a placeholder of the original graph first and block execution; the editing state is replaced only after the user confirms the copy (reject never touches the canvas, it only closes the dialog) */}
       <AlertDialog open={upgradeOpen} onOpenChange={setUpgradeOpen}>
         <AlertDialogContent className="max-h-[80vh] overflow-y-auto">
           <AlertDialogHeader>

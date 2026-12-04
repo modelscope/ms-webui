@@ -1,17 +1,8 @@
+// Copyright (c) ModelScope Contributors. All rights reserved.
+
 import { useRef, useState } from 'react';
 
-/**
- * 审批状态机（hook 形态）：立即执行类工具共用。
- *
- * resolver 存 ref 而非 state——Promise 的 settle 句柄不是渲染数据。
- * 多列（多模型）同时撞审批时，前一个未决的自动按拒绝结算：卡片只有一张，
- * 排队会让人误以为卡死。approval 本体是 {title, reason, command?}，由调用方渲染。
- *
- * command 只在 shell 审批时携带（服务端判出的命令名）：审批卡为它多渲染一个
- * 「会话内总是允许此类命令」勾选框，同意且勾选时经 onAlwaysAllow 把命令名
- * 记进调用方的允许集——之后同名命令不再弹卡。任务停止/表单提交类审批没有
- * command，不提供该勾选（每次都该由人点头）。
- */
+/** Approval state machine (hook form), shared by immediate-execution tools. The resolver lives in a ref, not state: a Promise settle handle is not render data. If several columns (models) hit approval at once, the earlier pending one auto-resolves as rejected (one card only; queueing looks like a hang). approval is {title, reason, command?}, rendered by the caller. command is present only for shell approvals (command name decided by the server): the card then shows an "always allow this command in session" checkbox, and on allow + tick the command name goes into the caller's allowlist via onAlwaysAllow. Task-stop/form-submit approvals carry no command and offer no such checkbox (a human should approve every time). */
 export interface ApprovalRequest {
   title: string;
   reason: string;

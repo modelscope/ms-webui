@@ -1,4 +1,6 @@
 #!/usr/bin/env node
+// Copyright (c) ModelScope Contributors. All rights reserved.
+
 // Pre-start gate: the python environment this TrainBench drives must have ms-swift >= 5.0.
 //
 // The TrainBench's task executors spawn `python -m swift.dev.cli.*` (training / deploy / eval), so

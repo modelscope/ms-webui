@@ -1,3 +1,5 @@
+// Copyright (c) ModelScope Contributors. All rights reserved.
+
 import { useEffect, useRef, useState, type Dispatch, type SetStateAction } from 'react';
 import { replyLanguageSystem, useT } from '@/i18n';
 import type { AiMessage, ActionState } from '@/components/AiChatPanel';
@@ -20,14 +22,10 @@ import type { TFn } from './nodeTypes';
 import registryData from './registry.json';
 import type { RegistryComponent, RegistryParam, RegistryPort } from './registryNodes';
 
-/* 参数生效视图的真相源在 nodeTypes（画布/面板/提交共用）；这里转发给
- * 既有消费方（NodeInspector 等），语义见 nodeTypes.paramsOf 的注释。 */
+/* Source of truth for the effective param view is nodeTypes (shared by canvas/panel/submit); forwarded here to existing consumers (NodeInspector etc.), see nodeTypes.paramsOf */
 export { paramsOf } from './nodeTypes';
 
-/**
- * 画布上的自定义名（node.name）优先。给 AI 的上下文用「别名（类型名）」形态：
- * 别名是用户眼里的它，类型名是模型认识的结构，两边都对得上。
- */
+/** Custom canvas name (node.name) wins. AI context uses the "alias (type name)" form: the alias is what the user sees, the type name is the structure the model knows */
 function displayLabelOf(node: GraphNode | undefined, t: TFn): string {
   const typeLabel = nodeLabel(NODE_TYPES[node?.type ?? ''], t);
   const custom = node?.name?.trim();
@@ -35,46 +33,33 @@ function displayLabelOf(node: GraphNode | undefined, t: TFn): string {
   return typeLabel ? `${custom}（${typeLabel}）` : custom;
 }
 
-/**
- * 编排页的 AI 协助层。
- *
- * 这里放三样东西：AI 能提出的动作类型（AiAction）、离线剧本（无可用模型
- * 时的关键词匹配兜底，消息带 offline 标记）、引擎式会话 hook（useFlowAiChat
- * ——回合由 server 引擎执行，动作经页面工具挂起协议回传）。
- *
- * 最重要的一条设计不变：AI 不直接改图。它只能"提议"——每个提议是一张
- * 动作卡片，得点了应用才会落到图上。理由是这份图形是流程的唯一事实
- * 来源，如果 AI 能静默改它，「谁把 num_generations 从 8 调成 32 的」
- * 就会变成查不出来的事。提议的上抛通道从旧版 ```action 文本块换成
- * tool-calling（set_node_param / add_node / add_edge / flow_control /
- * describe_component 页面工具，引擎挂起上抛、页面出卡、用户点应用）。
- */
+/** AI assist layer of the workflow page: AiAction (proposals the AI may make), offline scripts (keyword-match fallback with offline-tagged messages when no model is available), and the engine-backed chat hook useFlowAiChat (turns run on the server engine; actions come back via the page-tool suspend protocol). Core invariant: the AI never edits the graph directly, it only proposes—each proposal is an action card applied by the user, since the graph is the single source of truth and silent edits would be untraceable. Proposals go through tool-calling (set_node_param / add_node / add_edge / flow_control / describe_component page tools: engine suspends, page shows card, user applies) */
 
-/** AI 能提议的动作。故意做得很窄——只有这几种能被安全地一键应用 */
+/** Actions the AI may propose. Deliberately narrow: only these can be safely applied in one click */
 export type AiAction =
   | {
       kind: 'param';
-      /** 目标节点 id */
+      /** Target node id */
       nodeId: string;
-      /** 参数名，对应 NodeParam.label */
+      /** Param name, matching NodeParam.label */
       label: string;
-      /** 改成什么 */
+      /** New value */
       to: string;
     }
   | {
       kind: 'addNode';
       typeKey: string;
       note: string;
-      /** 随节点落图的参数（label→字符串值）；不给则用类型默认 */
+      /** Params attached to the node on creation (label → string value); type defaults when omitted */
       params?: Record<string, string>;
-      /** 随节点落图的连线：新节点一端写 'new'，应用时换成真实 id */
+      /** Edges attached to the node on creation: the new node's end is written as 'new' and replaced with the real id on apply */
       connections?: { from: string; fromPort: string; to: string; toPort: string }[];
-      /** 放入哪个循环框（memberIds 追加）；不给则落在框外 */
+      /** Loop frame to place the node in (appended to memberIds); outside any frame when omitted */
       frameId?: string;
     }
   | {
       kind: 'addEdge';
-      /** 两端都是图上已有节点（新节点随线落图走 addNode 的 connections） */
+      /** Both ends are existing graph nodes (edges of a new node go through addNode's connections) */
       from: string;
       fromPort: string;
       to: string;
@@ -83,15 +68,15 @@ export type AiAction =
     }
   | { kind: 'control'; op: 'start' | 'pause' | 'resume' | 'stop' };
 
-/** 编排页的一条消息。消息的形状是通用的，只有提议的类型是这一页特有的 */
+/** One workflow-page message. The message shape is generic; only the proposal type is page-specific */
 export type FlowMessage = AiMessage<AiAction>;
 
-/** 问 AI 时带上的上下文。有 node 就是在问单个节点，没有就是在问整张图 */
+/** Context attached when asking the AI: with a node it asks about that node, otherwise about the whole graph */
 export interface AiContext {
   node?: GraphNode;
   nodes: GraphNode[];
   edges: GraphEdge[];
-  /** 循环框（带成员的才是真归属）：助手要知道环在哪，才能把新阶段放进环里 */
+  /** Loop frames (only those with members are real ownership): the assistant needs to know where loops are to place new stages inside */
   frames?: GraphFrame[];
   presetLabel: string;
   running: boolean;
@@ -108,12 +93,12 @@ function reply(text: string, actions?: AiAction[]): FlowMessage {
     text,
     actions,
     states: actions?.map(() => 'pending' as ActionState),
-    /* 剧本产出：面板据此给这条消息标「本地示意」，与 LLM 回复区分 */
+    /* Script output: the panel marks this message as "local demo" to distinguish it from LLM replies */
     offline: true,
   };
 }
 
-/** 单个节点视角的开场白：直接把这个节点在干什么、接了什么说清楚 */
+/** Opening line for the single-node view: states what this node does and what it is connected to */
 export function nodeIntro(node: GraphNode, ctx: AiContext, t: TFn): FlowMessage {
   const def = NODE_TYPES[node.type];
   const upstream = ctx.edges
@@ -143,23 +128,17 @@ export function nodeIntro(node: GraphNode, ctx: AiContext, t: TFn): FlowMessage 
   return reply(lines.join('\n'));
 }
 
-/** 整图视角的开场白。跟整图兜底是同一套话，统一从这里出 */
+/** Opening line for the whole-graph view. Same wording as the graph fallback, kept in one place here */
 export function flowIntro(ctx: AiContext, t: TFn): FlowMessage {
   return askAi('', ctx, t);
 }
 
-/**
- * 假 AI。按关键词匹配剧本。
- *
- * 剧本不是随便编的：每条都对应一个真实会被问到的问题，
- * 回答里引用的是图上当前的真实取值，所以看着才像真在读这张图。
- * 无可用模型（models.json 一个都没配）时整页回落到它，页面不空转。
- */
+/** Fake AI: keyword-matched scripts. Each script answers a question that will really be asked, citing current graph values so it reads as if it knows the graph. The page falls back to it when no model is configured in models.json */
 export function askAi(question: string, ctx: AiContext, t: TFn): FlowMessage {
   const q = question.toLowerCase();
   const node = ctx.node;
 
-  /* ---- 控制类：启动 / 暂停 ---- */
+  /* ---- Control: start / pause ---- */
   if (/暂停|停一下|停下|pause/.test(q)) {
     return reply(
       ctx.running ? t('wf.aiPauseRunning') : t('wf.aiPauseIdle'),
@@ -179,7 +158,7 @@ export function askAi(question: string, ctx: AiContext, t: TFn): FlowMessage {
     );
   }
 
-  /* ---- 显存 ---- */
+  /* ---- GPU memory ---- */
   if (/oom|显存|内存不够|out of memory|爆了/.test(q)) {
     const trainer = ctx.nodes.find((n) => n.type === 'train_step');
     const cur = trainer ? paramValue(trainer, 'micro_batch_size') : undefined;
@@ -193,7 +172,7 @@ export function askAi(question: string, ctx: AiContext, t: TFn): FlowMessage {
     );
   }
 
-  /* ---- 优势为 0 ---- */
+  /* ---- Zero advantage ---- */
   if (/优势.*0|advantage.*0|全对|全错|方差/.test(q)) {
     const adv = ctx.nodes.find((n) => n.type === 'advantage');
     const numGen = adv ? paramValue(adv, 'num_generations') : undefined;
@@ -202,7 +181,7 @@ export function askAi(question: string, ctx: AiContext, t: TFn): FlowMessage {
     );
   }
 
-  /* ---- 速度 ---- */
+  /* ---- Speed ---- */
   if (/慢|快一点|速度|太久|加速|slow|faster|speed|too long|accelerate/.test(q)) {
     const rollout = ctx.nodes.find(
       (n) => n.type === 'rollout' || n.type === 'generate',
@@ -218,17 +197,17 @@ export function askAi(question: string, ctx: AiContext, t: TFn): FlowMessage {
     );
   }
 
-  /* ---- 轨迹对错位 ---- */
+  /* ---- Trajectory misalignment ---- */
   if (/错位|对不上|对齐|过滤|丢样本|filter|misalign|out of sync/.test(q)) {
     return reply(t('wf.aiMisalign'));
   }
 
-  /* ---- 学习率 ---- */
+  /* ---- Learning rate ---- */
   if (/学习率|lr|learning rate/.test(q)) {
     return reply(t('wf.aiLr'));
   }
 
-  /* ---- 节点上下文相关的兜底 ---- */
+  /* ---- Node-context fallbacks ---- */
   if (node) {
     const def = NODE_TYPES[node.type];
     const ps = paramsOf(node);
@@ -241,7 +220,7 @@ export function askAi(question: string, ctx: AiContext, t: TFn): FlowMessage {
     );
   }
 
-  /* ---- 整图兜底 ---- */
+  /* ---- Whole-graph fallback ---- */
   return reply(
     t('wf.aiGraphFallback', {
       preset: ctx.presetLabel,
@@ -252,14 +231,9 @@ export function askAi(question: string, ctx: AiContext, t: TFn): FlowMessage {
   );
 }
 
-/**
- * 把一条提议翻成卡片上的样子。
- *
- * 翻译放在这里而不是面板里：面板是通用的，它不知道 nodeId 对应哪个节点，
- * 也不该知道——新建页那边的提议改的是表单字段，压根没有节点这回事。
- */
+/** Turn a proposal into its card representation. Translation lives here, not in the panel: the panel is generic and doesn't know which node a nodeId is (the create page's proposals target form fields and have no nodes at all) */
 export function describeAction(a: AiAction, nodes: GraphNode[], t: TFn): { label: string; heavy?: boolean } {
-  /* 控制类（启停）比改个参数重得多，给它醒目色 */
+  /* Control (start/stop) is far heavier than a param change; give it a prominent color */
   return { label: actionLabel(a, nodes, t), heavy: a.kind === 'control' };
 }
 
@@ -290,26 +264,22 @@ function actionLabel(a: AiAction, nodes: GraphNode[], t: TFn): string {
   return ops[a.op];
 }
 
-/** 注册表原文（端口/参数的唯一真相源）：describe_component 直接读它，不经
- * NODE_TYPES 的展示层投影（那里丢了 options/doc，助手设 dict 参数会无从查键名）。 */
+/** Raw registry text (single source of truth for ports/params): describe_component reads it directly, bypassing the NODE_TYPES display projection, which drops options/doc and would leave dict params without key names */
 const REGISTRY_COMPONENTS = registryData.components as Record<string, RegistryComponent>;
 
-/** 默认值转文本：对象/数组走 JSON，标量走 String（与面板默认值同口径） */
+/** Default value to text: objects/arrays via JSON, scalars via String (same as panel defaults) */
 function paramDefaultText(value: unknown): string {
   if (value === null || value === undefined) return '';
   return typeof value === 'object' ? JSON.stringify(value) : String(value);
 }
 
-/** 小模型常把嵌套的对象/数组参数二次 JSON 编码成字符串（实测 Qwen3.5-4B 的
- * add_node：params/connections 传成 "{\"...}" / "[...]"）。先解一层 JSON 还原；
- * 解不出时返回原值，由调用方按形状拒绝并点名原因。 */
+/** Small models often double-JSON-encode nested object/array params into strings (seen with Qwen3.5-4B add_node: params/connections arrive as JSON strings). Decode one JSON layer first; return the original value if decoding fails and let the caller reject by shape with a named reason */
 function unwrapJsonArg(value: unknown): unknown {
   if (typeof value !== 'string') return value;
   try { return JSON.parse(value) as unknown; } catch { return value; }
 }
 
-/** 与画布手拉连线同一套校验（端口存在/类型兼容含 acceptedKinds/锁定组件），
- * add_node 的随线校验与 add_edge 共用。返回错误文案，'' 为通过。 */
+/** Same validation as manual canvas connections (port exists / types compatible incl. acceptedKinds / locked components), shared by add_node inline edges and add_edge. Returns an error message, '' on success */
 function checkWiring(src: GraphNode, fromPort: string, dst: GraphNode, toPort: string): string {
   const pa = findPortOf(src, fromPort, 'out');
   const pb = findPortOf(dst, toPort, 'in');
@@ -337,11 +307,7 @@ function paramLine(p: RegistryParam): string {
   return `${head}${opts}${doc}`;
 }
 
-/**
- * 组件的注册表声明全文（端口表 + 参数值域）：助手接线/设参前查它拿真实
- * 端口 key 与参数名，杜绝按惯例猜 ref_model/kl_coeff 这类不存在的名字。
- * 类型不在注册表时回错误并点名可用全集，让模型自行改正。
- */
+/** Full registry declaration of a component (port table + param domains): the assistant checks it for real port keys and param names before wiring or setting params, instead of guessing nonexistent names like ref_model/kl_coeff. Unknown types return an error listing all available types so the model can self-correct */
 export function describeComponentText(type: string): string {
   const c = REGISTRY_COMPONENTS[type];
   if (!c) {
@@ -354,21 +320,17 @@ export function describeComponentText(type: string): string {
   return lines.join('\n');
 }
 
-/** 图的文本摘要：system prompt 的主体。只放事实（类型/参数/连线），不放解读。 */
+/** Text summary of the graph: the body of the system prompt. Facts only (types/params/edges), no interpretation */
 export function graphContextText(ctx: AiContext, t?: TFn): string {
   const lines: string[] = [];
   lines.push(`流程图"${ctx.presetLabel}"，${ctx.nodes.length} 个节点、${ctx.edges.length} 根连线，运行状态 ${ctx.running ? 'running' : 'idle'}。`);
-  /* 可用类型全集来自注册表而非当前图：只列图上已有类型会让助手把
-   * 「图上没有」误判成「平台没有」（实测教训：code_component / model_forward
-   * 不在图上时被断言不存在）。Object.keys 不经 Proxy 的 get 陷阱，枚举到的
-   * 全是注册表内真类型，不含 unknown 占位。 */
+  /* Available types come from the registry, not the current graph: listing only on-graph types makes the assistant mistake "not on the graph" for "not on the platform" (code_component / model_forward were wrongly asserted nonexistent when absent). Object.keys bypasses the Proxy get trap, so it enumerates only real registered types without unknown placeholders */
   lines.push(`可用组件类型（add_node 可加其中任何一个，不限于图上已出现的）：${Object.keys(NODE_TYPES).join(' / ')}。`);
   lines.push('载荷事实：每条轨迹（trajectory）自带 rollout_logps（采样器逐 token logprob）与 response_token_ids；model_forward 节点可输出训练侧 logps（outputs=["logps"]），接 advantage 的 old_out 口并设 kwargs={"log_rollout_offpolicy_metrics": true} 即在 metric 口产出训推一致性诊断（rollout_correction/*）。');
   lines.push('add_node 可一次带 params（参数名→字符串值）、connections（新节点一端写 "new"，另一端用图上节点 id 与端口 key）与 frameId（放入已有循环框）——加节点、设参数、接线、进环一张卡完成，不要只加一个孤节点。');
   lines.push('两个已有节点之间补线用 add_edge（两端都用图摘要里的节点 id 与注册表端口 key）；单输入口重连即替换旧线。');
   lines.push('端口 key 与参数键名以注册表为准：接线或设参（尤其 loss_kwargs/kwargs 这类 dict）前先调 describe_component(type) 查该组件的端口表与参数值域，不要按惯例猜名字（如参考前向接 advantage.ref_out 或 train_step.reference，而非自造的 ref_model）。');
-  /* 循环框是迭代作用域：新阶段要每步重跑就必须进框。只列带成员的真框，
-   * 纯视觉分区没有 memberIds，不参与运行语义。 */
+  /* Loop frames are iteration scopes: a new stage that must rerun every step has to go inside. Only frames with members are listed; purely visual partitions have no memberIds and no runtime semantics */
   for (const f of ctx.frames ?? []) {
     if (!(f.memberIds ?? []).length) continue;
     const label = t ? t(f.label) : f.label;
@@ -379,7 +341,7 @@ export function graphContextText(ctx: AiContext, t?: TFn): string {
     const params = paramsOf(n)
       .map((p) => `${p.label}=${p.value}`)
       .join(', ');
-    /* 自定义名在前、类型名在后：模型引用节点时两边都对得上 */
+    /* Custom name first, type name second: both match when the model references a node */
     const custom = n.name?.trim();
     const label = custom ? `${custom}（${def?.label ?? n.type}）` : def?.label ?? n.type;
     lines.push(`- 节点 ${n.id}（${label}）${params ? `：${params}` : ''}`);
@@ -398,13 +360,10 @@ export const ASSISTANT_SYSTEM_PROMPT = `你是 ms-swift 可视化编排页的流
 - 想替用户启停流程，调用 flow_control（start/pause/resume/stop；执行前会弹审批卡，用户确认后才执行）。
 - 不确定就说不确定，不要编造图上不存在的参数或节点。`;
 
-/**
- * 会话桶的 ChatMessage → 面板展示消息：共享基础版（编排页用户消息不带图片）。
- * 思维链/工具调用/工具结果以结构化字段交给面板渲染折叠卡（与对话页同一套）。
- */
+/** Session-bucket ChatMessage → panel display message: shared base (workflow-page user messages carry no images). Chain-of-thought/tool calls/tool results go as structured fields for the panel's collapse cards (same as the chat page) */
 const toDisplay = (m: ChatMessage): FlowMessage => toEngineDisplay<AiAction>(m);
 
-/** 拖拽页的五个页面工具（schema 随回合提交；执行体在页面，经挂起协议回传） */
+/** The five page tools of the workflow page (schema submitted with each turn; executors live on the page and return via the suspend protocol) */
 const FLOW_PAGE_TOOLS: PageToolSpec[] = [
   {
     name: 'set_node_param',
@@ -476,7 +435,7 @@ const FLOW_PAGE_TOOLS: PageToolSpec[] = [
       properties: { op: { type: 'string', enum: ['start', 'pause', 'resume', 'stop'], description: '要执行的操作' } },
       required: ['op'],
     },
-    /* approval 文案不在此固化：send 每回合提交时按界面语言现算（见 useFlowAiChat.send） */
+    /* approval text is not baked here: send recomputes it per turn in the UI language (see useFlowAiChat.send) */
   },
   {
     name: 'describe_component',
@@ -492,25 +451,13 @@ const FLOW_PAGE_TOOLS: PageToolSpec[] = [
   },
 ];
 
-/**
- * 页面工具调用的全局去重表：整图抽屉与节点面板两个 hook 实例可能同时订阅
- * 同一会话（两面板同时开着），callId 首见才执行——不共享会双出卡+双回传。
- * callId 是 UUID，跨会话不碰撞。
- */
+/** Global dedupe table for page tool calls: the whole-graph drawer and node panel are two hook instances that may subscribe to the same session at once (both panels open), so execute only on first sight of a callId—otherwise cards and results would double. callId is a UUID, no cross-session collisions */
 const seenPageCallIds = new Set<string>();
 
-/**
- * 挂起调用的真实执行模型（callId → executor）：单流会话切模型后，卡片
- * 决定/工具回传仍按挂起时的执行者路由（与 seenPageCallIds 同生命周期）。
- */
+/** Executors of suspended calls (callId → executor): after a model switch in a single-stream session, card decisions/tool results still route to the executor captured at suspension time (same lifetime as seenPageCallIds) */
 const pageToolExecutors = new Map<string, string>();
 
-/**
- * 编排页 AI 会话 hook（整图抽屉 FlowAssistant 与节点面板 NodeInspector 共用）：
- * 回合由 server 引擎执行（单写者架构——压缩历史、模型流、落盘全在引擎），
- * 动作提议经页面工具挂起协议（引擎上抛 → 页面出卡 → 用户点应用 → 回传续轮）。
- * 无可用模型时整条路回落离线剧本 askAi（页面不空转、不提交引擎）。
- */
+/** AI chat hook for the workflow page (shared by the whole-graph drawer FlowAssistant and node panel NodeInspector): turns run on the server engine (single-writer: history compaction, model streaming and persistence all in the engine); action proposals go through the page-tool suspend protocol (engine suspends → page shows card → user applies → result returns and the turn resumes). Falls back to the offline scripts askAi when no model is available (no engine submit) */
 export function useFlowAiChat({
   baseConv,
   model,
@@ -521,27 +468,27 @@ export function useFlowAiChat({
   confirmBeforeApply,
   onAction,
 }: {
-  /** 会话锚点：已保存实验传 `wf-<flowId>`（重开画布续上历史图对话），未保存传 ''（首发建临时会话） */
+  /** Session anchor: saved experiments pass `wf-<flowId>` (reopening the canvas resumes the conversation), unsaved pass '' (first message creates a temp session) */
   baseConv: string;
-  /** 当前模型 id（'' = 无可用模型，发送回落离线剧本）；只是执行者，历史与模型无关 */
+  /** Current model id ('' = no model, send falls back to offline scripts); only the executor, history is model-independent */
   model: string;
-  /** MS 默认模型的会话令牌：随回合提交鉴权（models.json 条目不传） */
+  /** Session token for the MS default model: submitted with each turn for auth (models.json entries don't pass it) */
   apiKey?: string;
   ctx: () => AiContext;
   t: TFn;
   onControl: (op: 'start' | 'pause' | 'resume' | 'stop') => void;
-  /** 偏好「应用前确认」：关闭时提议出卡即自动落图（与 PageAssistant 免确认同语义）；缺省按要确认处理 */
+  /** "Confirm before apply" preference: when off, proposals are applied to the graph as soon as the card appears (same semantics as PageAssistant); defaults to requiring confirmation */
   confirmBeforeApply?: boolean;
-  /** 非控制类提议的应用回调（改参/加节点/接线）；免确认自动落图用，与卡片按钮同一条路 */
+  /** Apply callback for non-control proposals (set param / add node / add edge); used by auto-apply, same path as the card button */
   onAction?: (a: AiAction) => void;
 }) {
   const [messages, setMessages] = useState<FlowMessage[]>([]);
   const [streaming, setStreaming] = useState(false);
-  /* 会话 id：'' = 未起（首发时建临时）；SSE 订阅与回传都以它为锚 */
+  /* Session id: '' = not started (first message creates a temp one); SSE subscription and results are anchored on it */
   const [convId, setConvId] = useState(baseConv);
-  /* 界面语言：回复语言指令据此生成（语言指令是 system 内容不是 UI 文案，直接出块不走 t） */
+  /* UI language: the reply-language directive derives from it (the directive is system content, not UI copy, so it is emitted directly without t) */
   const { locale } = useT();
-  /* 图与控制回调都活在组件 render 里——hook 的 effect 闭包会过期，用 ref 拿现值 */
+  /* Graph and control callbacks live in the component render—effect closures go stale, so read current values via ref */
   const ctxRef = useRef(ctx);
   ctxRef.current = ctx;
   const controlRef = useRef(onControl);
@@ -552,9 +499,7 @@ export function useFlowAiChat({
   confirmRef.current = confirmBeforeApply;
   const actionRef = useRef(onAction);
   actionRef.current = onAction;
-  /* 取史显示层翻译：历史对话按当前界面语言展示，落盘原文不动；译文缓存于
-   * localStorage（trainbench-msgtr），命中零模型调用。ref 供 SSE 旧闭包
-   * （deps 只有 convId）读最新语种与令牌。 */
+  /* Display-time translation of fetched history: shown in the current UI language, stored text untouched; translations cached in localStorage (trainbench-msgtr), zero model calls on hit. ref lets the stale SSE closure (deps: convId only) read the latest language and token */
   const trHistory = (history: ChatMessage[]): Promise<ChatMessage[]> =>
     translateHistoryMessages({
       locale,
@@ -565,9 +510,7 @@ export function useFlowAiChat({
   const trHistoryRef = useRef(trHistory);
   trHistoryRef.current = trHistory;
 
-  /* 出卡唯一出口：免确认（confirmBeforeApply=false 且页面给了应用回调）时立即
-   * 落图并把卡标成已应用；否则留待决等用户点。只在新提议时调用——历史重放
-   * 走 reconcile 插回旧卡，不经这里，不会把旧提议再应用一遍。 */
+  /* Sole exit for showing cards: with auto-apply (confirmBeforeApply=false and the page provided an apply callback) it applies to the graph immediately and marks the card applied; otherwise the card waits for the user. Only called for new proposals—history replay re-inserts old cards via reconcile and never re-applies them */
   const propose = (actions: AiAction[]): boolean => {
     const auto = confirmRef.current === false && !!actionRef.current;
     if (auto) actions.forEach((a) => actionRef.current!(a));
@@ -584,11 +527,7 @@ export function useFlowAiChat({
     return auto;
   };
 
-  /* 离线剧本回复的出卡口：带提议时同样遵守免确认语义——非控制类提议在
-   * auto（偏好关闭且页面给了应用回调）时真落图并把卡标成已应用；控制类
-   * （启停）是重操作，不因免确认自动执行（与引擎 flow_control 审批同语
-   * 义），保持 pending 由用户点。副作用在 setState 外完成：updater 会被
-   * StrictMode 双调，落图动作不能放进 updater 里。 */
+  /* Card exit for offline-script replies: honors auto-apply—non-control proposals are really applied and marked applied when auto (preference off and apply callback present); control (start/stop) is a heavy operation and never auto-executed (same semantics as engine flow_control approval), it stays pending for the user. Side effects happen outside setState: updaters may run twice under StrictMode, so graph changes must not go inside an updater */
   const pushScripted = (scripted: FlowMessage) => {
     if (!scripted.actions?.length) {
       setMessages((ms) => [...ms, scripted]);
@@ -603,12 +542,7 @@ export function useFlowAiChat({
     setMessages((ms) => [...ms, { ...scripted, states }]);
   };
 
-  /*
-   * 挂载/切会话即从 server 拉回单流历史（引擎单写者落盘，刷新/重开画布
-   * 不丢）：历史与模型无关（固定 '*' 桶），切模型不重拉也不搬桶。桶重建，
-   * 本地未决提议卡由 reconcile 插回；首发建档引起的 convId 变化桶还空时
-   * 不动本地乐观消息。
-   */
+  /* On mount or session switch, fetch single-stream history from the server (engine is the single writer, survives refresh/reopen): history is model-independent (fixed '*' bucket), switching models neither refetches nor moves buckets. After the bucket is rebuilt, local pending cards are re-inserted by reconcile; when the bucket is still empty because convId just changed on first message, local optimistic messages are left alone */
   useEffect(() => {
     if (!convId) return;
     const conv = convId;
@@ -621,20 +555,14 @@ export function useFlowAiChat({
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [convId, locale]);
 
-  /* 切会话（历史会话下拉）：目标历史由上方 effect 拉回；新会话清空消息，
-   * 开场白由面板在空消息时补上 */
+  /* Switch session (history dropdown): target history is fetched by the effect above; a new session clears messages and the panel adds the opening line when messages are empty */
   const switchConv = (id: string) => {
     if (streaming) return;
     setConvId(id);
     setMessages([]);
   };
 
-  /*
-   * 页面工具的执行面：引擎把挂起调用上抛（SSE page-tool 事件或恢复重放），
-   * 这里出卡（param/addNode，等用户点应用）或执行控制（flow_control，审批
-   * 已由引擎先行完成），然后回传结果续轮。恢复重放时 flow_control 不重执行
-   * ——防止刷新造成误启停，改回执请用户用画布上的按钮。
-   */
+  /* Page tool execution surface: the engine suspends calls upward (SSE page-tool event or resume replay); this shows cards (param/addNode, waiting for the user to apply) or executes control (flow_control, approval already done by the engine), then returns the result to resume the turn. flow_control is not re-executed on resume replay—avoids accidental start/stop on refresh; the receipt asks the user to use the canvas buttons */
   const runPageTool = async (
     call: { id: string; name: string; arguments: string },
     replay: boolean,
@@ -642,7 +570,7 @@ export function useFlowAiChat({
   ) => {
     if (seenPageCallIds.has(call.id)) return;
     seenPageCallIds.add(call.id);
-    /* 记住真实执行模型：用户之后切了模型，回传仍按它路由 */
+    /* Remember the actual executor: if the user switches models later, results still route to it */
     const exec = executor ?? model;
     pageToolExecutors.set(call.id, exec);
     let args: Record<string, unknown> = {};
@@ -669,20 +597,16 @@ export function useFlowAiChat({
     } else if (call.name === 'add_node') {
       const typeKey = String(args.typeKey ?? '');
       const note = String(args.note ?? '');
-      /* in 不经 Proxy 的 get 陷阱：NODE_TYPES[typeKey] 缺键兑占位对象恒真，
-       * 拿它当守卫会让任意字符串都落一张灰卡 */
+      /* `in` bypasses the Proxy get trap: NODE_TYPES[typeKey] always returns a placeholder for missing keys, so using it as a guard would give any string a gray card */
       if (!(typeKey && typeKey in NODE_TYPES)) {
         result = `没有类型为 ${typeKey} 的组件；请用图摘要的可用组件类型清单里的 key 重发。`;
       } else {
-        /* 参数/连线/进环在出卡前逐条校验：不合法的提议直接拒回并点名
-         * 原因，让模型能自行改正重发，而不是落一张应用时才报错的卡。 */
+        /* Params/connections/frame membership are validated one by one before showing cards: invalid proposals are rejected with a named reason so the model can correct and resend, instead of producing a card that only fails on apply */
         const def = NODE_TYPES[typeKey];
         const ctxNow = ctxRef.current();
         const params: Record<string, string> = {};
         let invalid = '';
-        /* params/connections 可能被小模型二次 JSON 编码成字符串：先解一层还原，
-         * 形状仍不对就点名拒绝（Object.entries 落到字符串会枚举字符下标，产出
-         * 「没有参数 0」这类模型无从改正的回执）。 */
+        /* params/connections may arrive double-JSON-encoded as strings from small models: decode one layer first, reject by shape if still wrong (Object.entries on a string enumerates char indexes, producing unfixable receipts like "no param 0") */
         const paramsRaw = unwrapJsonArg(args.params);
         const paramsObj = paramsRaw != null && typeof paramsRaw === 'object' && !Array.isArray(paramsRaw)
           ? (paramsRaw as Record<string, unknown>) : null;
@@ -724,7 +648,7 @@ export function useFlowAiChat({
               invalid = `端口不存在：${from}:${fromPort} -> ${to}:${toPort}；输出口查源节点、输入口查目标节点的注册表声明。`;
               break;
             }
-            /* 与画布手拉连线同一套兼容规则（含 acceptedKinds 异构通道） */
+            /* Same compatibility rules as manual canvas connections (incl. acceptedKinds heterogeneous channels) */
             const wiringErr = checkWiring(from === 'new' ? newNode : other, fromPort, to === 'new' ? newNode : other, toPort);
             if (wiringErr) {
               invalid = wiringErr;
@@ -798,11 +722,7 @@ export function useFlowAiChat({
     await resolvePageTool(convId, exec, call.id, result);
   };
   
-  /*
-   * 引擎回合增量订阅（SSE）：与页面助手面板同构。单流会话——只按会话
-   * 过滤（模型只是执行者）；事件直接 patch messages，引擎落盘的消息是
-   * 唯一真相，turn-done 时拉单流历史对账兜底；挂起中的页面工具随重连重放。
-   */
+  /* Engine turn delta subscription (SSE), isomorphic to the page assistant panel. Single-stream session: filtered by session only (the model is just the executor); events patch messages directly, engine-persisted messages are the single source of truth, single-stream history is fetched on turn-done as a reconciliation fallback; suspended page tools replay on reconnect */
   useEffect(() => {
     if (!convId) return;
     const conv = convId;
@@ -834,8 +754,8 @@ export function useFlowAiChat({
         case 'delta':
           setMessages((ms) => {
             const last = ms[ms.length - 1];
-            if (!last || last.role !== 'assistant') return ms; /* 乱序保护 */
-            /* 思维链与正文各自累加：面板的折叠卡据此展示「思考中…」进度 */
+            if (!last || last.role !== 'assistant') return ms; /* Out-of-order guard */
+            /* Chain-of-thought and body accumulate separately: the panel's collapse cards show "thinking..." progress from it */
             return [
               ...ms.slice(0, -1),
               {
@@ -854,12 +774,7 @@ export function useFlowAiChat({
         case 'assistant':
         case 'tool':
         case 'error': {
-          /*
-           * 引擎落盘的完整消息：尾部对齐只替换本轮流式残影（pending）。
-           * 不能只看 role——页面工具的卡片消息也是 assistant 且被插在尾部
-           * （page-tool 出卡），引擎续轮前的落盘事件若把它当残影替换掉，
-           * 卡片就永远不见了（时序竞态时隐时现）。
-           */
+          /* Complete engine-persisted message: tail alignment replaces only this turn's streaming pending message. role alone is not enough—page tool card messages are also assistant messages inserted at the tail (page-tool), and replacing them on the engine's pre-resume persist event would make the card vanish for good (intermittent under timing races) */
           const incoming = ev.message;
           if (!incoming) return;
           setMessages((ms) => {
@@ -874,8 +789,7 @@ export function useFlowAiChat({
         }
         case 'turn-done':
           setStreaming(false);
-          /* 对账兜底：单流历史拉回重建，本地未决卡片插回（与页面助手同一
-           * 语义——引擎桶里只有回执文本，整列重置会抹掉用户还没点「应用」的提议卡） */
+          /* Reconciliation fallback: single-stream history is fetched and rebuilt, local pending cards re-inserted (same semantics as the page assistant—the engine bucket holds only receipt text, a full reset would wipe proposal cards the user hasn't applied yet) */
           void fetchConvHistory(conv)
             .then(trHistoryRef.current)
             .then((history) => {
@@ -889,10 +803,7 @@ export function useFlowAiChat({
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [convId]);
 
-  /*
-   * 引擎回合挂起的审批面（flow_control 等）：轮询拉回渲染——决定走 POST，
-   * 引擎恢复回合。与页面助手面板的审批轮询同一模式。
-   */
+  /* Approval surface for suspended engine turns (flow_control etc.): polled and rendered—decisions go via POST, the engine resumes the turn. Same pattern as the page assistant panel's approval polling */
   const [approvals, setApprovals] = useState<
     { id: string; title: string; reason: string; command?: string }[]
   >([]);
@@ -912,7 +823,7 @@ export function useFlowAiChat({
         };
         setApprovals(r.approvals ?? []);
       } catch {
-        /* 审批面暂不可达：下一拍重试 */
+        /* Approval surface temporarily unreachable: retry next tick */
       }
     };
     void tick();
@@ -933,13 +844,10 @@ export function useFlowAiChat({
     const conv = convId || `wf${Date.now().toString(36)}`;
     if (conv !== convId) setConvId(conv);
     const title = text.length > 16 ? `${text.slice(0, 16)}…` : text;
-    /* 会话归属编排页：只在画布助手/节点检查器的清单里可见，不进对话页 */
+    /* Session belongs to the workflow page: visible only in the canvas assistant / node inspector lists, not in the chat page */
     pushChat(conv, title, 'workflow');
     setMessages((ms) => [...ms, userMessage(text)]);
-    /*
-     * 无可用模型：回落离线剧本（不提交引擎、不落盘）——画布不空转是编排页
-     * 的既有兜底，引擎化的前提是有模型。
-     */
+    /* No model available: fall back to offline scripts (no engine submit, no persistence)—keeping the canvas busy is the existing workflow-page fallback; the engine path presumes a model */
     if (!model) {
       pushScripted(askAi(text, ctxRef.current(), t));
       return;
@@ -949,9 +857,7 @@ export function useFlowAiChat({
     const focus = ctxNow.node
       ? `用户当前选中的节点：${ctxNow.node.id}（${NODE_TYPES[ctxNow.node.type]?.label ?? ctxNow.node.type}）。优先回答与它相关的问题。\n\n`
       : '';
-    /* flow_control 的审批文案按当前界面语言现算：引擎把注册表串固化进挂起
-     * 卡，模块常量无法跟语种——每回合提交时重建该工具的 approval 段（挂起中
-     * 的卡保持提交时语种，切语言后下一回合生效） */
+    /* flow_control approval text is computed in the current UI language: the engine bakes registry strings into suspended cards and module constants can't follow the language, so this tool's approval section is rebuilt on each turn submit (suspended cards keep the language at submit time; a language switch takes effect next turn) */
     const pageTools: PageToolSpec[] = FLOW_PAGE_TOOLS.map((spec) =>
       spec.name === 'flow_control'
         ? { ...spec, approval: { title: t('assistant.flowControlTitle'), reason: t('assistant.flowControlReason') } }
@@ -964,12 +870,11 @@ export function useFlowAiChat({
       system: [replyLanguageSystem(locale), `${ASSISTANT_SYSTEM_PROMPT}\n\n${focus}当前图：\n${graphContextText(ctxNow, t)}`],
       tools: [],
       pageTools,
-      /* MS 默认模型不在 models.json：令牌随回合交给引擎（x-swift-api-key 头） */
+      /* MS default model is not in models.json: the token is handed to the engine with each turn (x-swift-api-key header) */
       ...(apiKeyRef.current ? { apiKey: apiKeyRef.current } : {}),
-      /* 单流：历史与模型无关，模型只是下一回合的执行者 */
+      /* Single stream: history is model-independent, the model is only the next turn's executor */
       singleStream: true,
-      /* 新会话把标题一并交给引擎建档（server 侧 chats 注册表与本机同步，
-       * 首页会话列表才能看到这段对话） */
+      /* A new session hands its title to the engine for registration (the server chats registry syncs to this machine so the home session list can show the conversation) */
       ...(isNew ? { title } : {}),
     });
     if ('error' in r) {
@@ -1001,7 +906,7 @@ export function useFlowAiChat({
     streaming: boolean;
     send: (text: string) => Promise<void>;
     stop: () => void;
-    /** 当前会话 id（'' = 未起）：历史会话下拉的选中值 */
+    /** Current session id ('' = not started): selected value of the history dropdown */
     convId: string;
     switchConv: (id: string) => void;
     approvals: { id: string; title: string; reason: string; command?: string }[];

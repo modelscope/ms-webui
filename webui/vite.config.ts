@@ -1,3 +1,5 @@
+// Copyright (c) ModelScope Contributors. All rights reserved.
+
 import { defineConfig, type Plugin } from 'vite';
 import react from '@vitejs/plugin-react';
 import tailwindcss from '@tailwindcss/vite';
@@ -15,22 +17,9 @@ import { createTurnEngine, type TurnEngineHandle } from './server/turnEngine';
 import { composeWakeupMessage, composeScriptWakeupMessage } from './src/agent/wakeup';
 import type { ChatMessage } from './src/api/models';
 
-/**
- * swift 侧 API：模型配置管理与 OpenAI 协议代理。
- *
- * 为什么长在 dev server 里：TrainBench 当前没有独立后端进程，vite 的中间件就是
- * 运行机器上唯一的服务面；配置必须落在运行机器的 ~/.trainbench（key 不能进浏览器），
- * 对远端模型的请求也必须由服务端转发（否则 key 泄漏 + CORS）。
- * 路径根可用环境变量 TRAINBENCH_HOME 覆盖。
- *
- * 协议刻意用标准 OpenAI 形状（/chat/completions、messages、SSE stream），
- * 这样任何 OpenAI 兼容服务（vLLM / twinkle-server / 商用 API）都能直接接。
- * 联网搜索（Tavily）同理：key 落在 ~/.trainbench/search.json，未配 key 时走
- * Tavily 的免 key 免费通道（X-Tavily-Access-Mode: keyless），搜索调用
- * 由服务端转发——浏览器既不该拿到 key，也常常直连不了 api.tavily.com。
- */
+/** swift-side API: model config management and OpenAI-protocol proxy. Lives in the dev server because TrainBench has no separate backend; config is stored in ~/.trainbench on the host (TRAINBENCH_HOME overrides the root) and requests to remote models or Tavily search are proxied server-side so API keys never reach the browser. Uses the standard OpenAI wire shape (/chat/completions, messages, SSE stream) so any OpenAI-compatible service plugs in directly. */
 
-/** 单个模型连接配置。id 是用户起的名字，model 是远端真实模型名 */
+/** Model connection config. id is the user-chosen name; model is the real remote model name. */
 interface StoredModel {
   id: string;
   baseUrl: string;
@@ -41,53 +30,28 @@ interface StoredModel {
 
 const MASK = '***';
 
-/*
- * swift 任务子进程的解释器：必须是装了 ray/vllm/twinkle 的那份 python（容器里
- * PATH 前排的解释器未必有）。优先级：SWIFT_PYTHON 环境变量 > 偏好设置里的
- * pythonPath（~/.trainbench/trainbench-settings.json，偏好页可改）> 内置默认。每次 spawn
- * 现读——设置页改完即生效，无需重启。
- */
+/* Interpreter for swift task subprocesses: must be the python that has ray/vllm/twinkle installed (the first python on PATH in a container may not). Priority: SWIFT_PYTHON env > pythonPath in settings (~/.trainbench/trainbench-settings.json) > built-in default. Read on every spawn so settings changes apply without restart. */
 function resolvePython(): string {
   const saved = loadTrainbenchSettings().pythonPath;
   return process.env.SWIFT_PYTHON || (saved && saved.trim()) || '/usr/local/bin/python';
 }
 
-/*
- * 任务子进程的环境：任务解释器的 bin 目录前置进 PATH。子进程里裸调
- * swift/python 等命令（脚本内部再起 CLI、训练/评测内部再起子进程）按
- * PATH 解析，机器上若装有多套环境（如 conda base 里的另一份 swift），
- * 不前置就会与任务解释器分裂成两层——外层跑对了、内层落到别人环境。
- * 解释器选谁，PATH 就优先谁的 bin，与 resolvePython 同一真相源。
- */
+/* Env for task subprocesses: the task interpreter's bin dir is prepended to PATH so nested swift/python invocations (CLIs started inside scripts, subprocesses started inside training/eval) resolve to the same environment; otherwise, with several installs on the machine, the outer layer runs correctly while inner layers land in a different one. Same source of truth as resolvePython. */
 function spawnEnv(): NodeJS.ProcessEnv {
   const useHf = hubMode() === 'hf';
-  /*
-   * HF_TOKEN：hub=hf 时下载 gated/私有模型的凭据，来自设置页 HF Token；
-   * 设置项留空则不覆盖——shell 里已 export 的标准 HF_TOKEN 经透传继续生效。
-   */
+  /* HF_TOKEN: credential for downloading gated/private models when hub=hf, taken from the HF Token setting. When the setting is empty it is not overridden, so an HF_TOKEN exported in the shell keeps working. */
   const hfToken = String(loadTrainbenchSettings().hfToken ?? '').trim();
   return {
     ...process.env,
     PATH: `${dirname(resolvePython())}:${process.env.PATH ?? ''}`,
-    /*
-     * hub=hf：swift 子进程的模型/数据集下载统一走 HuggingFace。swift 侧
-     * use_hf_hub() 读 USE_HF（swift/dev/utils/env.py），get_hub 全链路分流；
-     * 用户直接 export USE_HF=1 启动 TrainBench 时 hubMode() 同读此变量并全面跟随
-     * （见 hubMode 优先级链），与设置开关殊途同归。ms 是 swift 默认，无需注入。
-     */
+    /* hub=hf: swift subprocesses download models/datasets via HuggingFace. Injecting USE_HF matches swift's use_hf_hub() (swift/dev/utils/env.py), which get_hub branches on throughout. Users exporting USE_HF=1 before starting TrainBench get the same behavior since hubMode() reads the same variable. ms is the swift default and needs no injection. */
     ...(useHf ? { USE_HF: '1' } : {}),
     ...(useHf && hfToken ? { HF_TOKEN: hfToken } : {}),
   };
 }
 
 function swiftHome(): string {
-  /*
-   * TRAINBENCH_HOME 给 TrainBench 数据面单独一个根：同机跑多个 TrainBench
-   * （或与他人旧版 web-ui）共用 root 账户时，锁与单写者文件在各自 home 里
-   * 互不打架——启动报错文案承诺的「换 TRAINBENCH_HOME」由这里兑现。
-   * 兕底 ~/.trainbench：数据面不再落 ms-swift 生态的 ~/.swift（环境变量
-   * SWIFT_HOME 指向的正是它），两套数据各回各家。
-   */
+  /* TRAINBENCH_HOME gives the TrainBench data plane its own root, so multiple TrainBench instances (or an older web-ui) sharing one account keep locks and single-writer files apart. Defaults to ~/.trainbench rather than the ms-swift ecosystem's ~/.swift (what SWIFT_HOME points to). */
   return process.env.TRAINBENCH_HOME || join(homedir(), '.trainbench');
 }
 
@@ -111,26 +75,18 @@ function saveModels(models: StoredModel[]): void {
   writeFileSync(modelsFile(), JSON.stringify(models, null, 2));
 }
 
-/*
- * TrainBench 全局偏好：机器侧持久（与 models.json 同一个 ~/.trainbench 目录）——TrainBench
- * 停止/换浏览器后仍然可用。UI 偏好、pythonPath、对话默认采样、system 提示词
- * 库都在这一份文件里；systemPrompts 的内部结构由前端定义，服务端只透传。
- */
+/* Global TrainBench preferences, persisted machine-side in the same ~/.trainbench directory as models.json. Holds UI prefs, pythonPath, default chat sampling and the system prompt library; the internal structure of systemPrompts is defined by the frontend and passed through opaquely. */
 function trainbenchSettingsFile(): string {
   return join(swiftHome(), 'trainbench-settings.json');
 }
 
-/** 服务端只需要 pythonPath 这个字段有默认；其余字段默认值由前端 Settings 补全 */
+/** Only pythonPath needs a server-side default; other field defaults are filled in by the frontend Settings. */
 interface TrainbenchSettingsFile {
   pythonPath?: string | null;
-  /*
-   * twinkle-server 端点偏好（remote 训练的全局默认，与 pythonPath 同级）：
-   * 任务级 server_base_url/server_api_key 参数优先，这里兜底。token 落
-   * 本机设置文件——与 ModelScope 令牌同一存储面，非展览模式专用。
-   */
+  /* twinkle-server endpoint preference (global default for remote training, sibling of pythonPath). Task-level server_base_url/server_api_key params take priority. The token lives in the local settings file, the same storage as the ModelScope token; not specific to expo mode. */
   serverBaseUrl?: string | null;
   serverApiKey?: string | null;
-  /** hub 来源偏好（模型/数据集下载与技能清单）：缺省 modelscope，'hf' 走 HuggingFace */
+  /** Hub source preference for model/dataset downloads and the skill catalog: modelscope by default, 'hf' for HuggingFace. */
   hub?: 'ms' | 'hf';
   [key: string]: unknown;
 }
@@ -141,7 +97,7 @@ function loadTrainbenchSettings(): TrainbenchSettingsFile {
     const saved = JSON.parse(raw) as TrainbenchSettingsFile;
     return saved && typeof saved === 'object' ? saved : {};
   } catch {
-    /* 没建过/坏数据：全默认 */
+    /* Missing or corrupt file: all defaults */
     return {};
   }
 }
@@ -152,29 +108,17 @@ function saveTrainbenchSettings(next: Record<string, unknown>): void {
   writeFileSync(trainbenchSettingsFile(), JSON.stringify(next, null, 2));
 }
 
-/*
- * 启动模式：TRAINBENCH_MODE=expo 进入展览模式（多用户共用一台运行机器，
- * ModelScope 访问令牌只随浏览器会话内存不落盘；训练锁 remote、机器侧配置
- * 面禁写）。默认 normal——单用户自用，令牌存本机设置文件。同一个 npm 包
- * 按部署环境切换，只认启动时的 env。
- */
+/* Launch mode: TRAINBENCH_MODE=expo enables expo mode (multiple users sharing one host: the ModelScope access token stays in browser session memory, the training lock is remote, machine-side config is read-only). Default normal: single user, token stored in the local settings file. Only the env at startup is honored. */
 function launchMode(): 'normal' | 'expo' {
   return process.env.TRAINBENCH_MODE === 'expo' ? 'expo' : 'normal';
 }
 
-/*
- * Hub 来源：模型/数据集下载与技能清单的归属 hub。优先级：TRAINBENCH_HUB
- * （TrainBench 专属显式表态）> USE_HF（swift 执行层变量，spawnEnv 透传会让子进程
- * 跟随，TrainBench 必须同读它——否则 export USE_HF=1 启动会出现"下载走 HF、界面
- * 还显示 MS"的半一致态；strtobool 语义，真/假值都算锁定）> 设置开关（无 env
- * 的自用场景）> 缺省 modelscope。spawn env、技能组、catalog id 全部经
- * hubMode() 现读：开关切换即时生效，无需重启。
- */
+/* Hub source for model/dataset downloads and the skill catalog. Priority: TRAINBENCH_HUB (explicit TrainBench override) > USE_HF (swift's execution-layer variable, passed through by spawnEnv, so TrainBench must read it too; strtobool semantics, both true and false values count as locked) > settings toggle > modelscope. spawn env, skill groups and catalog ids all read hubMode() live, so toggling takes effect without restart. */
 function hubEnvValue(): string {
   return (process.env.TRAINBENCH_HUB ?? '').trim().toLowerCase();
 }
 
-/** USE_HF 的 strtobool 解析（对齐 swift 的 use_hf_hub）：解析不了 = 未表态 */
+/** strtobool parsing of USE_HF (mirrors swift's use_hf_hub): unparseable means unset */
 function useHfEnvValue(): 'hf' | 'ms' | null {
   const v = (process.env.USE_HF ?? '').trim().toLowerCase();
   if (['1', 'true', 't', 'yes', 'y', 'on'].includes(v)) return 'hf';
@@ -182,7 +126,7 @@ function useHfEnvValue(): 'hf' | 'ms' | null {
   return null;
 }
 
-/** 两个 hub 变量任一有效都算锁定：设置页据此禁用开关 */
+/** Locked when either hub variable has a valid value; the settings page disables the toggle accordingly */
 function hubEnvLocked(): boolean {
   const v = hubEnvValue();
   return v === 'ms' || v === 'hf' || useHfEnvValue() !== null;
@@ -196,21 +140,16 @@ function hubMode(): 'ms' | 'hf' {
   return loadTrainbenchSettings().hub === 'hf' ? 'hf' : 'ms';
 }
 
-/** 展览模式首页注入的 modelscope 推理 API 模型（model 即远端真实模型名） */
+/** modelscope inference API model injected on the expo home page (model is the real remote model name) */
 interface MsModel {
   model: string;
   label: string;
 }
 
-/* SWIFT_MS_INFERENCE_BASE / SWIFT_DOLPHIN_URL：测试钩子，可把清单链路指向
- * 本地假端点做端到端验证（生产不设，走官方地址） */
+/* SWIFT_MS_INFERENCE_BASE / SWIFT_DOLPHIN_URL: test hooks that point the catalog chain at a local fake endpoint for end-to-end verification; unset in production */
 const MS_INFERENCE_BASE = process.env.SWIFT_MS_INFERENCE_BASE || 'https://api-inference.modelscope.cn/v1';
 
-/*
- * dolphin 模型列表接口：必须 PUT（网关只路由 PUT，POST/GET 一律 404）。
- * body 的 SingleCriterion inference_type=1 过滤推理服务模型，SortBy=Default
- * 的排序 = 置顶优先 + 下载热度。响应取 Data.Model.Models[]。
- */
+/* dolphin model list API: must be PUT (the gateway only routes PUT; POST/GET return 404). The SingleCriterion inference_type=1 in the body filters inference-service models; SortBy=Default orders by pinned first, then download popularity. The response is read from Data.Model.Models[]. */
 const DOLPHIN_MODELS_URL = process.env.SWIFT_DOLPHIN_URL || 'https://modelscope.cn/api/v1/dolphin/models';
 const DOLPHIN_MODELS_BODY = {
   PageSize: 30,
@@ -223,25 +162,20 @@ const DOLPHIN_MODELS_BODY = {
   Criterion: [],
 };
 
-/* 首页对话可用的 task（排除文生图/图生图类，它们在 chat 协议下不可用） */
+/* Tasks usable in home-page chat (text-to-image and image-to-image are excluded: unavailable under the chat protocol) */
 const CHAT_TASKS = new Set(['text-generation', 'image-text-to-text']);
 
-/* 默认注入的三个模型家族，各取列表排最前的一条；整体最前者为默认选中 */
+/* Three model families injected by default, each taking its top entry; the overall top entry is the default selection */
 const MS_MODEL_FAMILIES = ['deepseek', 'kimi', 'qwen'];
 
 let msDefaultsCache: { at: number; models: MsModel[] } | null = null;
 const MS_DEFAULTS_TTL_MS = 5 * 60_000;
 
-/* 推理服务当前可用模型 id 集（健康检查）；ids=null 表示「拉不到、无法判定」 */
+/* Set of model ids currently available on the inference service (health check); ids=null means the list could not be fetched */
 let msAvailableCache: { at: number; ids: Set<string> | null } | null = null;
 const MS_AVAILABLE_TTL_MS = 5 * 60_000;
 
-/**
- * MS 推理服务的可用模型清单（GET /v1/models，OpenAI 兼容，匿名可查）。
- * 拉取失败或空清单一律返回 null——「无法判定」不该误杀热度榜：健康检查
- * 自身挂了不能把清单整个清空，保守放行由对话时的显式报错兜底。缓存数
- * 分钟，避免每次首页加载都打一遍。
- */
+/** Available models of the MS inference service (GET /v1/models, OpenAI-compatible, anonymous). Fetch failure or an empty list returns null: an unhealthy check must not wipe out the popularity ranking, and explicit errors at chat time are the fallback. Cached for a few minutes. */
 async function fetchMsInferenceAvailable(): Promise<Set<string> | null> {
   if (msAvailableCache && Date.now() - msAvailableCache.at < MS_AVAILABLE_TTL_MS) {
     return msAvailableCache.ids;
@@ -262,16 +196,7 @@ async function fetchMsInferenceAvailable(): Promise<Set<string> | null> {
   return ids;
 }
 
-/**
- * 首页默认模型清单：PUT dolphin → 过滤对话可用 task → 健康检查（推理服务
- * /v1/models 交集）→ 按家族各取「排最前且可用」的一条——top 条目已下线时
- * 家族内自动顺延到下一条可用模型（等价于重新拉热度列表重走一遍原逻辑）。
- * dolphin 不可达或无家族匹配时返回空清单——不凭空注入写死的模型（列出来
- * 却调不通反而误导）。健康检查拉不到时跳过过滤（保守放行热度榜）。
- * 结果缓存数分钟——每次首页加载都打远端没有意义，模型热度的变化以分钟计
- * 也足够新鲜；进程启动缓存为空，首页首次加载即触发完整检查（「每次开启
- * TrainBench 健康检查」）。
- */
+/** Default home-page model list: PUT dolphin -> filter to chat-usable tasks -> health check (intersection with the inference service's /v1/models) -> pick the top available entry per family, falling to the next available model when the top entry is offline. Returns an empty list when dolphin is unreachable or no family matches; no hard-coded models are injected. The filter is skipped when the health check is unavailable. Cached for a few minutes; the cache is empty at startup, so the first home-page load triggers a full check. */
 async function listMsDefaultModels(): Promise<{ models: MsModel[]; default: string }> {
   if (msDefaultsCache && Date.now() - msDefaultsCache.at < MS_DEFAULTS_TTL_MS) {
     return { models: msDefaultsCache.models, default: msDefaultsCache.models[0]?.model ?? '' };
@@ -311,7 +236,7 @@ async function listMsDefaultModels(): Promise<{ models: MsModel[]; default: stri
       }
     }
     if (!picked.length) throw new Error('dolphin 无家族匹配');
-    /* default = 列表里整体排最前的一条，而不是家族遍历顺序的第一条 */
+    /* default is the overall top entry of the list, not the first one in family iteration order */
     picked.sort((a, b) => a.index - b.index);
   } catch {
     picked = [];
@@ -321,16 +246,13 @@ async function listMsDefaultModels(): Promise<{ models: MsModel[]; default: stri
   return { models, default: models[0]?.model ?? '' };
 }
 
-/*
- * 插件登记（~/.trainbench/plugins.json）。一条登记 = 一个 external_plugins 来源
- * （本地 .py / 本地文件夹 / hub id），训练等页面的插件选择下拉读它。
- */
+/* Plugin registry (~/.trainbench/plugins.json). Each entry is one external_plugins source (local .py / local directory / hub id), read by the plugin dropdowns on the training pages. */
 interface StoredPlugin {
-  /** 登记名（缺省取 source） */
+  /** Registry name (defaults to source) */
   id: string;
-  /** 本地 .py / 本地文件夹 / hub id（ms:// 或 hf://），进命令行 --external_plugins */
+  /** Local .py / local directory / hub id (ms:// or hf://); goes to --external_plugins on the command line */
   source: string;
-  /** 类型标注（model/dataset/template/reward/tool/sampler/loss/optimizer 等自由标签） */
+  /** Type label (free-form tag such as model/dataset/template/reward/tool/sampler/loss/optimizer) */
   tags: string[];
   note?: string;
 }
@@ -355,12 +277,7 @@ function savePlugins(plugins: StoredPlugin[]): void {
   writeFileSync(pluginsFile(), JSON.stringify(plugins, null, 2));
 }
 
-/*
- * 外部数据根登记（~/.trainbench/data-roots.json）：用户原始数据所在的本机目录。
- * agent 的文件工具对它们只读放行（list/read），写与编辑恒 403——登记的目的
- * 是让模型能探查原始数据来写前处理脚本，不是给它写盘权限。GB 级数据靠它
- * 免掉拷进工作空间这一步。
- */
+/* External data roots (~/.trainbench/data-roots.json): local directories holding the user's raw data. The agent's file tools get read-only access (list/read); write and edit always return 403. The point is to let the model inspect raw data when writing preprocessing scripts, not to give it write access, and to skip copying GB-scale data into the workspace. */
 function dataRootsFile(): string {
   return join(swiftHome(), 'data-roots.json');
 }
@@ -382,17 +299,13 @@ function saveDataRoots(roots: string[]): void {
   writeFileSync(dataRootsFile(), JSON.stringify(roots, null, 2));
 }
 
-/*
- * 编排实验的持久层（~/.trainbench/flows.json）：脚手架只是初始状态，用户真正
- * 的工作是「实验」——画布状态（nodes/edges/frames）连同名称与来源脚手架
- * 落盘，跨浏览器刷新与 dev server 重启存活。读取遇损坏降级为空列表。
- */
+/* Persistence for orchestration experiments (~/.trainbench/flows.json): the scaffold is only the initial state. Canvas state (nodes/edges/frames) is persisted with its name and source scaffold, surviving browser refreshes and dev server restarts. Corrupt reads degrade to an empty list. */
 interface StoredFlow {
   id: string;
   name: string;
-  /** 创建来源的脚手架 key；空白创建为 '' */
+  /** Key of the scaffold this was created from; '' for blank creation */
   preset: string;
-  /** 画布状态（前端 nodes/edges/frames 形态），纯声明性数据 */
+  /** Canvas state (frontend nodes/edges/frames shape), purely declarative data */
   graph: unknown;
   createdAt: string;
   updatedAt: string;
@@ -421,7 +334,7 @@ function saveFlows(flows: StoredFlow[]): void {
   writeFileSync(flowsFile(), JSON.stringify(flows, null, 2));
 }
 
-/** 外部根形态的 confineTo：路径落在任一登记根内（相对该根或绝对路径）且物理位置也在根内才放行 */
+/** confineTo for external roots: allowed only when the path falls inside a registered root (relative to it or absolute) and its physical location is inside that root too */
 function confineExternal(p: string): string | null {
   const roots = loadDataRoots();
   for (const root of roots) {
@@ -431,7 +344,7 @@ function confineExternal(p: string): string | null {
   return null;
 }
 
-/* 已过守卫的 external 绝对路径属于哪个登记根（grep 算相对路径用） */
+/* Which registered root a guarded external absolute path belongs to (grep resolves relative paths against it) */
 function externalRootOf(abs: string): string | null {
   for (const root of loadDataRoots()) {
     if (abs === root || abs.startsWith(root + sep)) return root;
@@ -439,25 +352,21 @@ function externalRootOf(abs: string): string | null {
   return null;
 }
 
-/*
- * 工作空间插件目录（workspace/plugins/）顶层 .py 的扫描：agent 写出来的
- * plugin 直接以文件形态出现在插件页与各表单的候选里，不必再手动登记。
- * 只认顶层文件不递归——「一个 .py 一个插件」的约定，子目录不算。
- */
+/* Scans top-level .py files in the workspace plugin directory (workspace/plugins/): plugins written by the agent appear directly in the plugin page and as form candidates without manual registration. Top level only, no recursion: one .py is one plugin, subdirectories do not count. */
 function workspacePlugins(): StoredPlugin[] {
   const dir = join(workspaceRoot(), 'plugins');
   let names: string[];
   try {
     names = readdirSync(dir).filter((n) => n.endsWith('.py'));
   } catch {
-    /* 目录还没建：没有 agent 产出的插件 */
+    /* Directory not created yet: no agent-produced plugins */
     return [];
   }
   const registered = new Set(loadPlugins().map((p) => p.id));
   return names.map((n) => {
     const base = n.replace(/\.py$/, '');
     return {
-      /* 与手动登记同名时加来源后缀区分，不覆盖登记条目 */
+      /* Add a source suffix to distinguish from a manually registered entry of the same name; never overwrite it */
       id: registered.has(base) ? `${base} (workspace)` : base,
       source: join(dir, n),
       tags: ['workspace'],
@@ -466,10 +375,7 @@ function workspacePlugins(): StoredPlugin[] {
   });
 }
 
-/*
- * 新建页「附加参数」的 tokenizer：支持单/双引号包裹的带空格值，其余按空白切。
- * 引号内的内容原样保留（不做变量展开）——与用户在终端里写 run.sh 的直觉一致。
- */
+/* Tokenizer for the extra args field on the creation page: supports quoted values containing spaces (single or double quotes), everything else is split on whitespace. Quoted content is kept verbatim (no variable expansion), matching how users write run.sh in a terminal. */
 function splitExtraArgs(raw: string): string[] {
   const out: string[] = [];
   for (const m of String(raw ?? '').matchAll(/"([^"]*)"|'([^']*)'|(\S+)/g)) {
@@ -478,45 +384,32 @@ function splitExtraArgs(raw: string): string[] {
   return out.filter(Boolean);
 }
 
-/*
- * 任务执行器通用件：五类任务（deploy/eval/export/train/script）的日志与
- * 公开形态同构——环形 500 行截尾、可选逐行落盘、剥掉 proc 句柄再出 API。
- * 各执行器保留自己的 pushXxxLog / publicXxx 名字（调用点数十处），实现收拢
- * 在这里：五份拷贝各自漂移的形态（如 deploy 曾漏 error handler）就此绝迹。
- */
+/* Shared plumbing for task executors: the five task kinds (deploy/eval/export/train/script) share one log and public shape: 500-line ring buffer, optional line-by-line persistence, and the proc handle stripped before leaving through the API. Each executor keeps its own pushXxxLog / publicXxx names, with the implementation centralized here. */
 
-/** 环形日志（截尾保留最近 500 行）；persist 提供时逐行落盘（重启收编后可恢复） */
+/** Ring log (keeps the last 500 lines); persisted line by line when persist is provided (recoverable after restart adoption) */
 function pushTaskLog<T extends { log: string[] }>(task: T, line: string, persist?: (line: string) => void): void {
   task.log.push(line);
   if (task.log.length > 500) task.log.splice(0, task.log.length - 500);
   try {
     persist?.(line);
   } catch {
-    /* 落盘失败不影响内存态，只是重启后不可恢复 */
+    /* Persist failure does not affect the in-memory state; it is only unrecoverable after a restart */
   }
 }
 
-/** 公开形态：剥掉子进程句柄（proc 不能序列化，也不该出 API） */
+/** Public shape: strips the child process handle (proc is not serializable and must not reach the API) */
 function publicOf<T extends { proc?: unknown }>(t: T): Omit<T, 'proc'> {
   const { proc: _proc, ...rest } = t;
   return rest;
 }
 
-/*
- * 模型/数据集候选清单（新建页可搜索下拉的数据源）：真相源是 swift 的两个
- * 注册表——swift.model.MODEL_MAPPING（每个 ModelMeta 的 model_groups 展开
- * 出全部 hub id，约千余条，随 swift 新增模型自动长出来）与
- * swift.dataset.loader.DATASET_MAPPING（数据集 id + tags，tags 里带 🔥 的
- * 即 legacy docs 标的重要数据集）。探测一次后缓存；本机 modelscope 缓存里
- * 已下载的模型并入（hint 标「已在本机缓存」）。探测失败（python 环境坏）
- * 时降级为空清单——下拉仍可自由输入。
- */
+/* Model/dataset candidates for the searchable dropdowns on the creation page. Source of truth: swift's two registries, swift.model.MODEL_MAPPING (expanding each ModelMeta's model_groups into all hub ids, growing automatically as swift adds models) and swift.dataset.loader.DATASET_MAPPING (dataset ids + tags; a fire-emoji tag marks datasets highlighted in the legacy docs). Probed once and cached; models already in the local modelscope cache are merged in with a cached hint. On probe failure (broken python env) it degrades to an empty list, and the dropdown still accepts free input. */
 interface CatalogEntry {
   id: string;
-  /** 模型：注册表里的 model_type；数据集：无 */
+  /** Model: model_type from the registry; dataset: none */
   modelType?: string;
   tags: string[];
-  /** 已下载到本机缓存（注册表内外的条目都会标）；仅模型有 */
+  /** Downloaded to the local cache (set for both registry and non-registry entries); models only */
   cached?: boolean;
 }
 
@@ -547,9 +440,9 @@ const CATALOG_PROBE =
 
 const DATASET_PREVIEW_PROBE = "import sys, json\nds, n = sys.argv[1], int(sys.argv[2])\nfrom swift.dev.dataset.loader import load_dataset\ntrain, _ = load_dataset([ds], streaming=True)\nrows = []\nfor i, row in enumerate(train):\n    if i >= n: break\n    rows.append(row if isinstance(row, dict) else {'value': str(row)})\nprint(json.dumps({'rows': rows, 'truncated': len(rows) >= n}, ensure_ascii=False, default=str))\n";
 const MODEL_STRUCTURE_PROBE = "import sys, json, os, glob, struct, re\nmodel = sys.argv[1]\nuse_hf = os.environ.get('USE_HF', '0').lower() in ('1', 'true', 'yes')\nmname = model.replace('/', '--')\nms_bases = []\nenv = os.environ.get('MODELSCOPE_CACHE')\nif env: ms_bases += [os.path.join(env, 'hub/models'), os.path.join(env, 'models')]\nms_bases += [os.path.expanduser('~/.cache/modelscope/hub/models'), os.path.expanduser('~/.cache/modelscope/models'), '/mnt/workspace/.cache/modelscope/hub/models', '/mnt/workspace/.cache/modelscope/models']\n# HF 缓存目录带 models-- 前缀，modelscope 无前缀；两边都扫（本地已有的\n# 缓存不论哪个 hub 都直接复用），hub 意图决定优先序\nhf_base = os.path.expanduser('~/.cache/huggingface/hub')\ncands = ([os.path.join(hf_base, 'models--' + mname)] if use_hf else [])\ncands += [os.path.join(b, mname) for b in ms_bases] + [os.path.join(b, model) for b in ms_bases]\nsnap = None\nfor cand in cands:\n    for s in sorted(glob.glob(os.path.join(cand, 'snapshots', '*'))):\n        if os.path.exists(os.path.join(s, 'config.json')):\n            snap = s; break\n    if snap: break\ndef _flatten(c):\n    # 多模态外层：文本主干参数嵌套在 text_config；拍平后统一取键\n    for nested in ('text_config', 'language_config', 'llm_config'):\n        if isinstance(c.get(nested), dict):\n            c = {**c.get(nested), **{k: v for k, v in c.items() if k != nested}}\n    # transformers 老一代配置键归一（gpt2 的 n_embd/n_layer/n_head 家族），\n    # 下游估算与取键循环统一按新键名走\n    if 'hidden_size' not in c and 'n_embd' in c: c['hidden_size'] = c['n_embd']\n    if 'num_hidden_layers' not in c and 'n_layer' in c: c['num_hidden_layers'] = c['n_layer']\n    if 'num_attention_heads' not in c and 'n_head' in c: c['num_attention_heads'] = c['n_head']\n    if 'intermediate_size' not in c and 'n_inner' in c: c['intermediate_size'] = c['n_inner']\n    return c\ndef _fetch_cfg_from_hub(model):\n    # 非缓存模型：只拉 config.json 小文件（AutoConfig 全量探测在本机常 30s\n    # 超时）。hub 跟随 USE_HF：hf 走 huggingface_hub（gated 模型凭 spawnEnv\n    # 注入的 HF_TOKEN），否则走 modelscope（训练侧同一通道）\n    if os.environ.get('USE_HF', '0').lower() in ('1', 'true', 'yes'):\n        from huggingface_hub import hf_hub_download\n        return _flatten(json.load(open(hf_hub_download(model, 'config.json'))))\n    from modelscope import snapshot_download\n    cfg_dir = snapshot_download(model, allow_file_pattern='config.json')\n    return _flatten(json.load(open(os.path.join(cfg_dir, 'config.json'))))\n\n\ninfo = {'model': model}\nmod_shapes = {}\ncfg = {}\nif snap:\n    cfg = _flatten(json.load(open(os.path.join(snap, 'config.json'))))\n    total = 0\n    st_files = sorted(glob.glob(os.path.join(snap, '*.safetensors')))\n    for f in st_files:\n        with open(f, 'rb') as fp:\n            n = struct.unpack('<Q', fp.read(8))[0]\n            meta = json.loads(fp.read(n))\n        for k, v in meta.items():\n            if k == '__metadata__': continue\n            numel = 1\n            for d in v.get('shape', []): numel *= d\n            total += numel\n            mod_shapes[k] = v.get('shape')\n    if st_files and total > 0:\n        info['paramsSource'] = 'safetensors'\n        info['params'] = total\n    else:\n        # 缓存里只有 config（snapshot_download 只拉过 config.json）：走估算分支\n        snap = None\nif not snap:\n    if not cfg:\n        cfg = _fetch_cfg_from_hub(model)\n    info['paramsSource'] = 'config-estimate'\n    h = cfg.get('hidden_size', 0) or 0\n    l = cfg.get('num_hidden_layers', 0) or 0\n    v = cfg.get('vocab_size', 0) or 0\n    inter = cfg.get('intermediate_size', 0) or 0\n    experts = cfg.get('num_experts') or cfg.get('moe_num_experts') or 1\n    per_layer = 12 * h * h + 3 * h * inter * experts\n    info['params'] = int(v * h + l * per_layer)\nfor k, key in [('modelType', 'model_type'), ('layers', 'num_hidden_layers'), ('hidden', 'hidden_size'),\n               ('heads', 'num_attention_heads'), ('kvHeads', 'num_key_value_heads'),\n               ('vocab', 'vocab_size'), ('intermediate', 'intermediate_size')]:\n    if cfg.get(key) is not None: info[k] = cfg.get(key)\nexperts = cfg.get('num_experts') or cfg.get('moe_num_experts') or (cfg.get('decoder_config') or {}).get('moe_num_experts')\nif experts: info['moeExperts'] = experts\nlora = {}\nfor name, shape in mod_shapes.items():\n    m = re.search(r'\\.(q_proj|k_proj|v_proj|o_proj|gate_proj|up_proj|down_proj|in_proj_qkv|in_proj_a|in_proj_b|in_proj_z|out_proj)\\.weight$', name)\n    if m: lora.setdefault(m.group(1), []).append(shape)\ninfo['loraModules'] = {k: len(v) for k, v in lora.items()}\ninfo['loraShapes'] = {k: v[0] for k, v in lora.items()}\nprint(json.dumps(info))\n";
-/** model-structure 探测结果缓存：模型结构不随重启变化，避免每次打开弹窗都起探针 */
+/** Cache of model-structure probe results: model structure does not change across restarts, so the probe is not started on every dialog open */
 const modelStructureCache = new Map<string, Record<string, unknown>>();
-/* 奖励规则名注册表探针：判别 orm/prm 条目是规则名（不占组）还是模型 id（占独立组） */
+/* Reward rule-name registry probe: decides whether orm/prm entries are rule names (no group) or model ids (own group) */
 const ORM_RULES_PROBE = "import json\nout = {}\ntry:\n    from swift.dev.reward.orm import orms\n    out['orm'] = sorted(orms)\nexcept Exception:\n    out['orm'] = []\ntry:\n    import swift.dev.reward as _rw\n    out['prm'] = sorted(getattr(getattr(_rw, 'prm', None) or object(), 'prm_scorers', {}))\nexcept Exception:\n    out['prm'] = []\nprint(json.dumps(out))\n";
 let ormRulesCache: Record<string, unknown> | null = null;
 
@@ -565,7 +458,7 @@ function listCatalog(): Promise<{ models: CatalogEntry[]; datasets: CatalogEntry
     proc.on('error', fail);
     proc.on('close', (code) => {
       if (code !== 0) {
-        /* 注册表探测失败：空清单兜底，SearchSelect/TagInput 仍接受自由输入 */
+        /* Registry probe failed: fall back to an empty list; SearchSelect/TagInput still accept free input */
         fail();
         return;
       }
@@ -574,11 +467,7 @@ function listCatalog(): Promise<{ models: CatalogEntry[]; datasets: CatalogEntry
           models: CatalogEntry[];
           datasets: CatalogEntry[];
         };
-        /*
-         * 本机缓存标记 + 缓存独有模型：注册表里已有、且已下载到本机的条目
-         * 也打 cached=true（agent 与下拉都靠它判断「哪些模型不用下载」）；
-         * 注册表没有的（外部/自定义模型）作为额外条目并入。
-         */
+        /* Local-cache marks and cache-only models: registry entries already downloaded locally also get cached=true (the agent and dropdowns use it to tell which models need no download); models absent from the registry (external/custom) are merged in as extra entries. */
         const cachedSet = new Set(cachedHubModels());
         const known = new Set(parsed.models.map((m) => m.id));
         const models = parsed.models.map((m) => (cachedSet.has(m.id) ? { ...m, cached: true } : m));
@@ -597,33 +486,28 @@ function listCatalog(): Promise<{ models: CatalogEntry[]; datasets: CatalogEntry
   });
 }
 
-/*
- * 本机 modelscope 缓存里已下载的模型（org/name 形态）。MODELSCOPE_CACHE 有
- * 两种指法——指到 .../modelscope（标准，hub 内容在 hub/models）或直接指到
- * .../modelscope/hub（本机形态，内容在 models/）——两种布局都试。
- */
+/* Models already downloaded into the local modelscope cache (org/name). MODELSCOPE_CACHE has two forms: .../modelscope (standard, hub content under hub/models) or directly .../modelscope/hub (local form, content under models/); both layouts are tried. */
 function cachedHubModels(): string[] {
   const root = modelCacheRoot();
   for (const hub of [join(root, 'hub', 'models'), join(root, 'models')]) {
     try {
       return readdirSync(hub)
-        /* 以 -- 开头的是老式「绝对路径当目录名」的缓存条目（路径分隔符被折成
-         * --，replace 后是 /mnt--workspace--… 畸形串），跳过 */
+        /* Entries starting with -- are legacy caches that used the absolute path as the directory name (separators folded to --, so after replace they become malformed strings like /mnt--workspace--...): skip */
         .filter((d) => d.includes('--') && !d.startsWith('--'))
         .map((d) => d.replace('--', '/'));
     } catch {
-      /* 这个布局不存在：试下一种 */
+      /* Layout missing: try the next one */
     }
   }
   return [];
 }
 
-/** 列表返回时把 key 打成掩码——前端永远拿不到明文 */
+/** Masks keys in list responses: the frontend never sees plaintext */
 function mask(model: StoredModel): StoredModel {
   return { ...model, apiKey: model.apiKey ? MASK : '' };
 }
 
-/** 联网搜索配置。只有一个搜索工具（Tavily），不做成列表 */
+/** Web search config. Only one search tool (Tavily), so it is not a list */
 interface StoredSearch {
   tavilyKey?: string;
 }
@@ -648,27 +532,19 @@ function saveSearch(search: StoredSearch): void {
   writeFileSync(searchFile(), JSON.stringify(search, null, 2));
 }
 
-/**
- * agent 工具的工作空间：文件读写只允许落在这一棵子树里（TRAINBENCH_HOME 可改根）。
- * shell 的工作目录也钉在这里——「当前空间」之外一概无权限。
- */
+/** Workspace for agent tools: file read/write is allowed only inside this subtree (TRAINBENCH_HOME changes the root). The shell working directory is pinned here too; nothing outside the current space is permitted. */
 function workspaceRoot(): string {
   return join(swiftHome(), 'workspace');
 }
 
-/*
- * 任务子进程（训练/评测/导出/部署）的工作目录：与 agent 工具的工作空间同根。
- * 必须显式钉住——不设 cwd 会继承 dev server 的 TrainBench 根目录，swift.dev 会在
- * cwd 周期性落临时文件（如 swift.dev.model.loader.base），被 vite watch 当成
- * 源码变更触发整页 reload，表现为页面随日志输出节奏白屏闪烁。
- */
+/* Working directory of task subprocesses (train/eval/export/deploy): same root as the agent tool workspace. Must be pinned explicitly: without cwd they inherit the dev server's TrainBench root, where swift.dev periodically drops temp files (e.g. swift.dev.model.loader.base) that vite watch treats as source changes, triggering full page reloads that flicker with the log output. */
 function taskCwd(): string {
   const root = workspaceRoot();
   if (!existsSync(root)) mkdirSync(root, { recursive: true });
   return root;
 }
 
-/** 把入参里的相对/绝对路径收进指定根；越界返回 null */
+/** Confines a relative/absolute input path to the given root; returns null when it escapes */
 function confineTo(root: string, p: string): string | null {
   const base = resolve(root);
   const abs = resolve(base, p || '.');
@@ -676,13 +552,7 @@ function confineTo(root: string, p: string): string | null {
   return abs;
 }
 
-/*
- * 物理路径求取：confineTo 是纯词法规范化（path.resolve 不解析 symlink），
- * 根内一个指向外部的 symlink 就能词法过关、物理越界。这里把最终物理路径
- * 求出来——目标存在直接 realpath；不存在（write 新文件）则找最近的已存在
- * 祖先 realpath 后拼回剩余段（剩余段尚不存在，不可能再藏 symlink；若祖先
- * 本身是 symlink，realpath 后拼接的结果已经在外部，守卫会拦下）。
- */
+/* Physical path resolution: confineTo is purely lexical (path.resolve does not follow symlinks), so a symlink inside a root pointing outside passes lexically. Resolve the final physical path: realpath directly when the target exists; when it does not (writing a new file), realpath the nearest existing ancestor and append the remaining segments (which do not exist yet and cannot hide symlinks; if the ancestor itself is a symlink, the result already lies outside and the guard rejects it). */
 function physicalPath(abs: string): string {
   try {
     return realpathSync(abs);
@@ -693,14 +563,14 @@ function physicalPath(abs: string): string {
         return join(realpathSync(probe), relative(probe, abs));
       } catch {
         const parent = dirname(probe);
-        if (parent === probe) return abs; /* 走到文件系统根都不存在：只能按词法算 */
+        if (parent === probe) return abs; /* Nothing exists all the way up to the filesystem root: fall back to the lexical path */
         probe = parent;
       }
     }
   }
 }
 
-/** 物理守卫：abs 的真实落点必须仍在某个允许根的物理路径之下（含根本身） */
+/** Physical guard: the real location of abs must lie under (or equal) the physical path of some allowed root */
 function withinRealRoots(abs: string, roots: string[]): boolean {
   const real = physicalPath(abs);
   return roots.some((r) => {
@@ -709,57 +579,42 @@ function withinRealRoots(abs: string, roots: string[]): boolean {
   });
 }
 
-/** 工作空间形态的 confineTo（agent 文件工具的默认根） */
+/** Workspace form of confineTo (default root for the agent's file tools) */
 function confineWorkspace(p: string): string | null {
   return confineTo(workspaceRoot(), p);
 }
 
-/**
- * shell 危险命令判定：只读命令白名单直接放行，其余（写操作、包管理、网络、
- * 任意解释器等）一律需要用户在前端审批卡片上点头后才执行。判定偏保守——
- * 漏放比漏拦的代价小；`ls 2>/dev/null` 这类丢弃输出的重定向不算写。
- */
+/** Dangerous shell command check: read-only whitelisted commands run directly; everything else (writes, package management, network, arbitrary interpreters) requires the user's approval on the frontend card. Deliberately conservative: a false block costs less than a false pass. Output-discarding redirections such as `ls 2>/dev/null` do not count as writes. */
 const SAFE_COMMANDS = new Set([
   'ls', 'cat', 'head', 'tail', 'grep', 'find', 'wc', 'pwd', 'echo', 'du', 'df',
   'stat', 'file', 'tree', 'which', 'type', 'env', 'printenv', 'sort', 'uniq',
   'diff', 'whoami', 'date', 'id', 'uname', 'hostname', 'basename', 'dirname',
   'realpath', 'ps', 'true', 'false',
-  /* 文本/数据只读分析件（越界参数与真实文件重定向由下方守卫另行拦截） */
+  /* Read-only text/data analysis tools (out-of-bounds args and real file redirections are blocked separately by the guards below) */
   'jq', 'awk', 'sed', 'cut', 'column', 'nl', 'rev', 'md5sum', 'sha256sum',
   'nproc', 'free', 'uptime',
-  /* GPU 状态查询：训练/部署规划前的常规只读探测 */
+  /* GPU status queries: routine read-only probing before training/deployment planning */
   'nvidia-smi',
-  /* shell 流程件：cd 无副作用（spawn 的 cwd 已钉死）、timeout 只包一层
-   * （真实主命令由 effectiveCommand 剥出来另判）、管道 tee 输出不算写文件 */
+  /* Shell flow tools: cd has no side effects (spawn cwd is pinned), timeout only wraps one layer (the real main command is extracted by effectiveCommand and judged separately), and piping to tee does not count as writing a file */
   'cd', 'timeout',
-  /* 低危工作空间写：mkdir 建目录、touch 建空文件——删除/覆盖类（rm/mv/cp）
-   * 仍走审批 */
+  /* Low-risk workspace writes: mkdir creates a directory, touch an empty file; delete/overwrite commands (rm/mv/cp) still require approval */
   'mkdir', 'touch',
-  /* 包/仓库管理的只读面（install/push 等改动面子命令由 unsafeArgs 拦下） */
+  /* Read-only side of package/repo management (mutating subcommands like install/push are blocked by unsafeArgs) */
   'pip', 'pip3', 'git',
-  /* python -V / python3 --version 这类版本探测不执行任意代码；跑脚本
-   * （python3 x.py / python3 -c）不在白名单，由用户勾选或开关放行 */
+  /* Version probes like python -V / python3 --version do not execute arbitrary code; running scripts (python3 x.py / python3 -c) is not whitelisted and requires the user's checkbox or toggle */
   'python', 'python3',
 ]);
 
-/** 输出重定向里真正写文件的形态：/dev/null（丢弃输出）与 fd 复制（2>&1）不算写 */
+/** Output redirection forms that actually write a file: /dev/null (discard output) and fd duplication (2>&1) do not count as writes */
 function redirectsToRealFile(cmd: string): boolean {
-  /*
-   * target 不吃 ;/&/| 等 shell 段分隔符（\S+ 贪婪会把「2>/dev/null; echo」的
-   * target 连分号一起吞成 /dev/null;，豁免判定随之失效）；& 在排除类里，
-   * 2>&1 形态天然不匹配。只豁免 /dev/null。
-   */
+  /* target does not consume shell segment separators like ;/&/| (greedy \S+ would swallow '2>/dev/null; echo' into /dev/null; and break the exemption); & is in the excluded class, so the 2>&1 form never matches. Only /dev/null is exempt. */
   for (const m of cmd.matchAll(/(\d*)>>?\s*([^;\s&|]+)/g)) {
     if (m[2] !== '/dev/null') return true;
   }
   return false;
 }
 
-/**
- * 白名单命令的参数级写/执行排除：命令本身只读，但个别参数会让它越界
- * （sed -i 就地改写、find -exec 执行任意命令、awk 的 system()、sort -o 写文件、
- * pip/git 的非只读子命令）。
- */
+/** Argument-level write/execution exclusions for whitelisted commands: the command itself is read-only, but certain arguments cross the line (sed -i in-place edits, find -exec running arbitrary commands, awk system(), sort -o writing files, non-read-only pip/git subcommands). */
 function unsafeArgs(first: string, rest: string[]): string | null {
   if (first === 'sed' && rest.some((a) => /^-i/.test(a))) return 'sed 带 -i 会就地改写文件';
   if (first === 'find' && rest.some((a) => /^-(exec|execdir|delete|ok|okdir|fprint0?|fprintf|fls)$/.test(a))) {
@@ -769,7 +624,7 @@ function unsafeArgs(first: string, rest: string[]): string | null {
     return 'awk 程序里的 system() 可以执行任意命令';
   }
   if (first === 'sort' && rest.some((a) => /^-o/.test(a))) return 'sort 带 -o 会写文件';
-  /* pip/git 只放行只读子命令：install/uninstall/push/reset 等改动面照常审批 */
+  /* pip/git: only read-only subcommands allowed; install/uninstall/push/reset and other mutating ones still require approval */
   if (first === 'pip' || first === 'pip3') {
     const sub = rest.find((a) => !a.startsWith('-'));
     if (!['list', 'show', 'freeze'].includes(sub ?? '')) {
@@ -782,7 +637,7 @@ function unsafeArgs(first: string, rest: string[]): string | null {
       return `git ${sub ?? '(无子命令)'} 可能改动仓库（status/log/diff/show/branch 直接放行）`;
     }
   }
-  /* python 只放行版本探测：跑脚本/-c/-m 是任意代码执行，必须审批 */
+  /* python: only version probes allowed; running scripts/-c/-m is arbitrary code execution and requires approval */
   if (first === 'python' || first === 'python3') {
     const sub = rest.filter((a) => !a.startsWith('-'));
     const flags = rest.filter((a) => a.startsWith('-') && a !== '-V' && a !== '--version');
@@ -793,10 +648,7 @@ function unsafeArgs(first: string, rest: string[]): string | null {
   return null;
 }
 
-/*
- * 一段命令的「真实主命令」起点：剥掉 timeout <时长> 前缀（timeout 30 python3
- * x.py 的风险在 python3 不在 timeout）。返回主命令的 token 下标。
- */
+/* Start index of the real main command of a command segment: strips a timeout <duration> prefix (the risk of 'timeout 30 python3 x.py' is python3, not timeout). Returns the token index of the main command. */
 function effectiveCommandIndex(toks: string[]): number {
   let i = 0;
   if (toks[i] === 'timeout') {
@@ -813,14 +665,13 @@ function classifyShell(cmd: string): { safe: boolean; reason?: string; command?:
   for (let i = 0; i < segments.length; i++) {
     const toks = segments[i].trim().split(/\s+/).filter((t) => t && !/^[A-Za-z_][A-Za-z0-9_]*=/.test(t));
     if (!toks.length) continue;
-    /* 剥掉 timeout 前缀后的 [主命令, 真实参数…]：参数级守卫按真实参数判 */
+    /* [main command, real args...] with the timeout prefix stripped: argument-level guards judge the real args */
     const cut = effectiveCommandIndex(toks);
     const first = (toks[cut] ?? '').replace(/^["']|["']$/g, '');
     if (!first) continue;
     if (!SAFE_COMMANDS.has(first)) {
       return {
-        /* command = 触发审批段的命令名：前端「会话内总是允许」按它记账，且
-         * 放行判定会复查整条命令的每一段（见 builtin 的 shell 执行器） */
+        /* command is the name of the command that triggered the approval segment: the frontend's 'always allow in this session' is keyed on it, and the allow check re-examines every segment of the full command (see the builtin shell executor) */
         command: first,
         reason: `第 ${i + 1} 段的"${first}"不在只读白名单（ls/cat/grep/jq/awk 等直接放行；rm/chmod/python3 等改动或执行类需批准）`,
       };
@@ -828,7 +679,7 @@ function classifyShell(cmd: string): { safe: boolean; reason?: string; command?:
     const bad = unsafeArgs(first, toks.slice(cut + 1));
     if (bad) return { safe: false, command: first, reason: `第 ${i + 1} 段：${bad}` };
   }
-  /* command 仅在有唯一主命令时带回（供前端直通判定），多段组合回退首段 */
+  /* command is returned only when there is a single main command (for the frontend pass-through check); multi-segment combinations fall back to the first segment */
   const heads = segments
     .map((s) => {
       const toks = s.trim().split(/\s+/).filter(Boolean);
@@ -838,7 +689,7 @@ function classifyShell(cmd: string): { safe: boolean; reason?: string; command?:
   return { safe: true, command: heads[0] };
 }
 
-/** 用 /bin/bash 跑一条命令：cwd 钉在工作空间，限时 30s，输出各截 256KB */
+/** Runs one command with /bin/bash: cwd pinned to the workspace, 30s limit, output capped at 256KB each */
 function execShell(cmd: string): Promise<{ code: number; stdout: string; stderr: string; timedOut?: boolean }> {
   const root = workspaceRoot();
   if (!existsSync(root)) mkdirSync(root, { recursive: true });
@@ -868,11 +719,7 @@ function execShell(cmd: string): Promise<{ code: number; stdout: string; stderr:
   });
 }
 
-/*
- * agent 定位原语之一——行范围读：流式逐行取 [offset, offset+limit)，大文件
- * （外部数据根里的 GB 级 CSV）不必整读进内存。单行截 8KB（超长数据行不是
- * 精读对象）；reachedEnd 标记是否读到文件尾（提前停=后面还有内容）。
- */
+/* Agent locating primitive 1: line-range read. Streams lines [offset, offset+limit) so large files (GB-scale CSVs in external data roots) need not be read into memory. Each line is truncated to 8KB; reachedEnd tells whether the file end was reached. */
 function readLines(abs: string, offset: number, limit: number): Promise<{ lines: string[]; reachedEnd: boolean }> {
   return new Promise((resolvePromise, rejectPromise) => {
     const collected: string[] = [];
@@ -881,8 +728,7 @@ function readLines(abs: string, offset: number, limit: number): Promise<{ lines:
     let earlyStop = false;
     const rl = createInterface({ input: createReadStream(abs, { encoding: 'utf-8' }), crlfDelay: Infinity });
     rl.on('line', (line: string) => {
-      /* close() 后 node 的 line 事件仍可能继续触发（流缓冲），必须显式中断收集，
-       * 否则 resolve 拿到的数组引用会被继续填充——返回行数超 limit 的竞态 */
+      /* After close(), node line events may still fire (stream buffering), so collection must be stopped explicitly; otherwise the resolved array keeps being filled and the line count exceeds limit */
       if (earlyStop) return;
       lineno += 1;
       if (lineno >= offset) collected.push(line.length > 8192 ? `${line.slice(0, 8192)}…（单行超 8KB 已截断）` : line);
@@ -899,16 +745,10 @@ function readLines(abs: string, offset: number, limit: number): Promise<{ lines:
   });
 }
 
-/*
- * agent 定位原语之三——数据文件画像：一次扫描给出行数/字节/列名/抽样/可选
- * 字段值分布。吃掉「wc -l + head + 手写单行统计」这类数据探查微操作（实测
- * 一次研究里 shell 探查 200+ 次里近半是这类）。csv/tsv 按分隔符切列、jsonl
- * 每行一个 JSON 对象（解析失败计 badRows 跳过）；GB 级文件流式统计，时间
- * 预算 8s（超时停止计数并标记 truncated——行数是下界，不冒充完整）。
- */
+/* Agent locating primitive 3: data file profile. One scan yields line count/bytes/columns/samples and optional field value distributions, replacing data-probing micro-operations like wc -l + head + ad-hoc per-line counting. csv/tsv columns are split by delimiter; jsonl has one JSON object per line (unparseable lines are counted as badRows and skipped). GB-scale files are counted as a stream with an 8s time budget (on timeout counting stops and truncated is set: the line count is a lower bound). */
 interface ProfileStats {
   distinct: number;
-  /** distinct 超过收集上限（5000）时为 true：分布只列 top 20 */
+  /** True when distinct values exceed the collection cap (5000): the distribution lists only the top 20 */
   truncated: boolean;
   top: [string, number][];
 }
@@ -918,13 +758,13 @@ interface ProfileResult {
   rows: number;
   badRows: number;
   columns: string[];
-  /** 抽样记录（每条截 500 字）：头部前几条，不是随机抽样 */
+  /** Sample records (each truncated to 500 chars): the first few, not a random sample */
   samples: string[];
   fieldStats?: ProfileStats;
   truncated: boolean;
 }
 
-/** 单行 CSV 解析（RFC4180 引号/成对双引号转义）；返回 null = 行尾引号未闭合（跨行字段，需缓冲拼接） */
+/** Single-line CSV parsing (RFC4180 quotes / doubled-quote escaping); null means the closing quote is missing (multi-line field, needs buffered joining) */
 function parseCsvLine(line: string, delimiter: string): string[] | null {
   const values: string[] = [];
   let cur = '';
@@ -993,16 +833,12 @@ function profileFile(abs: string, field?: string): Promise<ProfileResult> {
           result.badRows += 1;
         }
       } else {
-        /*
-         * csv：RFC4180 引号状态机——引号内的分隔符/换行/成对双引号都是字段
-         * 内容，跨行字段靠缓冲拼接（parseCsvLine 返回 null 表示引号未闭合）。
-         * tsv 没有引号转义语义，直接按分隔符切。
-         */
+        /* csv: RFC4180 quote state machine: delimiters, newlines and doubled quotes inside quotes are field content; multi-line fields are joined via buffering (parseCsvLine returning null means an unclosed quote). tsv has no quote-escaping semantics and is split by delimiter directly. */
         csvBuffer = csvBuffer === null ? line : `${csvBuffer}\n${line}`;
         const values = ext === '.csv' ? parseCsvLine(csvBuffer, delimiter) : csvBuffer.split(delimiter);
-        if (values === null) return; /* 跨行字段：继续缓冲下一物理行 */
+        if (values === null) return; /* Multi-line field: keep buffering the next physical line */
         csvBuffer = null;
-        /* csv/tsv：第一行当表头，之后每行按列位置映射成记录 */
+        /* csv/tsv: the first line is the header; each following line maps to a record by column position */
         if (result.columns.length === 0) {
           if (line.trim()) result.columns = values.map((c) => c.trim());
           return;
@@ -1037,13 +873,7 @@ function profileFile(abs: string, field?: string): Promise<ProfileResult> {
   });
 }
 
-/*
- * agent 定位原语之二——递归正则搜索。返回「相对路径:行号:该行内容（截
- * 300 字）」。跳过 .git/node_modules 等目录与二进制文件（前 4KB 含 NUL）；
- * 单文件流式逐行 match，GB 级数据文件也能搜。时间预算 8s + 文件数上限
- * 3000 + 命中数上限 maxResults，任一触顶即停并标记 truncated（提示缩小
- * path 收紧 pattern，而不是静默给一份「看似完整」的结果）。
- */
+/* Agent locating primitive 2: recursive regex search. Returns 'relative path:line number:line content' (truncated to 300 chars). Skips .git/node_modules and binary files (NUL in the first 4KB); each file is streamed line by line, so GB-scale data files can be searched. Stops with truncated set when the 8s time budget, the 3000-file cap or maxResults is reached, hinting to narrow path/pattern instead of silently returning a seemingly complete result. */
 const GREP_SKIP_DIRS = new Set(['.git', 'node_modules', '__pycache__', '.locks', '.vite', '.ruff_cache', '.pytest_cache']);
 
 function looksBinary(abs: string): boolean {
@@ -1121,22 +951,7 @@ async function readJsonBody(req: { on?: any; }): Promise<any> {
   return JSON.parse(Buffer.concat(chunks).toString('utf-8') || '{}');
 }
 
-/*
- * 特殊 token 字面量消毒（仅请求侧、模型无关）：训练数据/轨迹里常内嵌
- * 各家模型的协议保留串——Qwen/ChatML 的 <|im_end|>（ASCII 竖线）、
- * DeepSeek 的 <｜end▁of▁sentence｜> 与 <｜DSML｜invoke ...>（全角竖线、
- * 含无右闭合的开标签形态）。一旦被读进对话历史，上游 tokenizer 的安全
- * 检查会拒绝编码整个请求（报 "Disallowed special token found"），该会话
- * 从此每次发送都失败，且报错只指上游、不指哪条消息带毒。
- *
- * 通用做法不是枚举各家 token 表，而是破坏「竖线前缀」这一共同形态：
- * tokenizer 对 special token 做完整串匹配，凡 <| / <｜ 开头的串在 '<'
- * 后插一个零宽空格即不可能再命中——与后续内容、长度、闭合与否无关。
- * 正常文本里 <| 序列不存在于任何主流语法（markdown 表格的 | 不带 <，
- * shell 重定向是 << 与 <(），误伤面可忽略；Gemma 系 <start_of_turn> 的
- * 下划线形态与 HTML 标签无法区分，刻意不碰。消毒发生时打一行日志，
- * 事后在 dev 日志可查是哪个请求带毒。
- */
+/* Sanitizes special-token literals (request side only, model-agnostic). Training data often embeds protocol-reserved strings of various models, such as ChatML's <|im_end|> or DeepSeek's fullwidth-pipe variants. Once they enter chat history, the upstream tokenizer's safety check rejects the whole request ('Disallowed special token found'), every send in that session fails from then on, and the error does not say which message is poisoned. Rather than enumerating token tables, this breaks the shared pipe-prefix shape: tokenizers match special tokens as full strings, so inserting a zero-width space after '<' in every sequence starting with <| or its fullwidth-pipe variant prevents a match regardless of length or closing. Normal text rarely contains <| (markdown tables and shell redirections do not use it); Gemma-style <start_of_turn> is indistinguishable from HTML tags and is deliberately left alone. A log line is emitted whenever sanitization happens. */
 const SPECIAL_TOKEN_RE = /<[|｜]/g;
 function sanitizeSpecialTokens(body: { messages?: unknown[] }): number {
   let count = 0;
@@ -1147,7 +962,7 @@ function sanitizeSpecialTokens(body: { messages?: unknown[] }): number {
     });
   for (const msg of body.messages ?? []) {
     const m = msg as { content?: unknown; tool_calls?: Array<{ function?: { arguments?: unknown } }> };
-    /* content 两种形态：纯文本串，或多模态 parts 数组里的 text 项 */
+    /* content has two shapes: a plain text string, or text parts inside a multimodal parts array */
     if (typeof m.content === 'string') m.content = scrub(m.content);
     else if (Array.isArray(m.content)) {
       for (const part of m.content) {
@@ -1155,11 +970,7 @@ function sanitizeSpecialTokens(body: { messages?: unknown[] }): number {
         if (p && typeof p.text === 'string') p.text = scrub(p.text);
       }
     }
-    /*
-     * assistant 工具调用的参数是 JSON 字符串，上游同样会经 chat template
-     * 拼进 prompt 编码——模型把带毒数据片段写进工具参数时会从这里漏出去
-     * （症状：换任何模型都报 Disallowed special token）。
-     */
+    /* Tool-call arguments of the assistant are JSON strings that also get rendered into the prompt through the chat template; poisoned data fragments written into tool arguments would leak out here. */
     if (Array.isArray(m.tool_calls)) {
       for (const call of m.tool_calls) {
         const fn = call?.function;
@@ -1170,21 +981,12 @@ function sanitizeSpecialTokens(body: { messages?: unknown[] }): number {
   return count;
 }
 
-/**
- * 部署任务执行器（TrainBench 侧）。
- *
- * 每个部署 = 一个 `python -m swift.dev.cli.deploy` 子进程（ATTACHED 模式，刻意 不用
- * --detach）：进程由本服务持有，停止=SIGTERM（driver 收到信号优雅关停 Serve 与 进程内
- * Ray 集群）。多部署各是独立进程内集群，天然各占一个端口、路径都是标准 /v1。
- * 任务表在内存里——attached 部署的生命周期与本服务一致，无需落盘状态机。
- * 就绪后自动把 endpoint 登记进 ~/.trainbench/models.json（对话页/模型页立即可用），
- * 停止或失败时摘除。
- */
+/** Deploy task executor. Each deployment is one `python -m swift.dev.cli.deploy` subprocess (ATTACHED mode, deliberately without --detach): the process is owned by this service and stopping means SIGTERM (the driver shuts down Serve and the in-process Ray cluster gracefully). Multiple deployments are separate in-process clusters, each with its own port and the standard /v1 path. The task table is in-memory only, since attached deployments live as long as this service. Once ready, the endpoint is registered in ~/.trainbench/models.json (immediately usable on the chat/model pages) and removed on stop or failure. */
 interface DeployTask {
   id: string;
-  /** 对外模型名（--served_model_name，也是 models.json 里的登记名） */
+  /** Public model name (--served_model_name, also the registry name in models.json) */
   servedName: string;
-  /** 用户改的显示名（重命名）；不设时列表用 servedName */
+  /** User display name (rename); the list falls back to servedName when unset */
   name?: string;
   model: string;
   engine: string;
@@ -1192,30 +994,30 @@ interface DeployTask {
   status: 'starting' | 'running' | 'failed' | 'stopped';
   pid?: number;
   startedAt: string;
-  /** 最近活动时间（日志/状态转换/重命名刷新，与 startedAt 同构格式）；列表按它倒序，缺省兜底 startedAt */
+  /** Last activity time (refreshed by logs/status changes/renames; same format as startedAt); the list is sorted by it descending, falling back to startedAt */
   updatedAt?: string;
-  /** 环形日志（截尾保留最近 500 行） */
+  /** Ring log (keeps the last 500 lines) */
   log: string[];
   registered: boolean;
-  /** 指定使用的 GPU 卡号（本机模式，CUDA_VISIBLE_DEVICES）；undefined = 不限制 */
+  /** GPU indices to use (local mode, CUDA_VISIBLE_DEVICES); undefined = unrestricted */
   gpus?: number[];
-  /** 集群模式的卡数（远端资源只声明数量，与 gpus 互斥） */
+  /** GPU count in cluster mode (remote resources only declare a count; mutually exclusive with gpus) */
   gpuCount?: number;
-  /** Ray 集群地址（--ray_address）：留空 = 任务内独立集群 */
+  /** Ray cluster address (--ray_address); empty = a dedicated cluster inside the task */
   rayAddress?: string;
-  /** 张量并行（>1 生效）：spawn 按 engine 映射 --vllm_tensor_parallel_size / --sglang_tp_size */
+  /** Tensor parallelism (effective when >1): spawn maps it to --vllm_tensor_parallel_size / --sglang_tp_size by engine */
   tp?: number;
-  /** 流水并行（>1 生效）：--vllm_pipeline_parallel_size / --sglang_pp_size */
+  /** Pipeline parallelism (effective when >1): --vllm_pipeline_parallel_size / --sglang_pp_size */
   pp?: number;
-  /** 专家并行（MoE）：--vllm_enable_expert_parallel / --sglang_enable_ep_moe */
+  /** Expert parallelism (MoE): --vllm_enable_expert_parallel / --sglang_enable_ep_moe */
   ep?: boolean;
-  /** 插件来源（--external_plugins），登记于 plugins.json */
+  /** Plugin sources (--external_plugins), registered in plugins.json */
   plugins?: string[];
-  /** LoRA adapter（--adapters）：训练产出的 checkpoint 目录，支持 name=path 形态 */
+  /** LoRA adapters (--adapters): checkpoint directories produced by training; supports the name=path form */
   adapters?: string[];
-  /** 合并单个 LoRA 进权重后部署（--merge_lora true）：启动时现场合并，请求免 adapter 路由 */
+  /** Merge a single LoRA into the weights before serving (--merge_lora true): merged at startup, so requests need no adapter routing */
   mergeLora?: boolean;
-  /** 「将要执行」直写的附加参数原文（spawn 时 tokenize 追加） */
+  /** Raw extra args typed into the will-run command field (tokenized and appended at spawn) */
   extraArgs?: string;
 }
 
@@ -1238,28 +1040,13 @@ function pickFreePort(from: number): Promise<number> {
   });
 }
 
-/*
- * 每个部署任务独立的 Ray 会话根（RAY_TMPDIR）：ray.init() 不带 address 时会读
- * /tmp/ray/ray_current_cluster 自动连上本机已有集群，此后 Serve 的监听端口由首个
- * 集群定死，表单选的端口被静默忽略（引擎在旧端口服务，网关与就绪探测仍按新
- * 端口转发，三层错位，部署永远卡「启动中」）。独立 tempdir 让 Ray 找不到已有
- * 集群、起本部署自己的进程内集群——端口字段恢复真实有效，多部署互不干扰，
- * 与「每部署一独立进程」的既有形态一致。
- */
+/* Per-deployment Ray session root (RAY_TMPDIR): when ray.init() gets no address it reads /tmp/ray/ray_current_cluster and joins an existing local cluster; Serve's listening port is then fixed by that first cluster and the port chosen in the form is silently ignored (the engine serves on the old port while the gateway and readiness probe use the new one, so the deployment hangs in 'starting' forever). A dedicated tempdir keeps Ray from finding an existing cluster and starts this deployment's own in-process cluster, making the port field effective and deployments independent. */
 function rayTmpDir(id: string): string {
-  /* 前缀务必短：Ray 在这个根下再拼 ray/session_<时间戳_微秒_pid>/sockets/plasma_store
-     （固定 ~69 字符），AF_UNIX 路径上限 107，长前缀会直接 OSError 起不了集群 */
+  /* Keep the prefix short: Ray appends ray/session_<timestamp_pid>/sockets/plasma_store (a fixed ~69 chars) under this root, and AF_UNIX paths are limited to 107 chars */
   return join(tmpdir(), `ray-wd-${id}`);
 }
 
-/*
- * 就绪探测用一次最小 chat 而非 /v1/models：Ray Serve 网关先于 sampler 就绪，
- * /v1/models 在引擎仍在初始化（甚至初始化失败重试中）时就会 200——用它会把
- * 不可用的部署标成 running。真实发一条 max_tokens=1 的请求是唯一能穿透
- * sampler 的判据（网关的 deep healthz 端点对 sampler 部署恒 503，不可用）。
- * 未就绪时 Serve 拒绝该请求（503/超时），就绪后 200——一条 1-token 生成的
- * 开销可以忽略，失败也无副作用（下一轮重试）。
- */
+/* Readiness is probed with a minimal chat request rather than /v1/models: the Ray Serve gateway is ready before the sampler, so /v1/models returns 200 while the engine is still initializing (or retrying a failed init), which would mark an unusable deployment as running. A real max_tokens=1 request is the only check that reaches the sampler (the gateway's deep healthz endpoint always returns 503 for sampler deployments). Serve rejects it (503/timeout) until ready and returns 200 afterwards; a failed probe has no side effects (retried next round). */
 async function waitUntilReady(task: DeployTask & { proc?: ChildProcess }): Promise<void> {
   const url = `http://127.0.0.1:${task.port}/v1/chat/completions`;
   const deadline = Date.now() + 15 * 60 * 1000;
@@ -1276,7 +1063,7 @@ async function waitUntilReady(task: DeployTask & { proc?: ChildProcess }): Promi
         signal: AbortSignal.timeout(15_000),
       });
       if (res.ok) {
-        /* fetch 在飞时进程可能已退出并判了终态（failed/stopped）——不再覆盖 */
+        /* The process may have exited and reached a terminal state (failed/stopped) while fetch was in flight: do not overwrite */
         if (task.status !== 'starting') return;
         task.status = 'running';
         task.updatedAt = touchStamp();
@@ -1288,15 +1075,14 @@ async function waitUntilReady(task: DeployTask & { proc?: ChildProcess }): Promi
     }
     await new Promise((r) => setTimeout(r, 2000));
   }
-  /* 15 分钟仍未就绪：显式置失败，不再无限「启动中」——日志点名探测端口，
-     看得到状态才能排因；进程保留，慢启动的大模型仍可人工判断后停止 */
+  /* Not ready after 15 minutes: mark as failed instead of staying in 'starting' forever; the log names the probed port so the state can be diagnosed. The process is kept so a slow-starting large model can still be judged manually and stopped. */
   if (task.status === 'starting') {
     task.status = 'failed';
     pushLog(task, `[TrainBench] 端口 ${task.port} 15 分钟内未就绪，部署判为失败；查看上方日志排因，无用则停止任务释放显卡`);
   }
 }
 
-/** 把部署登记进 models.json：对话页下拉与模型管理页立即可见 */
+/** Registers the deployment in models.json: immediately visible in the chat dropdown and the model management page */
 function registerDeployedModel(task: DeployTask): void {
   try {
     const models = loadModels().filter((m) => m.id !== task.servedName);
@@ -1328,52 +1114,42 @@ function publicTask(t: DeployTask & { proc?: ChildProcess }) {
   return publicOf(t);
 }
 
-/*
- * 评测任务执行器：一个任务 = 被测模型（models.json 条目）× 若干评测集，
- * 逐集串行跑 `swift eval --eval_url <端点> --eval_dataset <集>` 子进程。
- * 每集独立子进程的原因：EvalScope 的 limit 是 TaskConfig 级全局值，
- * 「每个评测集各评一部分」只能拆成独立调用各带 --eval_limit。
- * 报告逐集 append 进 resultJsonl，任务完成后读回交给前端展示。
- */
+/* Eval task executor: one task = the model under test (a models.json entry) x several datasets, run serially as `swift eval --eval_url <endpoint> --eval_dataset <dataset>` subprocesses. One subprocess per dataset because EvalScope's limit is global at TaskConfig level, so evaluating a subset of each dataset requires separate calls each with --eval_limit. Reports are appended per dataset to resultJsonl and read back for the frontend when the task finishes. */
 interface EvalItem {
   dataset: string;
-  /** 只评前 N 条；undefined = 全量 */
+  /** Evaluate only the first N items; undefined = all */
   limit?: number;
-  /** 逐集 dataset_args（subset_list 版本透传等）：JSON 序列化进 --eval_dataset_args */
+  /** Per-dataset dataset_args (e.g. subset_list passthrough): JSON-serialized into --eval_dataset_args */
   datasetArgs?: Record<string, unknown>;
 }
 
 interface EvalTask {
   id: string;
-  /** models.json 条目 id（被测模型名） */
+  /** models.json entry id (model under test) */
   modelId: string;
-  /** 用户改的显示名（重命名）；不设时列表用「模型 · 评测集摘要」拼接 */
+  /** User display name (rename); when unset the list falls back to 'model - dataset summary' */
   name?: string;
-  /** 服务端真实模型名（请求体 model 字段） */
+  /** Real model name on the server side (model field of the request body) */
   model: string;
   baseUrl: string;
   items: EvalItem[];
-  /** 正在跑第几个（0 起；进度 = current+1 / items.length） */
+  /** Index of the item currently running (0-based; progress = current+1 / items.length) */
   current: number;
   status: 'starting' | 'running' | 'done' | 'failed' | 'stopped';
   startedAt: string;
-  /** 最近活动时间（日志/状态转换/重命名刷新，与 startedAt 同构格式）；列表按它倒序，缺省兜底 startedAt */
+  /** Last activity time (refreshed by logs/status changes/renames; same format as startedAt); the list is sorted by it descending, falling back to startedAt */
   updatedAt?: string;
-  /** 环形日志（截尾保留最近 500 行） */
+  /** Ring log (keeps the last 500 lines) */
   log: string[];
   outputDir: string;
   resultJsonl: string;
-  /** 完成后从 resultJsonl 读回的逐集报告行 */
+  /** Per-dataset report lines read back from resultJsonl after completion */
   report?: { dataset: string; rows: unknown[] }[];
-  /*
-   * 本地直评模式（Research watcher / agent 用）：--model 底座 +
-   * --adapters checkpoint 直接评，不起服务不占端口。设了它就不走
-   * eval_url/api key 路径。
-   */
+  /* Local direct-eval mode (used by the research watcher / agent): --model base + --adapters checkpoint, no server and no port. When set, the eval_url/api key path is bypassed. */
   local?: { model: string; adapters?: string[]; gpus?: number[] };
-  /** 插件来源（--external_plugins），登记于 plugins.json */
+  /** Plugin sources (--external_plugins), registered in plugins.json */
   plugins?: string[];
-  /** 「将要执行」直写的附加参数原文（逐集 spawn 时 tokenize 追加） */
+  /** Raw extra args typed into the will-run command field (tokenized and appended at each dataset spawn) */
   extraArgs?: string;
   proc?: ChildProcess;
 }
@@ -1385,11 +1161,7 @@ function pushEvalLog(task: EvalTask, line: string): void {
   pushTaskLog(task, line);
 }
 
-/**
- * 读回 resultJsonl 的逐集报告：每行一个 {Native: [row], ...} 记录（每个评测集
- * 一行追加）。集名取行内 Native[0].dataset_name——顶层没有 dataset 字段，按
- * items 下标配对会在失败集缺行时错位。
- */
+/** Reads per-dataset reports from resultJsonl: one {Native: [row], ...} record per line (one line appended per dataset). The dataset name is taken from Native[0].dataset_name; there is no top-level dataset field, and pairing by items index would misalign when a failed dataset leaves no line. */
 function readEvalReport(file: string): { dataset: string; rows: unknown[] }[] {
   try {
     return readFileSync(file, 'utf-8')
@@ -1410,14 +1182,7 @@ function publicEvalTask(t: EvalTask) {
   return publicOf(t);
 }
 
-/**
- * EvalScope 的数据集注册表（290 个基准）：spawn 一次 python 导出 JSON，
- * 结果缓存在模块变量里——注册表随安装版本固定，不需要每请求重探。
- * description 截首个正文段（Overview 标题后的第一段，限 400 字）；subsets 是
- * 评测集的子集清单（如 ceval 的 52 个科目），供前端勾选后经 eval_dataset_args
- * 的 {dataset: {subset_list: [...]}} 形态下传（键名必须是 subset_list，
- * EvalScope 对未知键静默丢弃）。
- */
+/** EvalScope dataset registry (290 benchmarks): exported as JSON by spawning python once and cached in a module variable, since the registry is fixed per installed version. description is the first body paragraph after the Overview heading (max 400 chars); subsets lists a dataset's subsets (e.g. ceval's 52 subjects) and is passed down via eval_dataset_args as {dataset: {subset_list: [...]}} (the key must be subset_list; EvalScope silently drops unknown keys). */
 let evalDatasetsCache: { name: string; prettyName: string; tags: string[]; metrics: string[]; description?: string; subsets?: string[] }[] | null = null;
 
 function listEvalDatasets(): Promise<
@@ -1470,13 +1235,10 @@ function listEvalDatasets(): Promise<
   });
 }
 
-/**
- * 评测链：逐集串行 spawn。失败即停（后续集不再跑，已完成集的报告仍在）；
- * 停止（DELETE）杀当前子进程并中止链条。所有集跑完读回报告。
- */
+/** Eval chain: spawns datasets serially. Fails fast (later datasets do not run, reports of finished datasets remain); a stop (DELETE) kills the current subprocess and aborts the chain. Reports are read back once all datasets have run. */
 async function runEvalChain(task: EvalTask): Promise<void> {
   task.status = 'running';
-  /* 本地直评模式不走 models.json（无 key、无 url）；api 模式照旧 */
+  /* Local direct-eval mode bypasses models.json (no key, no url); api mode is unchanged */
   const apiKey = task.local ? undefined : loadModels().find((m) => m.id === task.modelId)?.apiKey;
   for (let i = 0; i < task.items.length; i++) {
     if (task.status !== 'running') return;
@@ -1525,7 +1287,7 @@ async function runEvalChain(task: EvalTask): Promise<void> {
       proc.on('exit', (c) => resolvePromise(c ?? -1));
     });
     task.proc = undefined;
-    if (task.status !== 'running') break; /* 被停止：exit 来自 kill，不再推进 */
+    if (task.status !== 'running') break; /* Stopped: exit comes from kill, do not advance */
     if (code !== 0) {
       pushEvalLog(task, `[TrainBench] ${item.dataset} 评测失败 (exit ${code})，后续评测集不再执行`);
       task.status = 'failed';
@@ -1533,48 +1295,44 @@ async function runEvalChain(task: EvalTask): Promise<void> {
     }
     pushEvalLog(task, `[TrainBench] ${item.dataset} 完成`);
   }
-  /* 停止可能发生在最后一集退出与这里之间——不覆盖已判定的终态 */
+  /* A stop may land between the last dataset's exit and this point: do not overwrite the already-decided terminal state */
   if (task.status === 'running') task.status = 'done';
-  /* 已产出集的报告对任何终态都读回（含失败/停止前完成的部分） */
+  /* Reports of finished datasets are read back for any terminal state (including the part completed before a failure/stop) */
   task.report = readEvalReport(task.resultJsonl);
   const { proc: _proc, log: _log, ...evalSnapshot } = task;
   recordHistory('eval', evalSnapshot as Record<string, unknown>);
 }
 
-/*
- * 导出任务：一次 swift export 子进程（LoRA 合并 / 量化 / 推送 Hub 的组合）。
- * 与部署/评测同构的 attached 生命周期：TrainBench 持有子进程，停止 = SIGTERM；
- * 导出是有限作业，exit 0 即 done，产物目录浅层扫描进 artifacts 供详情页展示。
- */
+/* Export task: one swift export subprocess (a combination of LoRA merge / quantization / hub push). Attached lifecycle like deploy/eval: TrainBench owns the subprocess and stopping means SIGTERM. Export is a bounded job, so exit 0 means done; the output directory is shallow-scanned into artifacts for the detail page. */
 interface ExportTask {
   id: string;
-  /** 用户改的显示名（重命名）；不设时列表用「源 → 操作摘要」拼接 */
+  /** User display name (rename); when unset the list falls back to 'source - operation summary' */
   name?: string;
-  /** 底座模型（hub id 或本地路径） */
+  /** Base model (hub id or local path) */
   model: string;
-  /** LoRA adapter（训练 checkpoint 目录）；mergeLora 时必填 */
+  /** LoRA adapter (training checkpoint directory); required when mergeLora is set */
   adapters?: string;
   mergeLora: boolean;
-  /** awq / gptq / bnb；位宽跟着方法走（awq|gptq=int4, bnb=int8） */
+  /** awq / gptq / bnb; bit width follows the method (awq|gptq=int4, bnb=int8) */
   quantMethod?: 'awq' | 'gptq' | 'bnb';
-  /** awq / gptq 的校准数据集（CLI 校验必填） */
+  /** Calibration dataset for awq / gptq (required by CLI validation) */
   calibDataset?: string;
   pushToHub: boolean;
   hubModelId?: string;
   outputDir: string;
-  /** 指定使用的 GPU 卡号（CUDA_VISIBLE_DEVICES）；undefined = 不限制（默认卡 0） */
+  /** GPU indices to use (CUDA_VISIBLE_DEVICES); undefined = unrestricted (default card 0) */
   gpus?: number[];
-  /** 插件来源（--external_plugins），登记于 plugins.json */
+  /** Plugin sources (--external_plugins), registered in plugins.json */
   plugins?: string[];
-  /** 「将要执行」直写的附加参数原文（spawn 时 tokenize 追加） */
+  /** Raw extra args typed into the will-run command field (tokenized and appended at spawn) */
   extraArgs?: string;
   status: 'running' | 'done' | 'failed' | 'stopped';
   startedAt: string;
-  /** 最近活动时间（日志/状态转换/重命名刷新，与 startedAt 同构格式）；列表按它倒序，缺省兜底 startedAt */
+  /** Last activity time (refreshed by logs/status changes/renames; same format as startedAt); the list is sorted by it descending, falling back to startedAt */
   updatedAt?: string;
-  /** 环形日志（截尾保留最近 500 行） */
+  /** Ring log (keeps the last 500 lines) */
   log: string[];
-  /** 完成后对 outputDir 的浅层扫描（文件名 + 字节数） */
+  /** Shallow scan of outputDir after completion (file names + sizes in bytes) */
   artifacts?: { name: string; size: number }[];
   proc?: ChildProcess;
 }
@@ -1590,7 +1348,7 @@ function publicExportTask(t: ExportTask) {
   return publicOf(t);
 }
 
-/** 与任务执行器 spawn 的参数一致——详情页「创建命令」按同一逻辑拼装 */
+/** Same arguments as the task executor spawn: the detail page's create-command view is assembled with the same logic */
 function exportArgs(task: ExportTask): string[] {
   const bits = task.quantMethod === 'bnb' ? 8 : 4;
   return [
@@ -1621,7 +1379,7 @@ function runExportTask(task: ExportTask): void {
     env: {
       ...spawnEnv(),
       USE_SWIFT_V5: '1',
-      /* 量化/合并是 GPU 作业：选了卡就限住，避免落在被占的默认卡 0 上 */
+      /* Quantization/merge is a GPU job: honor the selected card to avoid landing on the occupied default card 0 */
       ...(task.gpus?.length ? { CUDA_VISIBLE_DEVICES: task.gpus.join(',') } : {}),
     },
     stdio: ['ignore', 'pipe', 'pipe'],
@@ -1634,7 +1392,7 @@ function runExportTask(task: ExportTask): void {
   proc.on('error', (e) => pushExportLog(task, `[TrainBench] export spawn 失败: ${e}`));
   proc.on('exit', (code) => {
     task.proc = undefined;
-    /* 停止（SIGTERM）触发的退出不算失败 */
+    /* Exit caused by a stop (SIGTERM) is not a failure */
     if (task.status !== 'running') {
       const { proc: _p, log: _l, ...earlySnapshot } = task;
       recordHistory('export', earlySnapshot as Record<string, unknown>);
@@ -1652,7 +1410,7 @@ function runExportTask(task: ExportTask): void {
           })
           .sort((a, b) => a.name.localeCompare(b.name));
       } catch {
-        /* 输出目录不存在或不可读：产物列表留空，日志已有错误详情 */
+        /* Output dir missing or unreadable: leave the artifact list empty; the error is already logged */
       }
     } else {
       task.status = 'failed';
@@ -1663,109 +1421,74 @@ function runExportTask(task: ExportTask): void {
   });
 }
 
-/*
- * 训练任务：一次 `swift sft` 子进程（USE_SWIFT_V5 路由到 dev 侧）。
- * 表单的核心字段结构化（model/datasets/tuner/plugins/选卡），其余训练旋钮
- * 以 params KV 自由携带（key 即 CLI flag 名）——后端不需要为每个超参建字段，
- * 「重要参数」与「附加参数」的取舍由前端表单决定。完整 spawn 参数在创建时
- * 拼好存进 args：spawn 与详情页创建命令永远同源。
- */
+/* Training task: one `swift sft` subprocess (USE_SWIFT_V5 routes to the dev side). Core form fields are structured (model/datasets/tuner/plugins/GPU selection); the other training knobs travel freely as params KV (key = CLI flag name), so the backend needs no field per hyperparameter. Full spawn args are assembled at creation time and stored in args, keeping spawn and the detail page's create command in sync. */
 interface TrainMetric {
   step: number;
   loss?: number;
   lr?: number;
   gradNorm?: number;
   epoch?: number;
-  /* 算法专有指标（reward、rewards/margins 等）：key 与日志行里的指标名同文 */
+  /* Algorithm-specific metrics (reward, rewards/margins, etc.): keys match the metric names in log lines */
   extra?: Record<string, number>;
 }
 
 interface TrainTask {
   id: string;
-  /** 用户改的显示名（重命名）；不设时列表用「模型 · tuner · 数据集摘要」拼接 */
+  /** User display name (rename); when unset the list falls back to 'model - tuner - dataset summary' */
   name?: string;
-  /* 收编任务没有子进程句柄，只有记下的 pid */
+  /* Adopted tasks have no subprocess handle, only the recorded pid */
   pid?: number;
-  /*
-   * v5 训练命令面只有三个命令：sft / pt / rl。dpo、grpo、gkd、opsd 等
-   * 全部是 `swift rl --rl_type <t>` 的算法变体（RLConfig.rl_type 的 12 值
-   * Literal），不是独立命令——模块名由它拼出 swift.dev.cli.<taskType>。
-   * 'code' 是第四种形态：用户直接写 Python（swift.dev 原生 API），整份
-   * 代码落盘 workspace/train-code/<id>.py 后由解释器执行（POST mode='code'）。
-   */
+  /* v5 has only three training commands: sft / pt / rl. dpo, grpo, gkd, opsd and others are all algorithm variants of `swift rl --rl_type <t>` (the 12-value Literal of RLConfig.rl_type), not standalone commands; the module name is derived as swift.dev.cli.<taskType>. 'code' is a fourth form: user-written Python against the swift.dev native API, saved to workspace/train-code/<id>.py and run by the interpreter (POST mode='code'). */
   taskType: 'sft' | 'pt' | 'rl' | 'code';
   model: string;
   datasets: string[];
   valDatasets?: string[];
   tuner: 'full' | 'lora' | 'trainable_tokens';
-  /** 插件来源（external_plugins），登记于 plugins.json */
+  /** Plugin sources (external_plugins), registered in plugins.json */
   plugins: string[];
-  /** 本机选卡（CUDA_VISIBLE_DEVICES） */
+  /** Local GPU selection (CUDA_VISIBLE_DEVICES) */
   gpus?: number[];
-  /** 集群卡数（--nproc_per_node） */
+  /** Cluster GPU count (--nproc_per_node) */
   gpuCount?: number;
-  /*
-   * Ray 集群地址（params.mode='ray' 时生效）：spawn 经 RAY_ADDRESS 环境变量注入
-   * （训练侧 CLI 无 --ray_address 旗标）。不进 params/args——params 的 key 是
-   * CLI flag 名会拼进命令行、args 是创建时拼好的命令行，地址走 env 通道。
-   */
+  /* Ray cluster address (effective when params.mode='ray'): injected through the RAY_ADDRESS env var at spawn (the training CLI has no --ray_address flag). Not stored in params/args: params keys are CLI flag names that end up on the command line, and args is the command line assembled at creation; the address goes through the env channel. */
   rayAddress?: string;
-  /** 表单训练旋钮（key = CLI flag 名，value 为标量） */
+  /** Training knobs from the form (key = CLI flag name, value is a scalar) */
   params: Record<string, string | number | boolean>;
-  /*
-   * remote 形态的 server 侧 run id（driver 日志回显解析：add_adapter 的
-   * training id 或 save 的 twinkle:// URI 首段）。ckpt 列表/prune/停止的
-   * server API 转发都靠它把 TrainBench 任务映射到 server training_run。
-   */
+  /* Server-side run id in remote mode (parsed from driver log echoes: the training id of add_adapter or the first segment of the save twinkle:// URI). Checkpoint listing/prune/stop server API calls rely on it to map a TrainBench task to a server training_run. */
   remoteRunId?: string;
-  /*
-   * 关注指标（创建页按任务类型预选、可增删）：详情/对比页按它决定画哪几张
-   * 曲线。不进 params——params 的 key 是 CLI flag 名，会拼进 spawn 命令行。
-   */
+  /* Metrics of interest (preselected by task type on the creation page, editable): the detail/compare pages use it to decide which curves to plot. Not stored in params, since params keys are CLI flag names that end up on the spawn command line. */
   watchMetrics?: string[];
-  /** 「将要执行」里用户直写的附加参数，原样 tokenize 后追加 */
+  /** Extra args typed by the user in the will-run command field, tokenized and appended verbatim */
   extraArgs?: string;
   outputDir: string;
-  /** 创建时拼好的完整 spawn 参数——spawn 与 createCommand 同源 */
+  /** Full spawn args assembled at creation time: spawn and createCommand share the same source */
   args: string[];
-  /** 续跑血缘：从哪个任务的 checkpoint 恢复（一键续跑/研究迭代传入） */
+  /** Resume lineage: which task's checkpoint to resume from (passed in by one-click resume / research iteration) */
   parentTaskId?: string;
   status: 'running' | 'done' | 'failed' | 'stopped';
   startedAt: string;
-  /*
-   * 最近活动时间（日志推送/新指标落盘/收编纳管/重命名都会刷新，与 startedAt
-   * 同构格式）：任务列表按它倒序——最近在动的排最前。缺省 = 从未有活动
-   * （创建即被 pushTrainLog 打上，正常不会缺），排序兜底 startedAt。
-   */
+  /* Last activity time (refreshed by log pushes/new metrics on disk/adoption/rename; same format as startedAt): the task list is sorted by it descending. Default means no activity yet (normally set by pushTrainLog at creation); sorting falls back to startedAt. */
   updatedAt?: string;
-  /** 环形日志（截尾保留最近 500 行） */
+  /** Ring log (keeps the last 500 lines) */
   log: string[];
-  /** 从训练日志解析的进度（tqdm 帧）与指标（loss 行） */
+  /** Progress (tqdm frames) and metrics (loss lines) parsed from the training log */
   step?: number;
   totalSteps?: number;
   metrics: TrainMetric[];
   proc?: ChildProcess;
 }
 
-/** 活动时间戳（与 startedAt 同构格式；同构 ISO 字符串字典序即时间序） */
+/** Activity timestamp (same format as startedAt; ISO strings sort chronologically as strings) */
 function touchStamp(): string {
   return new Date().toISOString().slice(0, 19).replace('T', ' ');
 }
 
 const trainTasks = new Map<string, TrainTask>();
 
-/*
- * 结构化指标源（<output_dir>/metrics.jsonl，训练侧 StepState 逐 logging 步
- * 追加）：TrainBench 优先读它，日志解析作回落——旧任务/未升训练侧时曲线照常。
- * mtime 缓存避免每次轮询全量读文件；收编任务重启后曲线也由此恢复。
- */
+/* Structured metrics source (<output_dir>/metrics.jsonl, appended by the training-side StepState at each logging step): TrainBench reads it first and falls back to log parsing, so curves still work for old tasks or an unupgraded training side. An mtime cache avoids re-reading the whole file on every poll; adopted tasks also restore their curves from it after a restart. */
 const metricsFileMtime = new Map<string, number>();
 
-/*
- * metrics.jsonl 的落点：训练侧 StepState 写在版本目录 <output_dir>/v0-<ts>/ 下
- * （outputDir 本身只是父目录），早期平铺形态 <output_dir>/metrics.jsonl 兼容保留。
- * 多个版本目录（resume 会新开一个）取 mtime 最新的那份。
- */
+/* Location of metrics.jsonl: the training-side StepState writes it under the version directory <output_dir>/v0-<ts>/ (outputDir itself is only the parent); the early flat form <output_dir>/metrics.jsonl is still supported. With several version directories (resume opens a new one), the one with the newest mtime wins. */
 function locateMetricsFile(outputDir: string): string | null {
   let best: { file: string; mtimeMs: number } | null = null;
   const consider = (file: string): void => {
@@ -1773,7 +1496,7 @@ function locateMetricsFile(outputDir: string): string | null {
       const st = statSync(file);
       if (!best || st.mtimeMs > best.mtimeMs) best = { file, mtimeMs: st.mtimeMs };
     } catch {
-      /* 该落点不存在：试下一个 */
+      /* Candidate path missing: try the next */
     }
   };
   consider(join(outputDir, 'metrics.jsonl'));
@@ -1782,7 +1505,7 @@ function locateMetricsFile(outputDir: string): string | null {
       consider(join(outputDir, d, 'metrics.jsonl'));
     }
   } catch {
-    /* outputDir 不可读或不存在：平铺落点已试过 */
+    /* outputDir unreadable or missing: the flat candidates were already tried */
   }
   return best ? best.file : null;
 }
@@ -1794,7 +1517,7 @@ function syncTrainMetricsFile(task: TrainTask): void {
     const st = statSync(file);
     if (metricsFileMtime.get(task.id) === st.mtimeMs) return;
     metricsFileMtime.set(task.id, st.mtimeMs);
-    /* 新指标落盘也是任务活动（remote 形态没有 stdout 推送，全靠这条打戳） */
+    /* New metrics on disk also count as task activity (remote mode has no stdout pushes; this is the only stamp) */
     task.updatedAt = touchStamp();
     const metrics: TrainMetric[] = [];
     for (const line of readFileSync(file, 'utf-8').split('\n')) {
@@ -1804,7 +1527,7 @@ function syncTrainMetricsFile(task: TrainTask): void {
         const step = Number(r.step);
         const loss = Number(r.loss);
         if (!Number.isInteger(step) || !Number.isFinite(loss)) continue;
-        /* lr 形态两种：CLI 侧 'learning rate'（含多 param group 变体）与 runtime 侧 lr */
+        /* lr comes in two forms: 'learning rate' from the CLI side (including multi-param-group variants) and lr from the runtime side */
         let lr: number | undefined;
         for (const [k, v] of Object.entries(r)) {
           if (k === 'lr' || k.startsWith('learning rate')) {
@@ -1817,7 +1540,7 @@ function syncTrainMetricsFile(task: TrainTask): void {
         }
         const gradNorm = Number(r.grad_norm);
         const totalSteps = Number(r.total_steps);
-        /* 其余数值键全收进 extra（reward、rewards/margins 等，与日志解析同口径） */
+        /* All other numeric keys go into extra (reward, rewards/margins, etc.), same rule as log parsing */
         const extra: Record<string, number> = {};
         for (const [k, v] of Object.entries(r)) {
           if (k === 'step' || k === 'loss' || k === 'grad_norm' || k === 'lr' || k === 'epoch' || k === 'total_steps' || k.startsWith('learning rate')) continue;
@@ -1833,7 +1556,7 @@ function syncTrainMetricsFile(task: TrainTask): void {
         });
         if (Number.isFinite(totalSteps) && totalSteps > 0) task.totalSteps = totalSteps;
       } catch {
-        /* 坏行跳过，不连坐 */
+        /* Skip bad lines without affecting the rest */
       }
     }
     if (metrics.length) {
@@ -1841,49 +1564,34 @@ function syncTrainMetricsFile(task: TrainTask): void {
       task.step = metrics[metrics.length - 1].step;
     }
   } catch {
-    /* 无文件：保持日志解析路径 */
+    /* No file: keep the log-parsed values */
   }
 }
 
-/*
- * remote 形态的 server 侧 run id 从 driver 回显行解析：swift.dev 侧两处日志——
- * add_adapter 时的「[remote] server training created: id=xxx」与每次 save 的
- * 「remote checkpoint saved: twinkle://<run>/...」（URI 首段即 run id）。pushTrainLog
- * 逐行捕获；收编/历史恢复路径扫已落盘的日志行复用同一条解析。
- */
+/* In remote mode the server-side run id is parsed from driver log echoes: '[remote] server training created: id=xxx' from add_adapter and 'remote checkpoint saved: twinkle://<run>/...' from each save (the first URI segment is the run id). pushTrainLog captures them line by line; adoption/history recovery reuse the same parsing over persisted log lines. */
 function remoteRunIdFromLine(line: string): string | undefined {
   return (line.match(/server training created: id=(\S+)/) ?? line.match(/twinkle:\/\/([^/\s]+)/))?.[1];
 }
 
 function pushTrainLog(task: TrainTask, line: string): void {
-  /* 日志活动即任务活动：排序面「最近更新」以它为准（终态转换也走这里打戳） */
+  /* Log activity is task activity: the 'recently updated' sort order relies on it (terminal state transitions are stamped here too) */
   task.updatedAt = touchStamp();
-  /* 落盘日志：重启收编后 read_train_log 仍可读（与脚本任务同一约定） */
+  /* Persisted log: read_train_log can still read it after restart adoption (same convention as script tasks) */
   pushTaskLog(task, line, (l) => appendFileSync(join(dirname(task.outputDir), 'output.log'), `${l}\n`));
   if (task.params.mode === 'remote' && !task.remoteRunId) {
     const rid = remoteRunIdFromLine(line);
     if (rid) task.remoteRunId = rid;
   }
-  /*
-   * 训练日志的权威进度行是 swift.dev 自己打的 logger 行：
-   *   [INFO:swift.dev] step 3  loss=2.2546  lr=5.000000e-05  grad_norm=11.3125  reward=0.0312
-   * （可兼容 step 3/100 带总数形态；行内还可能出现算法专有指标，如 DPO 的
-   * rewards/margins=0.8541、rewards/accuracies=85.0%）。不能解析 tqdm 帧——训练
-   * 日志里混着 `Loading weights: 100%|…| 290/290` 这类加载条，会被当成训练进度。
-   *
-   * 解析分两层：步号/loss/grad_norm/lr 走固定字段（与历史前端契约兼容），
-   * 其余 key=value 全量收进 extra——每算法的头部收敛信号（reward、margins 等）
-   * 由训练侧日志行声明，前端不维护算法名单；以后训练行多打一个 key 即自动上图。
-   */
+  /* The authoritative progress lines are swift.dev's own logger lines, e.g. [INFO:swift.dev] step 3  loss=2.2546  lr=5.000000e-05  grad_norm=11.3125  reward=0.0312 (the step 3/100 form with a total is also supported; algorithm-specific metrics such as DPO's rewards/margins=0.8541 or rewards/accuracies=85.0% may appear). tqdm frames must not be parsed: the log mixes in loading bars like 'Loading weights: 100%|...| 290/290' that would be mistaken for training progress. Parsing has two layers: step/loss/grad_norm/lr go to fixed fields (compatible with the historical frontend contract), and every other key=value goes to extra, so new training-side metrics plot automatically without the frontend maintaining an algorithm list. */
   const m = line.match(/step (\d+)(?:\/(\d+))?/);
   if (m && line.includes('swift.dev')) {
     task.step = Number(m[1]);
     if (m[2]) task.totalSteps = Number(m[2]);
-    /* max_steps 显式设定时总步数就是它（epoch 模式下日志无总数，进度条不显示百 分比） */
+    /* When max_steps is set explicitly the total is that value (in epoch mode the log has no total, so the progress bar shows no percentage) */
     if (!task.totalSteps && typeof task.params.max_steps === 'number' && task.params.max_steps > 0) {
       task.totalSteps = task.params.max_steps;
     }
-    /* 行内任意 key=value：key 容忍斜杠/下划线/字母数字；值容忍科学计数、百分比（85.0%）。 */
+    /* Any key=value in the line: keys may contain slashes/underscores/alphanumerics; values may be scientific notation or percentages (85.0%). */
     const extra: Record<string, number> = {};
     const kv = /([A-Za-z_][\w/.\-]*)=([\d.]+(?:[eE][+-]?\d+)?)%?/g;
     let loss: number | undefined;
@@ -1892,7 +1600,7 @@ function pushTrainLog(task: TrainTask, line: string): void {
     for (const pair of line.matchAll(kv)) {
       const key = pair[1];
       const value = Number(pair[2]);
-      if (!Number.isFinite(value)) continue; /* NaN/Infinity 不上图 */
+      if (!Number.isFinite(value)) continue; /* NaN/Infinity are not plotted */
       if (key === 'loss') loss = value;
       else if (key === 'grad_norm') gradNorm = value;
       else if (key === 'lr') lr = value;
@@ -1915,19 +1623,12 @@ function publicTrainTask(t: TrainTask) {
   return publicOf(t);
 }
 
-/*
- * ckpt 血缘（~/.trainbench/train/<id>/lineage.json，TrainBench 独占写）：创建时记来源
- * （底座/数据集/旋钮/父任务），终态时补产出 checkpoint 清单。agent 经
- * list_checkpoints 读它——「这个 ckpt 从哪来、能不能续」不靠翻目录猜。
- */
+/* Checkpoint lineage (~/.trainbench/train/<id>/lineage.json, written only by TrainBench): records the origin at creation (base/datasets/knobs/parent task) and appends the produced checkpoint list at terminal state. The agent reads it through list_checkpoints, so a checkpoint's origin and resumability do not have to be guessed by browsing directories. */
 function trainLineageFile(outputDir: string): string {
   return join(dirname(outputDir), 'lineage.json');
 }
 
-/*
- * 数据集指纹：hub id 只记名字；本地文件（绝对/相对路径）补字节数与 mtime——
- * 弱指纹但廉价（全量 hash 对大数据集太贵），足够回答「数据后来有没有被改过」。
- */
+/* Dataset fingerprint: hub ids record only the name; local files (absolute/relative paths) add byte size and mtime. A weak but cheap fingerprint (full hashes are too expensive for large datasets) that is enough to tell whether the data was modified afterwards. */
 function datasetEntry(name: string): { name: string; bytes?: number; mtimeMs?: number } {
   const entry: { name: string; bytes?: number; mtimeMs?: number } = { name };
   try {
@@ -1938,14 +1639,14 @@ function datasetEntry(name: string): { name: string; bytes?: number; mtimeMs?: n
       entry.mtimeMs = st.mtimeMs;
     }
   } catch {
-    /* hub id 或不存在的路径：只记名字 */
+    /* Hub id or nonexistent path: record the name only */
   }
   return entry;
 }
 
 function writeTrainLineage(task: TrainTask): void {
   const remote = task.params.mode === 'remote';
-  /* 端点记录「实际打的那个」（任务级参数或全局偏好），续跑/观测面照它定位 server */
+  /* Records the endpoint actually used (task-level param or global preference); resume and monitoring locate the server by it */
   const remoteEndpoint = remote ? effectiveRemoteEndpoint(task) : null;
   const checkpoints = listTrainCheckpoints(task.outputDir).map((c) => ({
     name: c.name,
@@ -1971,7 +1672,7 @@ function writeTrainLineage(task: TrainTask): void {
       ? {
           remote: {
             serverBaseUrl: remoteEndpoint?.baseUrl ?? '',
-            /* server 侧 run id（driver 日志回显解析）：ckpt 枚举/续跑定位用 */
+            /* Server-side run id (parsed from driver log echoes): used for checkpoint listing and resume */
             ...(task.remoteRunId ? { runId: task.remoteRunId } : {}),
           },
         }
@@ -1986,71 +1687,56 @@ function writeTrainLineage(task: TrainTask): void {
     writeFileSync(tmp, JSON.stringify(lineage, null, 2));
     renameSync(tmp, trainLineageFile(task.outputDir));
   } catch {
-    /* 血缘写失败不影响任务本体 */
+    /* Lineage write failure does not affect the task itself */
   }
-  /* 终态同时进历史索引（log/metrics 不带：重启后从 output.log/metrics.jsonl 恢复） */
+  /* Terminal state also goes into the history index (without log/metrics: restored from output.log/metrics.jsonl after restart) */
   if (task.status !== 'running') {
     const { log: _log, metrics: _metrics, proc: _proc, ...snapshot } = task;
     recordHistory('train', snapshot as Record<string, unknown>);
   }
 }
 
-/*
- * 训练执行器的属地 flag：buildTrainArgs 自己拼这些键（--model/--dataset/--tuner/
- * --output_dir 等），研究快照的 params 若再带同名键会拼出双份 argv，parser 以
- * 冲突 ValueError 拒收（表现为训练四连败同一根因）。trainConfig.params 只存
- * 旋钮，属地键在 PATCH 收口与快照收口处一律剥掉。
- */
+/* Flags owned by the training executor: buildTrainArgs assembles these keys itself (--model/--dataset/--tuner/--output_dir, etc.). If a research snapshot's params carry the same keys, argv gets duplicates and the parser rejects them with a conflicting ValueError. trainConfig.params holds knobs only; owned keys are always stripped at PATCH and at snapshot finalization. */
 const TRAIN_OWNED_KEYS = new Set([
-  /* 与 src/agent/researchTools.ts 的同名集合必须同步改（前后端无法共享 import，
-   * 漏一边属地键防御就静默失效）；这里覆盖 train/export 两类执行器 */
+  /* Must be changed in sync with the set of the same name in src/agent/researchTools.ts (frontend and backend cannot share imports); covers the train/export executors */
   'model', 'dataset', 'val_dataset', 'tuner', 'external_plugins', 'nproc_per_node', 'output_dir',
 ]);
 
 /* ------------------------------------------------------------------ */
-/* remote（twinkle-server）端点解析与 server API 转发                     */
+/* remote (twinkle-server) endpoint resolution and server API forwarding */
 /* ------------------------------------------------------------------ */
 
-/** 全局端点偏好：与 pythonPath 同一份 ~/.trainbench/trainbench-settings.json，spawn 时现读 */
+/** Global endpoint preference: lives with pythonPath in ~/.trainbench/trainbench-settings.json, read at spawn time */
 function remoteEndpointPref(): { baseUrl: string; apiKey: string } {
   const saved = loadTrainbenchSettings();
   return { baseUrl: String(saved.serverBaseUrl ?? '').trim(), apiKey: String(saved.serverApiKey ?? '').trim() };
 }
 
-/*
- * twinkle-server 缺省端点：跟随 hub 归属自动切换（ms=国内站、hf=国际站），
- * 与 hubMode 同一条优先级链现读——切 hub 不重启即换端点。设置里显式填写的
- * 值优先于它，只有用户留空才落到这里。
- */
+/* Default twinkle-server endpoint: follows the hub (ms = China site, hf = international site), read through the same priority chain as hubMode so switching hub changes the endpoint without restart. A value explicitly set in settings takes priority; this is only the fallback. */
 function twinkleDefaultBase(): string {
   return hubMode() === 'hf' ? 'https://modelscope.ai/twinkle' : 'https://www.modelscope.cn/twinkle';
 }
 
-/** 任务的有效 remote 端点：任务级 server_* 参数覆盖、全局偏好次之、hub 缺省端点兜底；非 remote 返回 null */
+/** Effective remote endpoint of a task: task-level server_* params override the global preference, which overrides the hub default; null when not remote */
 function effectiveRemoteEndpoint(
   task: { params: Record<string, string | number | boolean> },
 ): { baseUrl: string; apiKey: string } | null {
   if (task.params.mode !== 'remote') return null;
   const pref = remoteEndpointPref();
-  /* 尾斜杠在源头剥掉：argv 注入（twinkle_client 不剥，会拼出 //api/v1）、lineage 与 fetch 共用这同一值 */
+  /* Trailing slash is stripped at the source: argv injection (twinkle_client does not strip it and would produce //api/v1), lineage and fetch all share this value */
   const baseUrl = (String(task.params.server_base_url ?? '').trim() || pref.baseUrl || twinkleDefaultBase()).replace(/\/+$/, '');
   const apiKey = String(task.params.server_api_key ?? '').trim() || pref.apiKey;
   return baseUrl ? { baseUrl, apiKey } : null;
 }
 
-/** remote 端点的 spawn argv：端点恒可解析（hub 缺省兜底）；apiKey 空则不注入（server 未启用鉴权） */
+/** Spawn argv for the remote endpoint: the endpoint is always resolvable (hub default as fallback); apiKey is not injected when empty (server auth disabled) */
 function remoteEndpointArgs(task: { params: Record<string, string | number | boolean> }): string[] {
   const endpoint = effectiveRemoteEndpoint(task);
   if (!endpoint) return [];
   return ['--server_base_url', endpoint.baseUrl, ...(endpoint.apiKey ? ['--server_api_key', endpoint.apiKey] : [])];
 }
 
-/*
- * remote 端点可达性探测：任务创建时 TCP 连一次（3s 超时），连不上直接拒绝
- * 创建——CLI 侧对不可达端点是无限重试挂起，TrainBench 不把用户带进这种黑洞。
- * 只看连接层（任何 HTTP 响应都算端点活着），直连语义与 twinkleServerFetch
- * 同源；续跑/研究迭代走同一 POST 入口，一并覆盖。
- */
+/* Remote endpoint reachability probe: one TCP connect (3s timeout) at task creation; an unreachable endpoint is rejected outright because the CLI would otherwise hang in endless retries. Only the connection layer is checked (any HTTP response counts as alive), with the same direct-connect semantics as twinkleServerFetch; resume and research iteration go through the same POST entry and are covered too. */
 async function assertRemoteEndpointReachable(baseUrl: string): Promise<void> {
   let host: string;
   let port: number;
@@ -2076,18 +1762,13 @@ async function assertRemoteEndpointReachable(baseUrl: string): Promise<void> {
   });
 }
 
-/*
- * twinkle-server 网关根的归一：与 twinkle_client 同一条规则（base 不以 /api/v1
- * 结尾则补上）——偏好里填网关根或带前缀都行；先剥尾斜杠，否则
- * 「.../api/v1/」会误判再补一段。gateway 的 /twinkle/* 观测 API 与
- * /model/{id}/twinkle/* 训练 API 都挂在这个前缀下。
- */
+/* twinkle-server gateway root normalization, same rule as twinkle_client (append /api/v1 unless base already ends with it): the preference may hold either the gateway root or the prefixed form. The trailing slash is stripped first, so '.../api/v1/' is not misjudged and given a second segment. The gateway's /twinkle/* observation API and the /model/{id}/twinkle/* training API both live under this prefix. */
 function twinkleApiBase(baseUrl: string): string {
   const base = baseUrl.replace(/\/+$/, '');
   return base.endsWith('/api/v1') ? base : `${base}/api/v1`;
 }
 
-/** 带端点鉴权的 server API 调用；非 2xx 把状态码与响应体贴进异常（日志面可见） */
+/** Server API call with endpoint auth; non-2xx responses put the status code and body into the thrown error (visible in logs) */
 async function twinkleServerFetch(
   endpoint: { baseUrl: string; apiKey: string },
   path: string,
@@ -2109,7 +1790,7 @@ async function twinkleServerFetch(
   return (await res.json().catch(() => ({}))) as Record<string, unknown>;
 }
 
-/** server 侧 checkpoint 列表（新→旧），映射到 TrainBench 列表端的 {name, path, mtimeMs} 形态 */
+/** Server-side checkpoint list (newest first), mapped to the TrainBench list shape {name, path, mtimeMs} */
 async function serverTrainingCheckpoints(
   endpoint: { baseUrl: string; apiKey: string },
   runId: string,
@@ -2127,7 +1808,7 @@ async function serverTrainingCheckpoints(
     .sort((a, b) => b.mtimeMs - a.mtimeMs);
 }
 
-/** server 侧训练的显式停止（token 鉴权 + training id，不需要 driver 的 session） */
+/** Explicit stop of a server-side training (token auth + training id; does not need the driver's session) */
 async function serverStopTraining(
   endpoint: { baseUrl: string; apiKey: string },
   model: string,
@@ -2140,7 +1821,7 @@ async function serverStopTraining(
     });
 }
 
-/** 把任务字段拼成完整 spawn 参数；trainArgs 是 args 的唯一来源（创建时调用一次） */
+/** Assembles task fields into full spawn args; trainArgs is the only source of args (called once at creation) */
 function buildTrainArgs(task: Omit<TrainTask, 'args' | 'status' | 'startedAt' | 'log' | 'metrics'>): string[] {
   const nproc = task.gpus?.length ?? task.gpuCount ?? 0;
   return [
@@ -2151,16 +1832,7 @@ function buildTrainArgs(task: Omit<TrainTask, 'args' | 'status' | 'startedAt' | 
     '--tuner', task.tuner,
     ...(task.plugins.length ? ['--external_plugins', ...task.plugins] : []),
     ...(nproc > 1 ? ['--nproc_per_node', String(nproc)] : []),
-    /*
-     * params 的 key 就是 CLI flag 名；空串与显式 false 不产生 flag（用默认值）。
-     * 值里带空格 = List[str] 型 flag 的多值（如 --teacher_model A B，前端把
-     * 多个教师以空格 join 进一个 string）——拆成多个 argv 交给 HfArgumentParser
-     * 的 nargs 解析；标量 flag 的值本来就不该含空格，含了也是错的。
-     *
-     * remote 端点走专用注入位（任务级参数优先、全局偏好兜底，见 remoteEndpointArgs）；
-     * 运行位置字段只对各自 mode 有意义（ray_exp_name 服务 ray）：params 里残留的
-     * 异 mode 值照拼会产出 CLI 容忍但误导排查的脏 flag。与页面字段展示条件同源。
-     */
+    /* params keys are CLI flag names; empty strings and explicit false produce no flag (the default is used). A value containing spaces means multiple values of a List[str] flag (e.g. --teacher_model A B; the frontend joins several teachers with spaces into one string) and is split into separate argv tokens for HfArgumentParser's nargs; scalar flag values must not contain spaces. The remote endpoint goes through its dedicated injection slot (task-level params first, global preference as fallback; see remoteEndpointArgs). Run-location fields are only meaningful for their own mode (ray_exp_name serves ray): leftover values of another mode would produce tolerated but misleading flags. Same source as the page's field display conditions. */
     ...remoteEndpointArgs(task),
     ...Object.entries(task.params).flatMap(([k, v]) => {
       if (v === '' || v === false) return [];
@@ -2176,21 +1848,21 @@ function buildTrainArgs(task: Omit<TrainTask, 'args' | 'status' | 'startedAt' | 
 
 function runTrainTask(task: TrainTask): void {
   task.status = 'running';
-  /* 首行带 RAY_ADDRESS 前缀（与部署 pushLog 的 CUDA 前缀同式）：连的哪个集群如实可见 */
+  /* The first line carries a RAY_ADDRESS prefix (same style as the CUDA prefix in deploy pushLog) so the target cluster is visible */
   pushTrainLog(task, `${task.rayAddress ? `RAY_ADDRESS=${task.rayAddress} ` : ''}$ ${resolvePython()} ${task.args.join(' ')}`);
   const proc = spawn(resolvePython(), task.args, {
     cwd: taskCwd(),
     env: {
       ...spawnEnv(),
       USE_SWIFT_V5: '1',
-      /* ray 模式指定了集群地址：训练侧 CLI 无 --ray_address 旗标，走 RAY_ADDRESS 注入 */
+      /* ray mode with a cluster address: the training CLI has no --ray_address flag, so it is injected via RAY_ADDRESS */
       ...(task.rayAddress ? { RAY_ADDRESS: task.rayAddress } : {}),
       ...(task.gpus?.length ? { CUDA_VISIBLE_DEVICES: task.gpus.join(',') } : {}),
     },
     stdio: ['ignore', 'pipe', 'pipe'],
   });
   task.proc = proc;
-  /* tqdm 的进度帧用 \r 分隔（同「行」粘多帧），先拆 \r 再拆 \n，日志取全量帧 */
+  /* tqdm progress frames are separated by \r (several frames in one 'line'): split on \r first, then \n; the log keeps all frames */
   const onChunk = (buf: Buffer) =>
     buf
       .toString('utf-8')
@@ -2203,16 +1875,13 @@ function runTrainTask(task: TrainTask): void {
   proc.on('error', (e) => pushTrainLog(task, `[TrainBench] train spawn 失败: ${e}`));
   proc.on('exit', (code) => {
     task.proc = undefined;
-    /*
-     * 退出码先落盘再翻转状态（脚本任务同一约定）：TrainBench 若在这两步之间
-     * 重启，收编/探活读 exit_code 判终态，不依赖本回调跑完。
-     */
+    /* The exit code is persisted before the status flip (same convention as script tasks): if TrainBench restarts between the two steps, adoption/liveness checks read exit_code for the terminal state without depending on this callback completing. */
     try {
       writeFileSync(join(dirname(task.outputDir), 'exit_code'), `${code ?? -1}\n`);
     } catch {
-      /* 落盘失败不影响内存态收尾 */
+      /* Persist failure does not affect in-memory finalization */
     }
-    /* 停止（SIGTERM）触发的退出不算失败 */
+    /* Exit caused by a stop (SIGTERM) is not a failure */
     if (task.status !== 'running') {
       writeTrainLineage(task);
       return;
@@ -2224,60 +1893,49 @@ function runTrainTask(task: TrainTask): void {
       task.status = 'failed';
       pushTrainLog(task, `[TrainBench] 训练失败 (exit ${code ?? -1})`);
     }
-    /* 终态补产出 checkpoint 清单进血缘（续跑依据） */
+    /* On terminal state, appends the produced checkpoint list to the lineage (used for resume) */
     writeTrainLineage(task);
   });
 }
 
-/*
- * 脚本任务执行器：工作空间里的 python 脚本以后台任务形态执行。前处理、
- * 数据分析是长作业，shell 工具的 30 秒同步超时撑不住；这里与训练任务同一
- * 套形态（环形日志、SIGTERM 停止、退出码判终态），agent 写完脚本后用
- * run_script 工具启动、read_script_log 轮询输出。脚本路径钉死在工作空间内
- * ——外部数据根与 swift 源码根是只读面，不从那里执行任何东西。
- */
+/* Script task executor: runs python scripts in the workspace as background tasks. Preprocessing and data analysis are long jobs that exceed the shell tool's 30s synchronous timeout. Same shape as training tasks (ring log, SIGTERM stop, exit code decides the terminal state): the agent launches with run_script and polls output with read_script_log. Script paths are confined to the workspace: external data roots and the swift source root are read-only, and nothing is executed from there. */
 interface ScriptTask {
   id: string;
-  /** 用户改的显示名（重命名）；不设时列表用脚本路径 */
+  /** User display name (rename); when unset the list shows the script path */
   name?: string;
-  /** 工作空间内的脚本路径（相对根形态） */
+  /** Script path inside the workspace (relative to the root) */
   script: string;
-  /** 命令行参数（逐个传给 spawn，不经 shell 拼接，无注入面） */
+  /** Command-line arguments (passed to spawn one by one, not joined through a shell, so there is no injection surface) */
   args: string[];
   status: 'running' | 'done' | 'failed' | 'stopped';
   startedAt: string;
-  /** 最近活动时间（日志/状态转换/重命名刷新，与 startedAt 同构格式）；列表按它倒序，缺省兜底 startedAt */
+  /** Last activity time (refreshed by logs/status changes/renames; same format as startedAt); the list is sorted by it descending, falling back to startedAt */
   updatedAt?: string;
-  /** 环形日志（截尾保留最近 500 行） */
+  /** Ring log (keeps the last 500 lines) */
   log: string[];
   proc?: ChildProcess;
-  /** 发起任务的对话（脚本唤醒归属；页面直接启动的任务不带） */
+  /** Conversation that launched the task (for script wake-up ownership); tasks started directly from the page have none */
   conv?: string;
-  /** 发起任务的模型列（唤醒钉回同一列） */
+  /** Model column that launched the task (wake-up is pinned back to the same column) */
   modelId?: string;
-  /** 发起任务的研究会话（会话里 run_script 时按 conv 反查关联；列表展示名实时查表） */
+  /** Research session that launched the task (run_script inside a session is matched through conv; the list display name is looked up live) */
   researchId?: string;
-  /** 用户在研究详情脚本面板勾的保存标记：脚本列表只显示勾选保存的任务 */
+  /** Save flag ticked by the user in the research detail script panel: the script list shows only ticked tasks */
   saved?: boolean;
-  /** AI 发起脚本时自述的用途（run_script 的 purpose）：概括第一优先级，保存参考面 */
+  /** Purpose stated by the AI when launching the script (run_script's purpose): primary summary text, kept as a reference */
   purpose?: string;
-  /** 收编任务没有子进程句柄，只有记下的 pid */
+  /** Adopted tasks have no subprocess handle, only the recorded pid */
   pid?: number;
 }
 
 const scriptTasks = new Map<string, ScriptTask>();
 
-/*
- * 脚本任务的落盘面（~/.trainbench/scripts/<id>/）：meta.json（TrainBench 独占写）+
- * output.log（逐行追加）+ exit_code（退出回调写）。对齐训练/部署的任务目录
- * 约定，使 TrainBench 重启后能收编：活脚本重建进列表；重启期间结束的脚本把
- * 唤醒补推给发起对话（wakeDelivered 防重复推）。
- */
+/* On-disk layout of script tasks (~/.trainbench/scripts/<id>/): meta.json (written only by TrainBench) + output.log (appended line by line) + exit_code (written by the exit callback). Follows the train/deploy task directory convention so TrainBench can adopt tasks after a restart: live scripts are rebuilt into the list, and scripts that finished during the restart have their wake-up re-pushed to the originating conversation (wakeDelivered prevents duplicates). */
 function scriptTaskDir(id: string): string {
   return join(swiftHome(), 'scripts', id);
 }
 
-/** 唤醒是否已推过（落盘在 meta.wakeDelivered；内存镜像供运行期改写） */
+/** Whether the wake-up has already been pushed (persisted in meta.wakeDelivered; the in-memory copy is for runtime updates) */
 const scriptWakeDelivered = new Map<string, boolean>();
 
 function writeScriptMeta(task: ScriptTask): void {
@@ -2303,7 +1961,7 @@ function writeScriptMeta(task: ScriptTask): void {
   renameSync(tmp, join(dir, 'meta.json'));
 }
 
-/* ===== 长程可靠性共享机制：单实例锁 / 卡位守卫 / 磁盘水位 / 任务历史 ===== */
+/* ===== Long-running reliability shared mechanisms: single-instance lock / GPU slot guard / disk watermark / task history ===== */
 
 function pidAlive(pid: number): boolean {
   try {
@@ -2314,15 +1972,10 @@ function pidAlive(pid: number): boolean {
   }
 }
 
-/*
- * 单实例锁（trainbench.lock 记 pid-启动戳）：wakeup.json / research.json / history.json 都是
- * 单写者文件，双开 TrainBench 会互相覆盖。占用者活着则 fail loudly；同 pid 是
- * vite 同进程内重启（configureServer 重跑），放行。
- */
+/* Single-instance lock (trainbench.lock stores pid + startup stamp): wakeup.json / research.json / history.json are single-writer files that two TrainBench instances would overwrite. Fails loudly when the holder is alive; the same pid means a vite in-process restart (configureServer rerun) and is allowed. */
 function acquireTrainbenchLock(server: { httpServer?: { on: (ev: string, fn: () => void) => void } }): void {
   const lock = join(swiftHome(), 'trainbench.lock');
-  /* 启动戳区分每个启动周期：热重启时旧 httpServer 的 close 回调晚于新锁落盘触发，
-     只比 pid 会把新启动周期的锁误删（删完到下次冷启动前失去互斥） */
+  /* The startup stamp distinguishes launch cycles: on hot restart the old httpServer's close callback fires after the new lock is written, so comparing pid alone would delete the new cycle's lock (losing mutual exclusion until the next cold start) */
   const bootToken = `${process.pid}-${Date.now()}`;
   try {
     const prev = Number(readFileSync(lock, 'utf-8').trim().split('-')[0]);
@@ -2340,32 +1993,26 @@ function acquireTrainbenchLock(server: { httpServer?: { on: (ev: string, fn: () 
     try {
       if (readFileSync(lock, 'utf-8').trim() === bootToken) rmSync(lock);
     } catch {
-      /* 锁文件已被后来者接管：不动 */
+      /* Lock file already taken over by a newer holder: leave it */
     }
   });
 }
 
-/*
- * 编排页常驻会话：一 workflow key 一个常驻 python -m swift.dev.webui.session
- * 子进程（stdin JSONL 命令 / stdout [workflow] {json} 事件）。模型、数据集、
- * 采样器、iterator 全部留在会话进程里；再次点击只发 run 命令，不再 spawn、
- * 不再重建资源。DELETE 只停止本次图调用（会话与常驻资源保留）；POST
- * release 才终止 source 并关闭资源。浏览器断连不释放。
- */
+/* Orchestration page resident session: one resident python -m swift.dev.webui.session subprocess per workflow key (stdin JSONL commands / stdout [workflow] {json} events). Model, datasets, sampler and iterator all stay in the session process; further clicks only send a run command, with no respawn or resource rebuild. DELETE only stops the current graph call (session and resident resources are kept); POST release terminates the source and closes resources. Browser disconnect does not release. */
 interface WorkflowSession {
   id: string;
-  /** 画布工作流 key（草稿 id）：同 key 复用同一常驻会话 */
+  /** Canvas workflow key (draft id): the same key reuses the same resident session */
   key: string;
-  /** 会话目录（workspaceRoot 下）：graph.json 副本 + log.txt */
+  /** Session directory (under workspaceRoot): graph.json copy + log.txt */
   dir: string;
-  /** 会话进程上报的状态机（session.py 的 STATES） */
+  /** State machine reported by the session process (STATES in session.py) */
   state: string;
   startedAt: string;
-  /** stdout 原始行（事件 + 命令回执），环形有界 */
+  /** Raw stdout lines (events + command replies), ring-bounded */
   log: string[];
-  /** 解析出的 [workflow] JSON 事件，环形有界 */
+  /** Parsed [workflow] JSON events, ring-bounded */
   events: any[];
-  /** node 事件推进的节点状态（真实调用前后驱动，非日志猜测） */
+  /** Node state advanced by node events (driven around real calls, not inferred from logs) */
   nodesDone: string[];
   nodesRunning: string[];
   nodesFailed: string[];
@@ -2373,21 +2020,19 @@ interface WorkflowSession {
   activeEdges: string[];
   usedEdges: string[];
   requestId?: string;
-  /** 本次终态独立保存，不能被日志事件环淘汰 */
+  /** The final state of this run is stored separately so the log ring cannot evict it */
   runEnd?: any;
   proc?: ChildProcess;
-  /** 命令序号：request_id 去重的来源 */
+  /** Command sequence number: source of request_id dedup */
   seq: number;
   lastRun?: { target?: string; mode: string };
-  /** 进程 spawn 的时刻（ms）：预热空闲回收（WORKFLOW_PREWARM_IDLE_MS）的计时起点 */
+  /** Process spawn time (ms): timer origin for prewarm idle reclaim (WORKFLOW_PREWARM_IDLE_MS) */
   createdAtMs: number;
-  /** 最近一次提交生效的资源声明（本机选卡 / 集群地址+卡数）：页面回到实验时回填资源页 */
+  /** Most recently committed resource declaration (local GPU picks / cluster address + GPU count): backfills the resource page when returning to the experiment */
   resource?: any;
 }
 
-/* 会话注册表刻意只在内存：TrainBench 重启 = 所有编排运行终止、子进程随之退出、
- * GPU 释放（与任务页停止同语义，用户裁决）。浏览器刷新不在此列——页面
- * 重挂时经 restoreSession 按 key 接回在途运行。不做落盘重接管。 */
+/* The session registry is memory-only by design: a TrainBench restart terminates all orchestration runs, their child processes exit and GPUs are released (same semantics as stopping on the task page, user ruling). Browser refresh is not included: on page remount restoreSession reconnects in-flight runs by key. No disk-backed re-adoption. */
 const workflowSessions = new Map<string, WorkflowSession>(); // id -> session
 const workflowKeys = new Map<string, string>(); // key -> session id
 
@@ -2414,14 +2059,14 @@ function workflowSessionAlive(s: WorkflowSession): boolean {
 
   const WORKFLOW_EVENT_LIMIT = 500;
 
-  /* stdout 一行：[workflow] {json} 是事件/回执，其余为噪声只进日志环 */
+  /* One stdout line: [workflow] {json} is an event/reply; anything else is noise and only enters the log ring */
   function handleSessionLine(session: WorkflowSession, line: string): void {
     session.log.push(line);
     if (session.log.length > 500) session.log.splice(0, session.log.length - 500);
     try {
       appendFileSync(join(session.dir, 'log.txt'), `${line}\n`, 'utf-8');
     } catch {
-      /* 盘上副本尽力而为；内存环形仍是主路径 */
+      /* On-disk copy is best effort; the in-memory ring buffer remains the primary path */
     }
     if (!line.startsWith('[workflow] ')) return;
     let ev: any;
@@ -2462,12 +2107,12 @@ function workflowSessionAlive(s: WorkflowSession): boolean {
       session.nodesRunning = [];
     } else if (ev.event === 'reply' && ev.op === 'run'
                && ev.request_id === session.requestId && !ev.ok && !session.runEnd) {
-      // 被拒绝的 run 没有 run_begin/run_end，也必须有可观察的终态。
+      // A rejected run has no run_begin/run_end but still needs an observable final state.
       session.runEnd = { ...ev, event: 'run_end', state: 'failed' };
       session.nodesRunning = [];
       session.state = 'failed';
     }
-    // 节点/边的状态不是会话状态；冷启动 idle 也不能结束已排队的请求。
+    // Node/edge state is not session state; idle after a cold start must not end a queued request.
     if (['run_begin', 'run_end', 'stop', 'release_begin', 'release_end', 'session_exit',
          'pause', 'resume', 'paused', 'resumed'].includes(ev.event)
         || (ev.event === 'session' && session.state !== 'queued' && !session.requestId)) {
@@ -2475,7 +2120,7 @@ function workflowSessionAlive(s: WorkflowSession): boolean {
     }
   }
 
-  /* 发一条 stdin 命令；request_id 由序号生成，session 侧去重 */
+  /* Send one stdin command; request_id is derived from the sequence number and deduped by the session side */
   function sendSessionCommand(session: WorkflowSession, cmd: Record<string, unknown>): string | null {
     const proc = session.proc;
     if (!proc || !proc.stdin || proc.exitCode !== null || proc.killed) return null;
@@ -2491,7 +2136,7 @@ function workflowSessionAlive(s: WorkflowSession): boolean {
     return requestId;
   }
 
-/** 卡位占用登记：running/starting 任务的选卡 → 占用者（id + 类型）。 */
+/** GPU slot occupancy registry: GPU picks of running/starting tasks -> occupant (id + type). */
 function gpuOccupants(): Map<number, { id: string; kind: string }> {
   const occ = new Map<number, { id: string; kind: string }>();
   const add = (gpus: number[] | undefined, id: string, kind: string, busy: boolean) => {
@@ -2515,27 +2160,19 @@ function gpuOccupants(): Map<number, { id: string; kind: string }> {
   return occ;
 }
 
-/*
- * 只 spawn 过、从未收到 run 的存活会话：除了声明的卡什么都不持有，可以随时释放。
- * 'queued' = 一次 run 提交正持有会话；'releasing' = 已在退出。运行过的会话不在
- * 此列（资源常驻是设计：同 key 复用、显式 release）。
- */
+/* Sessions that were only spawned and never received a run hold nothing but their declared GPUs and can be released at any time. 'queued' = a run submission holds the session; 'releasing' = already exiting. Sessions that have run are not listed here (resident resources by design: same-key reuse, explicit release). */
 function isIdlePrewarm(s: WorkflowSession): boolean {
   return workflowSessionAlive(s) && !s.lastRun && s.state !== 'queued' && s.state !== 'releasing';
 }
 
-/** 释放一个预热会话并记一行日志；同 key 再点运行会经 ensureSession 重新冷启动。 */
+/** Release a prewarmed session and log one line; clicking run again on the same key cold-starts via ensureSession. */
 function releasePrewarm(s: WorkflowSession, reason: string): void {
   sendSessionCommand(s, { op: 'release' });
   s.state = 'released';
   handleSessionLine(s, `[TrainBench] 预热会话 ${s.id} ${reason}，已释放`);
 }
 
-/*
- * 自动让位：申请的卡上有从未运行过的预热会话时直接释放它，而不是 409 拒绝——
- * 预热只是为了省一次冷启动，不该挡住同卡上真正的作业。释放后它不再计入占用
- * （workflowSessionAlive 为 false），下面的冲突判定自然放行。
- */
+/* Auto-yield: if a requested GPU hosts a prewarmed session that never ran, release it instead of returning 409 - prewarm only saves a cold start and must not block a real job on the same GPU. After release it no longer counts as occupied (workflowSessionAlive is false), so the conflict check below passes. */
 function releaseIdlePrewarmsOn(gpus: number[]): void {
   for (const s of workflowSessions.values()) {
     if (!isIdlePrewarm(s)) continue;
@@ -2544,11 +2181,7 @@ function releaseIdlePrewarmsOn(gpus: number[]): void {
   }
 }
 
-/*
- * 卡位冲突守卫：冲突返回可行动的错误文案（创建路由以 409 拒绝），无冲突返回
- * null。训练/评测/导出/部署/编排会话共用——资源撞车的自愈是模型最贵的负担，
- * 在提交时挡下（换卡 / 等待 / 停占用任务三个出口都写进文案）。
- */
+/* GPU slot conflict guard: returns an actionable error message on conflict (the create route rejects with 409), null otherwise. Shared by training/eval/export/deploy/orchestration sessions - resource collisions are the most expensive self-healing burden for the model, so block them at submit time (the message lists all three exits: switch GPU / wait / stop the occupying task). */
 function gpuConflictError(gpus: number[] | undefined): string | null {
   if (!gpus?.length) return null;
   releaseIdlePrewarmsOn(gpus);
@@ -2562,7 +2195,7 @@ function gpuConflictError(gpus: number[] | undefined): string | null {
   return hits.length ? `所选显卡已被占用：${hits.join('、')}。换卡、等它结束，或先停止占用任务再提交。` : null;
 }
 
-/** swiftHome 所在文件系统的可用空间（GB）；不可探测返回 null（守卫跳过不挡路）。 */
+/** Free space (GB) on the filesystem holding swiftHome; null when unprobeable (guard skipped, not blocking). */
 function diskFreeGB(): number | null {
   try {
     const st = statfsSync(swiftHome());
@@ -2572,19 +2205,13 @@ function diskFreeGB(): number | null {
   }
 }
 
-/** 磁盘水位守卫：训练/导出/编排这类会写大量 checkpoint 的作业在提交时挡下。 */
+/** Disk watermark guard: blocks jobs that write many checkpoints (training/export/orchestration) at submit time. */
 function diskGuardError(minGB = 2): string | null {
   const free = diskFreeGB();
   return free !== null && free < minGB ? `磁盘可用空间仅 ${free.toFixed(1)}GB（要求 ≥ ${minGB}GB）——先清理旧 checkpoint（prune_checkpoints）再提交。` : null;
 }
 
-/*
- * 任务历史索引（history.json）：五类任务表都是内存 Map，收编只救活任务；
- * 终态快照进此索引，重启后历史列表不空、eval/export 任务也可追溯。单写者
- * = TrainBench，截尾 300 条。快照不带 log/metrics（train 的从 output.log 尾部与
- * metrics.jsonl 恢复，script 同理），其余字段保留（eval 的 report、export 的
- * artifacts、deploy 的 endpoint）。
- */
+/* Task history index (history.json): the five task tables are in-memory Maps and adoption only revives live tasks; final-state snapshots go into this index so the history list is not empty after restart and eval/export tasks stay traceable. Single writer = TrainBench, capped at 300 entries. Snapshots omit log/metrics (train recovers them from the output.log tail and metrics.jsonl, script likewise); other fields are kept (eval report, export artifacts, deploy endpoint). */
 interface HistoryEntry {
   kind: 'train' | 'eval' | 'export' | 'deploy' | 'script';
   endedAt: string;
@@ -2607,7 +2234,7 @@ function recordHistory(kind: HistoryEntry['kind'], snapshot: Record<string, unkn
         return [];
       }
     })();
-    /* 同任务同类型的旧条目先移除：停止路径（DELETE）与退出回调都会各记一次 */
+    /* Remove the old entry with the same task id and type first: the stop path (DELETE) and the exit callback each record once */
     const deduped = entries.filter((e) => !(e.kind === kind && e.snapshot.id === snapshot.id));
     deduped.unshift({ kind, endedAt: new Date().toISOString().slice(0, 19).replace('T', ' '), snapshot });
     const capped = deduped.slice(0, HISTORY_CAP);
@@ -2615,14 +2242,11 @@ function recordHistory(kind: HistoryEntry['kind'], snapshot: Record<string, unkn
     writeFileSync(tmp, JSON.stringify(capped));
     renameSync(tmp, historyFile());
   } catch {
-    /* 历史写失败不影响任务本体 */
+    /* History write failure does not affect the task itself */
   }
 }
 
-/*
- * 保存标记切换（研究详情脚本面板勾选）：meta 与 history 快照同步写——终态
- * 任务的重启恢复走 history 回放，只改内存+meta 会让保存标记重启即丢。
- */
+/* Saved-flag toggle (script panel checkbox on the research detail page): write meta and the history snapshot together - restart recovery of final-state tasks replays history, so changing only memory + meta would lose the saved flag on restart. */
 function updateScriptSaved(id: string, saved: boolean): void {
   const task = scriptTasks.get(id);
   if (!task) return;
@@ -2640,28 +2264,16 @@ function updateScriptSaved(id: string, saved: boolean): void {
     const hit = entries.find((e) => e.kind === 'script' && e.snapshot.id === id);
     if (!hit) return;
     hit.snapshot = { ...hit.snapshot, saved: saved || undefined };
-    /* JSON.stringify 丢 undefined 键 = 从快照摘除；原子写同 recordHistory */
+    /* JSON.stringify drops undefined keys = removal from the snapshot; atomic write same as recordHistory */
     const tmp = `${historyFile()}.tmp`;
     writeFileSync(tmp, JSON.stringify(entries));
     renameSync(tmp, historyFile());
   } catch {
-    /* 历史写失败不影响内存态 */
+    /* History write failure does not affect the in-memory state */
   }
 }
 
-/*
- * 未保存脚本条目的时限清理（保存 = 免于清理）：终态后超过 SCRIPT_TTL_DAYS
- * 仍未勾选保存的脚本任务，连同任务目录（output.log 等执行残留）与工作区
- * 里的脚本源文件一起清掉——一次性胶水脚本不值得永久留档。源文件以脚本
- * 路径为粒度判定（同一路径可能被多个任务引用，重跑会建新任务）：仅当它
- * 的全部引用任务都已过期未保存——history 保留条目与内存活任务（running
- * 收编恢复等不落 history 的形态）都不再引用——才动手；删前走与 POST
- * /api/scripts 相同的守卫（confineWorkspace + 物理路径校验），只可能删到
- * 工作区内真实存在的文件。勾选保存（saved）的任务与其脚本永久保留；
- * running 条目豁免（收编后终态会重新登记刷新时限）；sh 这类不可勾选的
- * 任务形态天然到期即清。endedAt 由 toISOString() 生成（UTC），解析补
- * 'Z' 对齐；缺字段或解析失败一律保守跳过。
- */
+/* TTL cleanup of unsaved script entries (saved = exempt): script tasks still unsaved SCRIPT_TTL_DAYS after their final state are deleted together with their task directory (output.log and other run leftovers) and the workspace source file - one-off glue scripts are not worth keeping forever. Source files are judged per script path (one path may be referenced by several tasks; reruns create new tasks): delete only when every referencing task has expired unsaved and nothing references it anymore (neither retained history entries nor in-memory live tasks such as adopted running tasks that are not in history). The same guards as POST /api/scripts apply (confineWorkspace + physical path checks), so only real files inside the workspace can be removed. Saved tasks and their scripts are kept forever; running entries are exempt (the TTL refreshes when the final state is re-registered after adoption); non-savable forms such as sh expire naturally. endedAt comes from toISOString() (UTC); parsing appends 'Z'. Missing fields or parse failures are conservatively skipped. */
 const SCRIPT_TTL_DAYS = 7;
 const SCRIPT_TTL_MS = SCRIPT_TTL_DAYS * 24 * 60 * 60 * 1000;
 
@@ -2674,8 +2286,8 @@ function pruneScriptHistory(): void {
     return;
   }
   const cutoff = Date.now() - SCRIPT_TTL_MS;
-  const stale = new Map<string, string>(); // id -> 引用的脚本相对路径（异常数据可为空）
-  const keptScripts = new Set<string>(); // 仍被保留条目引用的脚本路径
+  const stale = new Map<string, string>(); // taskId -> referenced script relative path (may be null on bad data)
+  const keptScripts = new Set<string>(); // Script paths still referenced by retained entries
   const kept = entries.filter((e) => {
     if (e.kind !== 'script') return true;
     const id = typeof e.snapshot.id === 'string' ? e.snapshot.id : '';
@@ -2694,10 +2306,9 @@ function pruneScriptHistory(): void {
     return false;
   });
   if (!stale.size) return;
-  /* 引用面并上内存活任务：running/收编恢复的任务不一定有 history 条目
-   * （recordHistory 只在终态与收编时写），漏了会删掉正在被引用的脚本 */
+  /* Include in-memory live tasks in the reference set: running/adopted tasks may have no history entry (recordHistory writes only at final state and adoption); missing them would delete a script still in use */
   for (const t of scriptTasks.values()) if (t.script) keptScripts.add(t.script);
-  /* 过期任务引用、且再无任何活引用的脚本源文件：随档案一起删 */
+  /* Script source files referenced only by expired tasks, with no live references left: deleted with the archive */
   for (const script of new Set(stale.values())) {
     if (!script || keptScripts.has(script)) continue;
     try {
@@ -2706,14 +2317,14 @@ function pruneScriptHistory(): void {
         rmSync(abs, { force: true });
       }
     } catch {
-      /* 源文件删除失败不阻塞档案清理 */
+      /* Source file deletion failure does not block archive cleanup */
     }
   }
   for (const id of stale.keys()) {
     try {
       rmSync(scriptTaskDir(id), { recursive: true, force: true });
     } catch {
-      /* 目录清理失败不阻塞索引清理 */
+      /* Directory cleanup failure does not block index cleanup */
     }
     scriptTasks.delete(id);
   }
@@ -2722,17 +2333,11 @@ function pruneScriptHistory(): void {
     writeFileSync(tmp, JSON.stringify(kept));
     renameSync(tmp, historyFile());
   } catch {
-    /* 历史写失败不影响目录清理 */
+    /* History write failure does not affect directory cleanup */
   }
 }
 
-/*
- * 脚本概括：读脚本文件头部的注释块（# / // 注释、docstring 首行）拼一句话
- * ——脚本作者（对话里的 agent 或用户）写在文件头的说明就是「这脚本干嘛」
- * 的最佳描述，供研究详情脚本面板给用户参考是否保存。确定性提取零成本；
- * 无注释回落参数清单，再无则 undefined（前端显示占位）。进程内缓存：头部
- * 不随运行变化，GET 列表高频轮询不重复读文件；重启后重新计算。
- */
+/* Script summary: one sentence from the leading comment block of the script file (# / // comments, first docstring line) - what the author (agent or user) wrote at the top is the best description of what the script does, shown in the research script panel to help decide whether to save. Deterministic extraction at zero cost; falls back to the parameter list, then undefined (frontend shows a placeholder). In-process cache: the header never changes across runs, so the polled GET list does not reread the file; recomputed on restart. */
 const scriptSummaryCache = new Map<string, string | undefined>();
 function scriptSummary(t: ScriptTask): string | undefined {
   const cached = scriptSummaryCache.get(t.id);
@@ -2744,7 +2349,7 @@ function scriptSummary(t: ScriptTask): string | undefined {
       const parts: string[] = [];
       const add = (text: string): void => {
         const v = text.trim();
-        /* jsdoc 骨架行（/**、*、收尾斜杠星）剥不出内容，不当作概括素材 */
+        /* JSDoc skeleton lines (open marker, asterisks, close marker) carry no content and are skipped */
         if (v && !/^[*/]+$/.test(v) && !/coding[:=]/i.test(v) && parts.length < 5) parts.push(v);
       };
       for (const raw of readFileSync(abs, 'utf-8').split('\n').slice(0, 24)) {
@@ -2764,11 +2369,11 @@ function scriptSummary(t: ScriptTask): string | undefined {
           add(l.replace(/^['"]{3}\s*/, '').replace(/^(?:\/\*)\s*/, '').replace(/\*\/\s*$/, '').replace(/['"]{3}\s*$/, ''));
           continue;
         }
-        break; /* 第一条普通代码行：头注释区结束 */
+        break; /* First regular code line: end of the header comment block */
       }
       if (parts.length) out = parts.join('；').slice(0, 160);
     } catch {
-      /* 读不到（已删/越界）：留空走参数兜底 */
+      /* Unreadable (deleted/out of bounds): leave empty and fall back to params */
     }
   }
   if (!out && t.args.length) out = `参数：${t.args.join(' ')}`.slice(0, 160);
@@ -2776,7 +2381,7 @@ function scriptSummary(t: ScriptTask): string | undefined {
   return out;
 }
 
-/** 任务目录里 output.log 的尾部（重启恢复日志缓冲用；无文件返回空） */
+/** Tail of output.log in the task directory (restores the log buffer after restart; empty when the file is missing) */
 function readTaskLogTail(dir: string, cap = 500): string[] {
   try {
     const lines = readFileSync(join(dir, 'output.log'), 'utf-8').split('\n').filter(Boolean);
@@ -2820,10 +2425,7 @@ function loadHistory(): void {
   }
 }
 
-/*
- * swift/twinkle 版本探测（进 lineage）：一次 spawnSync 探测后进程内缓存。
- * 远端任务在别的机器上跑，版本只记本机 driver 侧——诚实记录「谁在驱动」。
- */
+/* swift/twinkle version detection (into lineage): one spawnSync probe, cached in-process. Remote tasks run on other machines, so only the local driver side is recorded - an honest record of who is driving. */
 let stackVersionCache: { swift?: string; twinkle?: string } | undefined;
 
 function probeStackVersions(): { swift?: string; twinkle?: string } {
@@ -2840,21 +2442,15 @@ function probeStackVersions(): { swift?: string; twinkle?: string } {
       if (m) out[m[1] as 'swift' | 'twinkle'] = m[2];
     }
   } catch {
-    /* 探测失败：lineage 不带版本，不影响任务 */
+    /* Probe failed: lineage has no version; does not affect the task */
   }
   stackVersionCache = out;
   return out;
 }
 
-/* ===== 对话历史服务端落盘（/api/convs；展览模式走下方内存态，不落运行机器） ===== */
+/* ===== Conversation history server-side persistence (/api/convs; demo mode uses the in-memory store below, never written to the host machine) ===== */
 
-/*
- * 展览模式的对话内存态：回合照常执行、刷新/重连对账照常可用，但对话只活
- * 在 TrainBench 进程内存——重启即清、不写机器侧文件。多用户的对话不混进同一份
- * 共享面：会话列表仍被 GET /api/convs 的 403 挡住（互不可见），单会话要拿
- * 到具体 conv id 才能读回自己的桶。展览机长期运行的内存占用由 DELETE 清理
- * 与对话量级（演示场景）共同兜底。
- */
+/* In-memory conversation store for demo mode: turns run and refresh/reconnect reconciliation works as usual, but conversations live only in TrainBench process memory - cleared on restart, no host-side files. Conversations of multiple users are not mixed into one shared surface: the conversation list is still blocked by the 403 of GET /api/convs (mutually invisible), and a specific conv id is required to read back one's own bucket. Long-running demo machines are bounded by DELETE cleanup plus demo-scale conversation volume. */
 const expoConvStore: { chats: unknown[]; turns: Record<string, Record<string, unknown>> } = {
   chats: [],
   turns: {},
@@ -2864,14 +2460,9 @@ function convsFile(): string {
   return join(swiftHome(), 'convs.json');
 }
 
-/**
- * 读失败返回 null（区别于「空库」）：坏文件下当空库跑 appendTurn/PUT 会把
- * 整库替换成单回合的桶——调用方必须显式处理 null（放弃回合 / 拒写 PUT）。
- * 文件不存在不算坏：全新环境还没有对话，按空库起步（否则第一次回合提交
- * 永远被放弃，convs.json 永远建不起来，无法自愈）。
- */
+/** Returns null on read failure (distinct from an empty store): on a bad file, running appendTurn/PUT as if empty would replace the whole store with a single-turn bucket - callers must handle null explicitly (abandon the turn / reject the PUT). A missing file is not bad: a fresh environment has no conversations yet and starts empty (otherwise the first turn would always be abandoned and convs.json could never be created). */
 function readConvs(): { chats: unknown[]; turns: Record<string, Record<string, unknown>> } | null {
-  /* 展览模式：读内存态（永不 null——内存 store 无坏文件形态） */
+  /* Demo mode: read the in-memory store (never null - the memory store has no bad-file form) */
   if (launchMode() === 'expo') return expoConvStore;
   try {
     const raw = JSON.parse(readFileSync(convsFile(), 'utf-8'));
@@ -2886,7 +2477,7 @@ function readConvs(): { chats: unknown[]; turns: Record<string, Record<string, u
 }
 
 function writeConvs(chats: unknown, turns: unknown): void {
-  /* 展览模式：写内存态（回合引擎/handler 全部经此收口，文件零接触） */
+  /* Demo mode: write the in-memory store (all turn engine/handler writes funnel here, zero file access) */
   if (launchMode() === 'expo') {
     expoConvStore.chats = Array.isArray(chats) ? chats : [];
     expoConvStore.turns = (turns ?? {}) as Record<string, Record<string, unknown>>;
@@ -2897,14 +2488,7 @@ function writeConvs(chats: unknown, turns: unknown): void {
   renameSync(tmp, convsFile());
 }
 
-/*
- * 会话唤醒队列：脚本终态事件推给发起它的对话（run_script 登记 conv），
- * 对话页 2s 一拍取走（take=1 消费即删）。与研究 events 队列同语义——消费
- * 即删、无需展示历史（事件文本本身进对话消息流，可审计）。
- *
- * 队列落盘（wakeup.json）：TrainBench 重启（含部署重启）不清空待消费事件，否则
- * 每次部署都在斩断在飞的研究接力。单写者=TrainBench，tmp+rename 原子写。
- */
+/* Session wakeup queue: script final-state events are pushed to the originating conversation (run_script registers the conv) and consumed by the conversation page every 2s (take=1, consumed = removed). Same semantics as the research events queue - consume = delete, no display history needed (the event text itself enters the conversation message stream and is auditable). The queue is persisted (wakeup.json): a TrainBench restart (including deploy restart) must not drop pending events, or every deploy would cut off in-flight research relays. Single writer = TrainBench, tmp+rename atomic write. */
 const convEvents = new Map<string, { text: string; modelId?: string }[]>();
 
 function wakeupFile(): string {
@@ -2924,7 +2508,7 @@ function saveWakeup(): void {
     const raw = JSON.parse(readFileSync(wakeupFile(), 'utf-8')) as [string, { text: string; modelId?: string }[]][];
     for (const [conv, queue] of Array.isArray(raw) ? raw : []) convEvents.set(conv, queue);
   } catch {
-    /* 无文件或坏文件：空队列起步 */
+    /* Missing or corrupt file: start from an empty queue */
   }
 })();
 
@@ -2936,10 +2520,10 @@ function pushConvEvent(conv: string, ev: { text: string; modelId?: string }): vo
   saveWakeup();
 }
 
-/* 脚本到达终态：向发起对话推一条带日志尾部的事件（详情由模型自己 read_script_log） */
+/* Script reached a final state: push an event with the log tail to the originating conversation (details via the model's own read_script_log) */
 function notifyScriptWake(task: ScriptTask, status: 'done' | 'failed' | 'lost'): void {
   if (!task.conv) return;
-  /* 脚本输出在 output.log（OS 直写），内存 log 只承载系统行——尾 5 行以文件为准 */
+  /* Script output goes to output.log (written directly by the OS); the in-memory log only holds system lines - the last 5 lines come from the file */
   const tail = readScriptLogTail(task.id).slice(-5).join('\n');
   const outcome =
     status === 'done' ? '已完成' : status === 'failed' ? '失败（exit 非零）' : '在 TrainBench 重启期间结束（退出码未知）';
@@ -2951,16 +2535,12 @@ function notifyScriptWake(task: ScriptTask, status: 'done' | 'failed' | 'lost'):
 }
 
 function pushScriptLog(task: ScriptTask, line: string): void {
-  /* 落盘日志：重启收编后 read_script_log 仍可读 */
+  /* Persisted log: read_script_log still works after restart adoption */
   task.updatedAt = touchStamp();
   pushTaskLog(task, line, (l) => appendFileSync(join(scriptTaskDir(task.id), 'output.log'), `${l}\n`));
 }
 
-/*
- * 按扩展名分派解释器：python 走 -u 无缓冲（日志实时），shell/node 族各回
- * 各家，其余后缀直接执行——交给 shebang 与执行位（失败原因进 output.log）。
- * 新建页的命令预览按同一分派复刻，两边展示形态一致。
- */
+/* Dispatch the interpreter by extension: python with -u (unbuffered, real-time logs), shell/node each to their own, other suffixes executed directly - left to the shebang and the executable bit (failure reasons go to output.log). The command preview on the create page mirrors the same dispatch so both displays match. */
 function scriptCommand(abs: string): { cmd: string; args: string[] } {
   const ext = extname(abs).toLowerCase();
   if (ext === '.sh' || ext === '.bash') return { cmd: 'bash', args: [abs] };
@@ -2971,14 +2551,9 @@ function scriptCommand(abs: string): { cmd: string; args: string[] } {
 
 function runScriptTask(task: ScriptTask, abs: string): void {
   task.status = 'running';
-  /* 先落 meta 建出任务目录：output.log 与首行命令行日志都依赖它存在 */
+  /* Write meta first to create the task directory: output.log and the first command-line log both depend on it existing */
   writeScriptMeta(task);
-  /*
-   * stdout/stderr 直写 output.log（-u 逐行实时）：脚本与 TrainBench 进程解耦，
-   * 没有「pipe 读端必须活着」的约束——TrainBench 重启/崩溃后脚本继续跑、输出
-   * 继续落盘（收编恢复后日志也持续增长），块缓冲滞留与 EPIPE 中断两个
-   * 问题同时消失。
-   */
+  /* stdout/stderr write directly to output.log (-u, real-time per line): the script is decoupled from the TrainBench process with no 'pipe reader must be alive' constraint - after a TrainBench restart/crash the script keeps running and output keeps landing on disk (the log keeps growing after adoption), eliminating both block-buffer stalls and EPIPE interruptions. */
   const out = openSync(join(scriptTaskDir(task.id), 'output.log'), 'a');
   const { cmd, args: interpreterArgs } = scriptCommand(abs);
   const proc = spawn(cmd, [...interpreterArgs, ...task.args], {
@@ -2986,16 +2561,16 @@ function runScriptTask(task: ScriptTask, abs: string): void {
     env: spawnEnv(),
     stdio: ['ignore', out, out],
   });
-  closeSync(out); /* 子进程已持有复制出的 fd，父进程这份即可关闭 */
+  closeSync(out); /* The child already holds the duplicated fd; the parent copy can be closed */
   task.proc = proc;
   task.pid = proc.pid;
-  /* 二写补 pid（首写建目录时 spawn 还没回来）：收编探活与唤醒钉列都依赖它 */
+  /* Second write adds pid (spawn had not returned at the directory-creating first write): adoption liveness checks and the wakeup pin column both depend on it */
   writeScriptMeta(task);
   pushScriptLog(task, `$ ${[cmd, ...interpreterArgs.filter((a) => a !== abs)].join(' ')} ${task.script}${task.args.length ? ` ${task.args.join(' ')}` : ''}`);
   proc.on('error', (e) => pushScriptLog(task, `[TrainBench] script spawn 失败: ${e}`));
   proc.on('exit', (code) => {
     task.proc = undefined;
-    /* 停止（SIGTERM）触发的退出不算失败 */
+    /* An exit triggered by stop (SIGTERM) is not a failure */
     if (task.status !== 'running') {
       writeScriptMeta(task);
       const { proc: _p, ...earlySnapshot } = task;
@@ -3009,11 +2584,11 @@ function runScriptTask(task: ScriptTask, abs: string): void {
       task.status = 'failed';
       pushScriptLog(task, `[TrainBench] 脚本失败 (exit ${code ?? -1})`);
     }
-    /* 退出码先落盘再推唤醒：两步之间宕机由收编补推（wakeDelivered 仍 false） */
+    /* Persist the exit code before pushing the wakeup: if a crash happens between the two steps, adoption re-pushes (wakeDelivered is still false) */
     try {
       writeFileSync(join(scriptTaskDir(task.id), 'exit_code'), String(code ?? -1));
     } catch {
-      /* 不可写时唤醒照推，重启后只能以 lost 形态归因 */
+      /* Unwritable: the wakeup is still pushed; after a restart it can only be attributed as lost */
     }
     notifyScriptWake(task, code === 0 ? 'done' : 'failed');
     writeScriptMeta(task);
@@ -3026,17 +2601,12 @@ function publicScriptTask(t: ScriptTask) {
   return publicOf(t);
 }
 
-/*
- * 脚本孤儿收编（对齐训练/部署收编）：活脚本按 meta 里的 pid 重建进列表
- * （日志从 output.log 尾部恢复）；重启期间结束的脚本按 exit_code（有则
- * done/failed、无则 failed-lost）收尾，未送达的唤醒补推给发起对话。
- * 已送达终态的任务不重建——留在盘上作历史，列表不无限膨胀。
- */
+/* Script orphan adoption (aligned with training/deploy adoption): live scripts are rebuilt into the list from the pid in meta (log restored from the output.log tail); scripts that ended during the restart are finalized by exit_code (done/failed if present, failed-lost otherwise), and undelivered wakeups are re-pushed to the originating conversation. Tasks whose final state was already delivered are not rebuilt - they stay on disk as history so the list does not grow unboundedly. */
 function readScriptLogTail(id: string): string[] {
   try {
     const lines = readFileSync(join(scriptTaskDir(id), 'output.log'), 'utf-8')
       .split('\n')
-      /* 脚本也可能打 tqdm 进度帧（\r 分隔），与内存日志同款拆法 */
+      /* Scripts may emit tqdm progress frames too (\r-separated); split them the same way as the in-memory log */
       .flatMap((l) => l.split('\r'))
       .filter(Boolean);
     return lines.slice(-500);
@@ -3054,7 +2624,7 @@ function adoptOrphanScriptTasks(): void {
     try {
       meta = JSON.parse(readFileSync(join(root, entry.name, 'meta.json'), 'utf-8')) as Record<string, unknown>;
     } catch {
-      continue; /* 坏 meta：认不出归属，跳过 */
+      continue; /* Bad meta: owner cannot be identified, skip */
     }
     const id = typeof meta.id === 'string' ? meta.id : entry.name;
     if (scriptTasks.has(id)) continue;
@@ -3076,7 +2646,7 @@ function adoptOrphanScriptTasks(): void {
       exitCode = Number(readFileSync(join(root, entry.name, 'exit_code'), 'utf-8').trim());
       if (!Number.isFinite(exitCode)) exitCode = undefined;
     } catch {
-      /* 无 exit_code 文件 */
+      /* No exit_code file */
     }
     const task: ScriptTask = {
       id,
@@ -3096,18 +2666,18 @@ function adoptOrphanScriptTasks(): void {
     if (status === 'running' && alive) {
       const adopted = '[TrainBench] 脚本在 TrainBench 重启后仍在运行，已重新纳入管理';
       task.log.unshift(adopted);
-      /* 提示行同步追加进文件：GET log 以文件为准（脚本输出由 OS 直写），只进内存看不见 */
+      /* The hint line is also appended to the file: GET log reads the file (script output is written by the OS), so memory-only would be invisible */
       try {
         appendFileSync(join(root, entry.name, 'output.log'), `${adopted}\n`);
       } catch {
-        /* 文件缺失不影响内存态 */
+        /* Missing file does not affect the in-memory state */
       }
-      /* 收编即 TrainBench 最近一次纳管（收编任务没有 stdout 句柄，此后只有终态再戳） */
+      /* Adoption is the latest TrainBench takeover (adopted tasks have no stdout handle; only a final state touches them again) */
       task.updatedAt = touchStamp();
       scriptTasks.set(id, task);
       continue;
     }
-    /* running 但进程不在：TrainBench 停机期间结束。有 exit_code 用它，无则 lost。 */
+    /* running but no process: ended while TrainBench was down. Use exit_code if present, otherwise lost. */
     const finalStatus =
       status === 'running' ? (exitCode === 0 ? 'done' : 'failed') : (['done', 'failed', 'stopped'].includes(status) ? (status as ScriptTask['status']) : 'failed');
     task.status = finalStatus;
@@ -3122,61 +2692,52 @@ function adoptOrphanScriptTasks(): void {
       const { proc: _p, ...adoptedSnapshot } = task;
       recordHistory('script', adoptedSnapshot as Record<string, unknown>);
     }
-    /* 终态且已送达：不重建（历史留在盘上） */
+    /* Terminal and already delivered: do not rebuild (history stays on disk) */
   }
 }
 
-/*
- * ============ Research：研究会话与看护 ============
- *
- * 一个研究会话 = 主模型经访谈收敛出「量化达标标准」后的一段自动迭代循环：
- * 训练期间会话挂起，watcher 盯任务状态跃迁（训练完成→自动对 checkpoint
- * 本地直评、失败→附日志尾部唤醒、失联→提示 resume），评测完成把分数记
- * 进迭代账本并与阈值比较，全部结论以事件队列形态等待对话页消费（取走
- * 即删）——主模型被事件唤醒后决定 Challenger 下一轮数据或收工上报。
- */
+/* ============ Research: research sessions and supervision ============ A research session = an automated iteration loop after the main model converges on quantified pass criteria via the interview: while training runs the session is suspended and the watcher tracks task state transitions (training done -> automatic local direct eval of the checkpoint, failure -> wakeup with the log tail, lost -> resume hint); when the eval finishes the score is recorded in the iteration ledger and compared with the threshold, and all conclusions wait in the event queue for the conversation page to consume (taken = removed) - the main model, woken by the event, decides the next round of Challenger data or wraps up with a report. */
 
 interface ResearchIteration {
   index: number;
-  /** 本轮训练用的数据版本（工作空间内路径或标识） */
+  /** Data version used for this round of training (workspace path or identifier) */
   dataVersion?: string;
   trainTaskId?: string;
   evalTaskId?: string;
-  /** parallel 模式已评过的 checkpoint 名（防重复评） */
+  /** Checkpoint names already evaluated in parallel mode (prevents duplicate evals) */
   evaluatedCkpt?: string;
-  /** during 模式已记录的最新评测 step（防重复事件） */
+  /** Latest evaluated step recorded in during mode (prevents duplicate events) */
   lastEvalStep?: number;
   score?: number;
-  /** 模型给这轮的注记：改了什么、为什么 */
+  /** Model's note for this round: what changed and why */
   note?: string;
 }
 
-/** start_train 复用的训练配置快照（首轮挂接训练时从任务对象自动抄一份） */
+/** Training config snapshot reused by start_train (copied from the task object when the first round attaches training) */
 interface ResearchTrainConfig {
   taskType: 'sft' | 'pt' | 'rl';
   tuner: 'full' | 'lora' | 'trainable_tokens';
   params: Record<string, string | number | boolean>;
   gpus?: number[];
   gpuCount?: number;
-  /** Ray 集群地址（params.mode='ray' 时生效）：留空 = 本机集群 (auto) */
+  /** Ray cluster address (effective when params.mode='ray'): empty = local cluster (auto) */
   rayAddress?: string;
   plugins?: string[];
 }
 
 interface ResearchSession {
   id: string;
-  /** 唤醒事件回到哪个对话（对话页轮询 events 的依据） */
+  /** Which conversation wakeup events return to (basis for the conversation page polling events) */
   convId: string;
-  /** 主模型（chat 侧配置 id） */
+  /** Main model (chat-side config id) */
   modelId: string;
-  /** 研究短名（AI 在 create_research 时取，列表标题；缺省回落 goal） */
+  /** Research short name (chosen by the AI at create_research; list title; falls back to goal) */
   name?: string;
-  /** 短名来源：ai=create_research 初始取名（显示层参与翻译）；user=改名（UI
-   * 双击/铅笔或 AI update_research，用户显式命名语义，豁免翻译） */
+  /** Short name origin: ai = initial name at create_research (display layer translates); user = renamed (UI double-click/pencil or AI update_research; explicit user naming, exempt from translation) */
   nameBy?: 'ai' | 'user';
   goal: string;
   baseModel: string;
-  /** 工作空间内的数据版本根（相对路径形态，如 research/<id>/data） */
+  /** Data version root inside the workspace (relative path, e.g. research/<id>/data) */
   dataDir: string;
   evalPlan: {
     mode: 'during' | 'checkpoint' | 'parallel';
@@ -3194,27 +2755,19 @@ interface ResearchSession {
   trainConfig?: ResearchTrainConfig;
   status: 'preparing' | 'training' | 'evaluating' | 'deciding' | 'done' | 'escalated' | 'stopped';
   iterations: ResearchIteration[];
-  /** 唤醒事件队列（取走即删；截尾保留 200 条防无限膨胀） */
+  /** Wakeup event queue (taken = removed; capped at 200 to prevent unbounded growth) */
   events: Array<{ at: string; kind: string; text: string }>;
-  /** 事件历史（只增不删，研究页事件流的展示源；同截尾 200） */
+  /** Event history (append-only; display source of the research page event stream; same cap of 200) */
   eventLog: Array<{ at: string; kind: string; text: string }>;
-  /*
-   * 停摆哨兵的记账：stallSince = 连续无在飞任务的起点（ms 时间戳，有在飞即清
-   * 零）；lastStallAt = 上次发 stall 事件的时刻（1 小时冷却，防事件轰炸）。旧
-   * 会话文件无这两个字段——读取方全部 ?? 0 兜底。
-   */
+  /* Stall sentinel bookkeeping: stallSince = start of the continuous no-in-flight-tasks period (ms timestamp, reset to zero whenever anything is in flight); lastStallAt = time of the last stall event (1h cooldown to prevent event flooding). Old session files lack both fields - readers all fall back with ?? 0. */
   stallSince?: number;
   lastStallAt?: number;
-  /** 已推过失联事件的 taskId（train:xxx / eval:xxx）：真失联也只报一次，防模型处理前每拍重推轰炸 */
+  /** taskIds that already got a lost event (train:xxx / eval:xxx): a real loss is reported only once, to prevent re-pushing every tick before the model handles it */
   lostNotified?: string[];
-  /*
-   * 终态脚本保存提醒已推过的标志：注入点共四处（watcher 的 pass/budget 事件、
-   * PATCH 的预算兜底与终态迁移钩子），本标志保证同一研究会话终态只提醒一次——
-   * watcher 路径的提醒在事件里，模型补账 PATCH 若再命中钩子会借回执复读链接。
-   */
+  /* Flag that the final-state script-save reminder was already pushed: four injection points (watcher pass/budget events, PATCH budget fallback and final-state transition hook); this flag ensures one reminder per research final state - the watcher-path reminder lives in the event, and if the model's bookkeeping PATCH hits the hook again it re-reads the link from the receipt. */
   saveReminded?: boolean;
   createdAt: string;
-  /** 最近活动时间（事件推入/状态记账与跃迁/改绑维护时刷新；取走事件不刷）；列表按它倒序，缺省兜底 createdAt */
+  /** Last activity time (refreshed on event push / state bookkeeping and transitions / rebinding maintenance; not refreshed by taking events); lists sort by it descending, falling back to createdAt */
   updatedAt?: string;
 }
 
@@ -3229,10 +2782,10 @@ function loadResearch(): ResearchSession[] {
     const raw = JSON.parse(readFileSync(file, 'utf-8')) as unknown;
     return (Array.isArray(raw) ? raw : [])
       .filter((s): s is ResearchSession => Boolean(s) && typeof (s as ResearchSession).id === 'string')
-      /* 旧文件没有 eventLog（后加字段）：补空数组，读取方不判空 */
+      /* Older files have no eventLog (field added later): default to an empty array so readers need no null check */
       .map((s) => ({ eventLog: [] as ResearchSession['eventLog'], ...s }));
   } catch {
-    /* 坏文件降级为空列表：研究账本丢了不崩 TrainBench */
+    /* Bad file degrades to an empty list: a lost research ledger must not crash TrainBench */
     return [];
   }
 }
@@ -3243,16 +2796,13 @@ function saveResearch(sessions: ResearchSession[]): void {
   writeFileSync(researchFile(), JSON.stringify(sessions, null, 2));
 }
 
-/*
- * 串行化读改写：watcher（2s 一拍）与 PATCH 两个写入方共享同一条 promise
- * 链，避免交错覆盖；每一步都重读文件再写回。
- */
+/* Serialized read-modify-write: the watcher (every 2s) and PATCH share one promise chain to avoid interleaved overwrites; every step rereads the file before writing. */
 let researchWriteChain: Promise<unknown> = Promise.resolve();
 
 function mutateResearch(
   id: string,
   fn: (s: ResearchSession) => void,
-  /* touch=false 给纯消费侧（取走事件）：空队列也写回，打戳会让「最近更新」失真 */
+  /* touch=false for pure consumers (taking events): an empty queue is still written back; stamping would distort 'recently updated' */
   options: { touch?: boolean } = {},
 ): Promise<ResearchSession | null> {
   const run = async (): Promise<ResearchSession | null> => {
@@ -3272,17 +2822,7 @@ function mutateResearch(
   return next;
 }
 
-/*
- * 研究终态总结（达标 pass / 预算尽 budget）的脚本保存提醒：本研究确实跑过
- * 脚本才拼这段——模型在总结末尾提醒用户去研究详情的「脚本」页签勾选保存，
- * 并附直达锚链接（#scripts 让详情页滚到脚本面板而非落在页头）。这是给模型
- * 的回合指令（借模型之口提醒，只在终态推一次），不是 UI-only 通知。
- *
- * 注入点共四处：watcher 收口的 pass/budget 事件（总结生成前的通道）、PATCH
- * 的预算兜底与终态迁移钩子——后两者覆盖 custom 判分 + run_script 的模型自驱
- * 研究（不经 watcher 收口，update_research 直接置终态），提醒只能借工具回执
- * 送达。saveReminded 标志防同一终态双份提醒。
- */
+/* Script-save reminder for research final-state summaries (pass / budget exhausted), included only if this research actually ran scripts: the model reminds the user at the end of the summary to tick save in the research detail 'Scripts' tab, with a direct anchor link (#scripts scrolls the detail page to the script panel). It is a turn instruction to the model (delivered once at final state), not a UI-only notification. Four injection points: the watcher's pass/budget events (the channel before summary generation), and PATCH's budget fallback and final-state transition hook - the latter two cover model-driven research with custom scoring + run_script (which bypasses the watcher and sets the final state directly via update_research), where the reminder can only be delivered via the tool receipt. The saveReminded flag prevents duplicate reminders for the same final state. */
 function scriptSaveReminder(sessionId: string): string {
   const has = [...scriptTasks.values()].some((t) => t.researchId === sessionId);
   if (!has) return '';
@@ -3303,7 +2843,7 @@ function pushResearchEvent(id: string, kind: string, text: string): Promise<void
   }).then(() => undefined);
 }
 
-/** 取走研究会话积压事件（消费即删）：唯一消费方是 turnTimer（起引擎唤醒回合） */
+/** Take the research session's pending events (consume = delete); the only consumer is turnTimer (starts engine wakeup turns) */
 async function takeResearchEvents(id: string): Promise<ResearchSession['events']> {
   let taken: ResearchSession['events'] = [];
   await mutateResearch(id, (x) => {
@@ -3313,7 +2853,7 @@ async function takeResearchEvents(id: string): Promise<ResearchSession['events']
   return taken;
 }
 
-/** 取走该对话积压的脚本事件（消费即删 + 落盘同步）：唯一消费方是 turnTimer */
+/** Take that conversation's pending script events (consume = delete + persisted in sync); the only consumer is turnTimer */
 function takeConvEvents(conv: string): { text: string; modelId?: string }[] {
   const events = convEvents.get(conv) ?? [];
   convEvents.delete(conv);
@@ -3321,27 +2861,21 @@ function takeConvEvents(conv: string): { text: string; modelId?: string }[] {
   return events;
 }
 
-/*
- * 回合引擎句柄（configureServer 里创建）：模块级变量让中间件（回合提交、
- * SSE 订阅、审批 API）与 watcher（stall 在飞判定）能引用。
- */
+/* Turn engine handle (created in configureServer): a module-level variable so middleware (turn submit, SSE subscribe, approval API) and the watcher (stall in-flight check) can reference it. */
 let engine: TurnEngineHandle | null = null;
 
-/** 列表不带 events / eventLog（事件单独取，负载体积） */
+/** List omits events / eventLog (fetched separately for payload size) */
 function publicResearchSession(s: ResearchSession) {
   const { events: _events, eventLog: _log, ...rest } = s;
   return rest;
 }
 
-/** 与阈值比较：direction 决定高低分孰优 */
+/** Compare with the threshold: direction decides whether higher or lower is better */
 function researchScorePasses(score: number, plan: ResearchSession['evalPlan']): boolean {
   return plan.direction === 'higher' ? score >= plan.threshold : score <= plan.threshold;
 }
 
-/**
- * 训练产物目录下的 checkpoint（v5 形态 v<N>-<时间戳>；容 checkpoint- 前缀
- * 兼容）。按 mtime 降序，首即最新。
- */
+/** Checkpoints under the training output directory (v5 form v<N>-<timestamp>; checkpoint- prefix tolerated). Sorted by mtime descending; first = latest. */
 function listTrainCheckpoints(outputDir: string): Array<{ name: string; mtimeMs: number }> {
   try {
     return readdirSync(outputDir, { withFileTypes: true })
@@ -3353,13 +2887,7 @@ function listTrainCheckpoints(outputDir: string): Array<{ name: string; mtimeMs:
   }
 }
 
-/*
- * 本机训练 checkpoint 清单（新建页模型下拉的候选源之一）。每次请求实时扫
- * 描、不缓存：ckpt 随训练与清理动态增删，删了即从下拉消失，无需启动刷
- * 新或失效补偿；扫描是纯 fs（几十任务也就几百次 stat），毫秒级。
- * baseModel/tuner 取同任务 lineage.json —— LoRA 断点要配底座才能用，页面
- * 靠它联动填表。remote 任务本机枚举不到 ckpt，天然扫不出。
- */
+/* Local training checkpoint list (one candidate source of the create-page model dropdown). Scanned live per request, not cached: ckpts appear and disappear with training and cleanup, so deleted ones drop from the dropdown without a refresh or invalidation; the scan is pure fs (hundreds of stats for dozens of tasks), millisecond-level. baseModel/tuner come from the task's lineage.json - a LoRA checkpoint needs its base model to be usable, and the page uses this to auto-fill the form. Remote tasks have no local ckpts to enumerate. */
 interface CkptEntry {
   path: string;
   taskId: string;
@@ -3386,14 +2914,14 @@ function scanLocalCheckpoints(): CkptEntry[] {
     try {
       lineage = JSON.parse(readFileSync(join(trainRoot, taskId, 'lineage.json'), 'utf-8'));
     } catch {
-      /* 血缘缺失（老任务/写失败）：条目不带底座，下拉 label 退回任务名 */
+      /* Lineage missing (old tasks / write failure): the entry has no base and the dropdown label falls back to the task name */
     }
     const baseModel = typeof lineage.model === 'string' && lineage.model ? lineage.model : undefined;
     const tuner = typeof lineage.tuner === 'string' && lineage.tuner ? lineage.tuner : undefined;
     const outputDir = join(trainRoot, taskId, 'output');
     for (const run of listTrainCheckpoints(outputDir)) {
       const runDir = join(outputDir, run.name);
-      /* 老形态：run 目录本身就是断点；v5 形态：run 里再列 checkpoint-* */
+      /* Legacy form: the run directory itself is the checkpoint; v5 form: list checkpoint-* inside the run */
       const ckpts = run.name.startsWith('checkpoint')
         ? [{ name: run.name, mtimeMs: run.mtimeMs, dir: runDir }]
         : listTrainCheckpoints(runDir).map((c) => ({ ...c, dir: join(runDir, c.name) }));
@@ -3405,7 +2933,7 @@ function scanLocalCheckpoints(): CkptEntry[] {
         } catch {
           kind = null;
         }
-        /* 两者都无（写盘中途/异常产物）：不进下拉 */
+        /* Neither present (mid-write / broken artifact): excluded from the dropdown */
         if (!kind) continue;
         out.push({
           path: c.dir,
@@ -3422,14 +2950,14 @@ function scanLocalCheckpoints(): CkptEntry[] {
   return out.sort((a, b) => b.mtimeMs - a.mtimeMs);
 }
 
-/** 访谈自由文本的评测身份归一化：「live_code_bench (release_v6)」→ 注册名 + subset */
+/** Normalize the eval identity from interview free text: 'live_code_bench (release_v6)' -> registered name + subset */
 function parseEvalDataset(raw: string): { name: string; subset?: string } {
   const m = raw.trim().match(/^(.+?)\s*[(（]([^()（）]+)[)）]\s*$/);
   if (m && m[1].trim()) return { name: m[1].trim(), subset: m[2].trim() };
   return { name: raw.trim() };
 }
 
-/** 评测报告里取分：dataset 行内先按 metric 名找，兜底行级 score */
+/** Extract the score from an eval report: within the dataset row, look up by metric name first, falling back to the row-level score */
 function extractEvalScore(
   report: { dataset: string; rows: unknown[] }[] | undefined,
   dataset: string,
@@ -3453,7 +2981,7 @@ function extractEvalScore(
   return null;
 }
 
-/** during 模式：训练日志里 `step N  eval: {'metric': v, ...}` 行的解析 */
+/** during mode: parse `step N  eval: {'metric': v, ...}` lines from the training log */
 function parseDuringEvalScores(log: string[], metricName: string): Array<{ step: number; score: number }> {
   const key = metricName.replace(/[.*+?^${}()|[\]\\]/g, '\\$&');
   const re = new RegExp(`['"]${key}['"]\\s*:\\s*([\\d.eE+-]+)`);
@@ -3467,17 +2995,12 @@ function parseDuringEvalScores(log: string[], metricName: string): Array<{ step:
   return out;
 }
 
-/** 研究用本地直评：底座 + adapter 直接 spawn swift eval，不起服务不占端口 */
+/** Local direct eval for research: base + adapter spawn swift eval directly, no server and no port */
 function startResearchEval(session: ResearchSession, adapters: string, gpus?: number[]): string {
   const id = `eval-${Date.now().toString(36)}-${Math.random().toString(36).slice(2, 6)}`;
   const dir = join(swiftHome(), 'eval', id);
   mkdirSync(dir, { recursive: true });
-  /*
-   * dataset 身份结构化：访谈自由文本里的「name (subset)」注记拆成注册名 +
-   * subset_list 透传（--eval_dataset_args）——剥注记会丢语义（live_code_bench
-   * 剥掉 release_v6 就评成固化 lite 默认版），取分也对不回原名。启动与取分
-   * 共用 parseEvalDataset，同一份归一化。
-   */
+  /* Structured dataset identity: the 'name (subset)' annotation from interview free text is split into the registered name + subset_list passed through (--eval_dataset_args) - stripping the annotation loses semantics (stripping release_v6 from live_code_bench evaluates the frozen lite default) and score extraction would not match the original name. Launch and score extraction share parseEvalDataset for one normalization. */
   const parsed = parseEvalDataset(session.evalPlan.metric.dataset);
   const datasetArgs = parsed.subset ? { [parsed.name]: { subset_list: [parsed.subset] } } : undefined;
   const task: EvalTask = {
@@ -3506,44 +3029,34 @@ function startResearchEval(session: ResearchSession, adapters: string, gpus?: nu
   return id;
 }
 
-/*
- * watcher：2s 一拍，只碰 training / evaluating 态的会话。所有写都走
- * mutateResearch（串行链）与 PATCH 不会交错覆盖；状态跃迁后条件不再
- * 成立，天然防重复推事件。
- */
+/* watcher: ticks every 2s, touches only sessions in training / evaluating state. All writes go through mutateResearch (serialized chain) and do not interleave with PATCH; once the state transitions the condition no longer holds, naturally preventing duplicate events. */
 async function researchTick(): Promise<void> {
   for (const session of loadResearch()) {
     try {
       if (session.status === 'training') await watchResearchTrain(session);
       else if (session.status === 'evaluating') await watchResearchEval(session);
-      /* 停摆哨兵对全部非终态生效：preparing/deciding 没有专属 watcher，最易停摆 */
+      /* The stall sentinel applies to all non-final states: preparing/deciding have no dedicated watcher and stall most easily */
       if (session.status !== 'done' && session.status !== 'escalated' && session.status !== 'stopped') {
         await watchResearchStall(session);
       }
     } catch {
-      /* 单会话异常不拖垮整拍 */
+      /* One failed session does not sink the whole tick */
     }
   }
 }
 
-/*
- * 停摆哨兵：非终态会话连续 30 分钟无在飞任务（训练/评测/脚本全无、也无审批
- * 在等）时补发一次 stall 唤醒。事件驱动只覆盖「任务终态」这一个复活出口——
- * 续轮流中断、页面关闭吞掉唤醒、模型回合话说一半断掉，都会把会话留在
- * 「无任务、无审批、非终态」的三不管地带且无人再叫醒它。哨兵是这条纪律的
- * 机制化兜底：1 小时冷却防轰炸；有任务回到在飞即清零计时。
- */
+/* Stall sentinel: a non-final session with no in-flight tasks for 30 consecutive minutes (no training/eval/scripts, no pending approval) gets one stall wakeup. Event-driven handling only covers the 'task final state' revival exit - interrupted continuation turns, page closure swallowing wakeups, or a model turn dying mid-way all leave the session in a no-task, no-approval, non-final limbo with nobody to wake it. The sentinel mechanizes this discipline: 1h cooldown against flooding; the timer resets as soon as a task is in flight. */
 async function watchResearchStall(session: ResearchSession): Promise<void> {
   const busy =
-    /* 账本最新的训练/评测任务仍在跑 */
+    /* The ledger's latest training/eval task is still running */
     [...session.iterations].reverse().some((it) => {
       const t = it.trainTaskId ? trainTasks.get(it.trainTaskId) : undefined;
       const e = it.evalTaskId ? evalTasks.get(it.evalTaskId) : undefined;
       return (t && t.status === 'running') || (e && (e.status === 'running' || e.status === 'starting'));
     }) ||
-    /* 该会话的对话还有后台脚本在跑 */
+    /* A background script of this session's conversation is still running */
     [...scriptTasks.values()].some((s) => s.conv === session.convId && s.status === 'running') ||
-    /* 引擎回合在飞（含审批挂起）：事件已消费、模型正在决策或等人 */
+    /* An engine turn is in flight (including suspended on approval): events consumed, model deciding or waiting for the user */
     (session.convId ? engine?.busyConv(session.convId) : false) === true;
   if (busy) {
     if (session.stallSince) await mutateResearch(session.id, (s) => { s.stallSince = undefined; });
@@ -3571,18 +3084,11 @@ async function watchResearchStall(session: ResearchSession): Promise<void> {
 async function watchResearchTrain(session: ResearchSession): Promise<void> {
   const it = [...session.iterations].reverse().find((x) => x.trainTaskId);
   if (!it?.trainTaskId) return;
-  /*
-   * 任务形态守卫：trainTaskId 不一定是 start_train 形态。PENDING* 是模型记账
-   * 时任务还没真实启动的占位符（真停摆有 stall 哨兵兜底）；script-* 是
-   * run_script 跑的训练——脚本有自己的事件面（退出回调推 [脚本事件]，重启走
-   * adoptOrphanScriptTasks 从盘上 meta.json 收编），拿去查 trainTasks 必然
-   * 落空，每轮都会误报「失联」把会话打回 deciding 空转。查表、失败归因与
-   * 自动转评测只适用 start_train 形态。
-   */
+  /* Task form guard: trainTaskId is not necessarily a start_train task. PENDING* are placeholders for tasks not actually started while the model does bookkeeping (a real stall is covered by the stall sentinel); script-* are training run via run_script - scripts have their own event surface (exit callback pushes a script event; restart adoption goes through adoptOrphanScriptTasks from on-disk meta.json) and are never found in trainTasks, so every tick would falsely report 'lost' and bounce the session back to deciding idle. Lookup, failure attribution and automatic eval transition only apply to the start_train form. */
   if (it.trainTaskId.startsWith('PENDING') || it.trainTaskId.startsWith('script-')) return;
   const task = trainTasks.get(it.trainTaskId);
   if (!task) {
-    /* 同一任务只报一次失联：模型处理前每拍都会命中这里，重推只会重复轰炸 */
+    /* Report a lost task only once: every tick before the model handles it would hit here, and re-pushing only repeats the flood */
     const lostKey = `train:${it.trainTaskId}`;
     if (session.lostNotified?.includes(lostKey)) return;
     await pushResearchEvent(
@@ -3596,14 +3102,14 @@ async function watchResearchTrain(session: ResearchSession): Promise<void> {
     });
     return;
   }
-  /* 首次挂接：把训练配置快照进会话，供后续迭代 start_train 复用 */
+  /* First attach: snapshot the training config into the session for later start_train iterations to reuse */
   if (!session.trainConfig) {
     await mutateResearch(session.id, (s) => {
       if (s.trainConfig) return;
       s.trainConfig = {
         taskType: task.taskType,
         tuner: task.tuner,
-        /* 属地键（output_dir 等）不进快照——start_train 复用时执行器自拼 */
+        /* Location keys (output_dir etc.) stay out of the snapshot - the executor rebuilds them on start_train reuse */
         params: Object.fromEntries(Object.entries(task.params).filter(([k]) => !TRAIN_OWNED_KEYS.has(k))),
         ...(task.gpus?.length ? { gpus: task.gpus } : {}),
         ...(task.gpuCount ? { gpuCount: task.gpuCount } : {}),
@@ -3614,7 +3120,7 @@ async function watchResearchTrain(session: ResearchSession): Promise<void> {
   }
   if (task.status === 'failed') {
     const tail = task.log.slice(-8).join('\n');
-    /* 远端形态的失败优先怀疑 server 侧（ckpt 回收/资源），与本地归因分开提示 */
+    /* Remote-form failures are attributed to the server side first (ckpt reclaim / resources), prompted separately from local attribution */
     const remoteHint =
       task.params.mode === 'remote'
         ? '\n远端形态：先考虑 server 侧因素（旧 checkpoint 被回收、服务资源），list_checkpoints 的返回里带远端提示。'
@@ -3641,7 +3147,7 @@ async function watchResearchTrain(session: ResearchSession): Promise<void> {
     return;
   }
   if (task.status === 'running' && session.evalPlan.mode === 'during') {
-    /* during：解析新出现的评测行，每个新 step 记一次分 + 一条趋势事件 */
+    /* during: parse newly appeared eval lines; each new step records one score + one trend event */
     const scores = parseDuringEvalScores(task.log, session.evalPlan.metric.metricName);
     const fresh = scores.filter((x) => x.step > (it.lastEvalStep ?? 0));
     if (fresh.length) {
@@ -3662,7 +3168,7 @@ async function watchResearchTrain(session: ResearchSession): Promise<void> {
     return;
   }
   if (task.status === 'running' && session.evalPlan.mode === 'parallel') {
-    /* parallel：有新 checkpoint 且有空闲卡时并行起评（中期信息，决策仍在最终评） */
+    /* parallel: start an eval in parallel when there is a new checkpoint and a free GPU (interim info; the decision still comes from the final eval) */
     const ckpts = listTrainCheckpoints(task.outputDir);
     const latest = ckpts[0];
     if (latest && latest.name !== it.evaluatedCkpt) {
@@ -3688,13 +3194,7 @@ async function watchResearchTrain(session: ResearchSession): Promise<void> {
     return;
   }
   if (task.status !== 'done') return;
-  /*
-   * custom metric：判分在模型侧（自建 judge 脚本 / run_script），swift eval
-   * 无从执行（dataset 是自建标识，不是基准名）。训练完成改推 train-done 事件
-   * 把评测交还模型：它对最新 checkpoint 跑自己的判分脚本（脚本完成另有
-   * conv 唤醒），分数经 update_research 记账，达标与否由它对照阈值判断。
-   * 置 evaluating（无 evalTaskId 时 watchResearchEval 安静跳过）防本拍重复推。
-   */
+  /* custom metric: scoring is on the model side (custom judge script / run_script) and swift eval cannot run it (the dataset is a custom identifier, not a benchmark name). On training completion push a train-done event instead and hand evaluation back to the model: it runs its own scoring script against the latest checkpoint (script completion wakes the conv separately), records the score via update_research, and compares it with the threshold itself. Set evaluating (watchResearchEval quietly skips without evalTaskId) to prevent duplicate pushes this tick. */
   if (session.evalPlan.metric.kind === 'custom') {
     await pushResearchEvent(
       session.id,
@@ -3706,7 +3206,7 @@ async function watchResearchTrain(session: ResearchSession): Promise<void> {
     });
     return;
   }
-  /* 训练完成：during 直接用训练中最后分数收口；checkpoint/parallel 对最新 ckpt 起评 */
+  /* Training done: during uses the last in-training score directly; checkpoint/parallel start an eval on the latest ckpt */
   if (session.evalPlan.mode === 'during') {
     const scores = parseDuringEvalScores(task.log, session.evalPlan.metric.metricName);
     const score = scores.length ? scores[scores.length - 1].score : null;
@@ -3742,7 +3242,7 @@ async function watchResearchTrain(session: ResearchSession): Promise<void> {
 async function watchResearchEval(session: ResearchSession): Promise<void> {
   const it = [...session.iterations].reverse().find((x) => x.evalTaskId);
   if (!it?.evalTaskId) return;
-  /* 形态守卫同 watchResearchTrain：PENDING* 占位与 script-* 脚本形态不归查表 watcher 管 */
+  /* Form guard same as watchResearchTrain: PENDING* placeholders and script-* script forms are not the lookup watcher's job */
   if (it.evalTaskId.startsWith('PENDING') || it.evalTaskId.startsWith('script-')) return;
   const task = evalTasks.get(it.evalTaskId);
   if (!task) {
@@ -3776,7 +3276,7 @@ async function watchResearchEval(session: ResearchSession): Promise<void> {
   await finalizeResearchIteration(session, it.index, score, '评测完成');
 }
 
-/** 一次迭代的收口：记分、比阈值、定去向（达标收工 / 未达标迭代 / 预算耗尽上报） */
+/** Closing one iteration: record the score, compare with the threshold, decide the outcome (pass / iterate / report budget exhausted) */
 async function finalizeResearchIteration(
   session: ResearchSession,
   index: number,
@@ -3838,12 +3338,7 @@ async function finalizeResearchIteration(
   });
 }
 
-/*
- * 训练任务孤儿收编（对齐部署收编）：任务表随 vite 重启清零，训练子进程是
- * 独立进程继续在跑。pgrep 还原活任务（torchrun 各 rank 同命令行，按
- * --output_dir 去重；只收编 TrainBench 启动的 ~/.trainbench/train 下的任务）；死任务
- * 不重建——研究 watcher 会以「失联」事件交给模型决策 resume。
- */
+/* Training task orphan adoption (aligned with deploy adoption): task tables are cleared on vite restart while training subprocesses keep running as independent processes. pgrep restores live tasks (torchrun ranks share the command line; dedup by --output_dir; only TrainBench-launched tasks under ~/.trainbench/train are adopted); dead tasks are not rebuilt - the research watcher reports them as 'lost' events for the model to decide on resume. */
 function pgrepTrainLines(pattern: string): Promise<Array<{ pid: number; cmdline: string }>> {
   return new Promise((resolvePromise) => {
     const proc = spawn('pgrep', ['-af', pattern], { stdio: ['ignore', 'pipe', 'ignore'] });
@@ -3875,7 +3370,7 @@ async function adoptOrphanTrainTasks(): Promise<void> {
     const argv = cmdline.split(/\s+/);
     const outIdx = argv.indexOf('--output_dir');
     const outputDir = outIdx >= 0 ? argv[outIdx + 1] : '';
-    /* 只收编 TrainBench 启动的任务：用户手动跑的 swift 训练不接管 */
+    /* Only adopt TrainBench-launched tasks: user-run swift training is not taken over */
     if (!outputDir || !outputDir.startsWith(trainRoot)) continue;
     if (!byOutput.has(outputDir)) byOutput.set(outputDir, { pid, argv });
   }
@@ -3894,11 +3389,7 @@ async function adoptOrphanTrainTasks(): Promise<void> {
     if (dsIdx >= 0) {
       for (let i = dsIdx + 1; i < argv.length && !argv[i].startsWith('--'); i++) datasets.push(argv[i]);
     }
-    /*
-     * remote 形态收编：argv 里的 --mode/--server_base_url/--server_api_key 还原进
-     * params（ckpt 转发/停止/端点解析都读它们，不依赖全局偏好仍在）；run id 从
-     * 已落盘日志行扫回（driver 早已回显过）。
-     */
+    /* Remote-form adoption: --mode/--server_base_url/--server_api_key from argv are restored into params (ckpt forwarding / stop / endpoint resolution all read them, not depending on global preferences still being set); the run id is scanned back from already-persisted log lines (the driver echoed it long ago). */
     const params: Record<string, string | number | boolean> = {};
     const mode = pick('--mode');
     if (mode) params.mode = mode;
@@ -3919,13 +3410,13 @@ async function adoptOrphanTrainTasks(): Promise<void> {
       plugins: [],
       params,
       outputDir,
-      /* 展示用：收编任务按真实命令行重建（与 spawn 时 argv 同构，去掉解释器） */
+      /* For display: adopted tasks are rebuilt from the real command line (same shape as the spawn-time argv, minus the interpreter) */
       args: argv.slice(1),
       status: 'running',
       startedAt: 'TrainBench 重启前',
-      /* 收编即 TrainBench 最近一次纳管：不打戳的话排序会兜底到这个非时间文本 */
+      /* Adoption is the latest TrainBench takeover: without a stamp, sorting would fall back to this non-timestamp text */
       updatedAt: touchStamp(),
-      /* 日志从落盘的 output.log 尾部恢复（指标由 metrics.jsonl 同步恢复） */
+      /* Log restored from the tail of the persisted output.log (metrics restored in sync from metrics.jsonl) */
       log,
       metrics: [],
       pid,
@@ -3938,15 +3429,7 @@ async function adoptOrphanTrainTasks(): Promise<void> {
   }
 }
 
-/*
- * 收编任务的运行期探活：孤儿没有子进程句柄，自然退出没有 exit 回调——
- * 不探活的话 status 永远停在 running，研究 watcher 看不到终态、停摆哨兵
- * 的「在飞」判定也被它骗过，研究会话卡死到下一次 TrainBench 重启才能自愈。
- * 5s 一拍：活着顺带同步指标（曲线更新不再依赖有人开着训练页），死了按
- * exit_code（exit 回调先落盘的约定）判终态、补写血缘——研究侧随后的
- * 常规 watcher 2s 内看到跃迁即推事件。spawn 的任务带 proc 句柄，exit
- * 回调自己翻转状态，这里只碰「running 且无句柄且记了 pid」的收编形态。
- */
+/* Runtime liveness probes for adopted tasks: orphans have no child-process handle and natural exits fire no exit callback - without probes status stays running forever, the research watcher never sees the final state, and the stall sentinel's in-flight check is fooled, deadlocking the research session until the next TrainBench restart. Every 5s: if alive, sync metrics (curve updates no longer depend on someone having the training page open); if dead, determine the final state from exit_code (written first by the exit callback) and backfill lineage - the regular research watcher then pushes the event within 2s. Spawned tasks have a proc handle and the exit callback flips state itself; this only touches the adopted form (running, no handle, pid recorded). */
 function adoptTrainTick(): void {
   for (const task of trainTasks.values()) {
     if (task.status !== 'running' || task.proc || !task.pid) continue;
@@ -3966,7 +3449,7 @@ function adoptTrainTick(): void {
       exitCode = Number(readFileSync(join(dirname(task.outputDir), 'exit_code'), 'utf-8').trim());
       if (!Number.isFinite(exitCode)) exitCode = undefined;
     } catch {
-      /* 无 exit_code 文件：TrainBench 停机窗口内退出，回调没来得及跑 */
+      /* No exit_code file: exited during a TrainBench shutdown window before the callback could run */
     }
     task.pid = undefined;
     if (exitCode === 0) {
@@ -3980,11 +3463,7 @@ function adoptTrainTick(): void {
   }
 }
 
-/*
- * Challenger 组件模板库（TrainBench 根 challenger-templates/，随 npm 包发布）：
- * 模板是只读真相源；install 拷进 workspace/challenger/ 后模型可读可改可
- * 继承。每个模板首段 docstring 以 name/desc/usage/guards 四行自描述。
- */
+/* Challenger component template library (TrainBench root challenger-templates/, shipped with the npm package): templates are the read-only source of truth; install copies them into workspace/challenger/ where the model can read, modify and extend them. Each template's first docstring self-describes with four lines: name/desc/usage/guards. */
 function challengerDir(): string {
   return join(dirname(fileURLToPath(import.meta.url)), 'challenger-templates');
 }
@@ -4004,16 +3483,13 @@ function listChallengerTemplates(): Array<{ name: string; desc: string; usage: s
       const field = (k: string): string => doc.match(new RegExp(`^${k}:\\s*(.+)$`, 'm'))?.[1]?.trim() ?? '';
       out.push({ name: f.replace(/\.py$/, ''), desc: field('desc') || field('name'), usage: field('usage'), guards: field('guards') });
     } catch {
-      /* 单文件坏不影响整体 */
+      /* One corrupt file does not affect the whole */
     }
   }
   return out;
 }
 
-/**
- * nvidia-smi 探测 GPU 清单：新建部署页选卡的数据源。
- * 输出失败（没装驱动/无卡）返回空数组——页面对空列表降级成「手动填卡号」。
- */
+/** GPU list probed via nvidia-smi: data source for GPU selection on the create deploy page. Returns an empty array on probe failure (no driver / no GPU) - the page degrades an empty list to 'enter GPU ids manually'. */
 function queryGpus(): Promise<Array<{ index: number; name: string; used: number; total: number }>> {
   return new Promise((resolvePromise) => {
     const proc = spawn(
@@ -4041,11 +3517,7 @@ function queryGpus(): Promise<Array<{ index: number; name: string; used: number;
   });
 }
 
-/*
- * swift 环境探测（agent 的 env_info 工具后端）：版本 + 安装路径 + 解释器。
- * import swift 首次要十几秒，进程内缓存 Promise 只探一次；探测失败返回
- * null（环境没装 swift 等），不阻塞 GPU 部分。
- */
+/* swift environment probe (backend of the agent's env_info tool): version + install path + interpreter. The first import swift takes over ten seconds, so the Promise is cached in-process and probed once; failure returns null (swift not installed etc.) without blocking the GPU part. */
 let swiftEnvCache: Promise<{ version: string; path: string } | null> | null = null;
 function probeSwiftEnv(): Promise<{ version: string; path: string } | null> {
   if (!swiftEnvCache) {
@@ -4075,11 +3547,7 @@ function probeSwiftEnv(): Promise<{ version: string; path: string } | null> {
   return swiftEnvCache;
 }
 
-/*
- * evalscope 可用性探测：模型搭评测链前常被环境分裂坑（registry 模块找不到、
- * 版本不符），与其让它连环写 probe 脚本，不如 env_info 一次报清。失败返回
- * null（未安装），同样进程内缓存只探一次。
- */
+/* evalscope availability probe: before the model builds an eval chain it is often bitten by a split environment (registry module not found, version mismatch); rather than letting it write probe scripts in a chain, env_info reports it all at once. Failure returns null (not installed), likewise cached in-process and probed once. */
 let evalscopeCache: Promise<{ version: string } | null> | null = null;
 function probeEvalscope(): Promise<{ version: string } | null> {
   if (!evalscopeCache) {
@@ -4108,12 +3576,7 @@ function probeEvalscope(): Promise<{ version: string } | null> {
   return evalscopeCache;
 }
 
-/*
- * evalscope 基准注册表（名 → subset 值域）：--eval_dataset 只认精确名、版本
- * 注记走 --eval_dataset_args 的 subset_list 透传（live_code_bench (release_v6)
- * 事故）。import evalscope 首次要几秒；成功结果按解释器缓存（切 python 重探），
- * 失败不缓存——返回 null 只表示此刻不可达，不把一次抖动固化成永久失败。
- */
+/* evalscope benchmark registry (name -> subset domain): --eval_dataset accepts exact names only, and version annotations go through subset_list in --eval_dataset_args (the live_code_bench (release_v6) incident). The first import evalscope takes a few seconds; successes cached per interpreter (re-probed when python changes), failures not cached - null only means unreachable right now, not freezing a transient blip into permanent failure. */
 let benchmarksCache: Record<string, string[]> | null = null;
 let benchmarksCachePython: string | null = null;
 let benchmarksInflight: Promise<Record<string, string[]> | null> | null = null;
@@ -4165,15 +3628,12 @@ function probeBenchmarks(): Promise<Record<string, string[]> | null> {
   return benchmarksInflight;
 }
 
-/*
- * 模型缓存根：swift/评测链用 hub id 时权重落这里（MODELSCOPE_CACHE 可改默认
- * 位置），自建评测起 vllm 需要磁盘路径——报给模型省去逐层 find 探测。
- */
+/* Model cache root: weights land here when swift / the eval chain uses hub ids (MODELSCOPE_CACHE can change the default location); a custom eval starting vllm needs a disk path - reporting it saves the model from probing with find layer by layer. */
 function modelCacheRoot(): string {
   return process.env.MODELSCOPE_CACHE || join(homedir(), '.cache', 'modelscope');
 }
 
-/** 找到监听某端口的部署 driver 进程（pid + 完整命令行）；找不到返回 null */
+/** Find the deploy driver process listening on a port (pid + full command line); null if not found */
 function findDeployCmdline(port: number): Promise<{ pid: number; cmdline: string } | null> {
   return new Promise((resolvePromise) => {
     const proc = spawn('pgrep', ['-af', `swift.dev.cli.deploy.*--port ${port}`], {
@@ -4196,13 +3656,7 @@ function findDeployCmdline(port: number): Promise<{ pid: number; cmdline: string
   });
 }
 
-/**
- * 重启收编：任务表只在内存，TrainBench 重启后清单空了，但 attached 部署子进程
- * 不随 vite 死（pkill 只杀 node），会失联成孤儿——还占着卡、models.json 里
- * 还有登记，部署页却看不到它。启动时按登记探活把孤儿重新纳入管理：创建
- * 参数从 driver 的真实命令行还原，停止靠记下的 pid；探不活的登记是残留，
- * 直接摘除。
- */
+/** Restart adoption: task tables are memory-only, so after a TrainBench restart the list is empty, but attached deploy subprocesses survive vite (pkill only kills node) and become orphaned - still holding GPUs, still registered in models.json, yet invisible on the deploy page. At startup, probe registered entries and bring orphans back under management: creation params restored from the driver's real command line, stop relies on the recorded pid; registrations that fail the probe are stale and removed. */
 async function adoptOrphanDeploys(): Promise<void> {
   const registered = loadModels().filter((m) => m.note === 'swift 部署');
   for (const m of registered) {
@@ -4215,14 +3669,14 @@ async function adoptOrphanDeploys(): Promise<void> {
       });
       if (!res.ok) throw new Error('endpoint not ready');
     } catch {
-      /* 探不活 = 进程已死但登记还在（异常退出的孤儿），摘掉 */
+      /* Probe failed = process dead but registration still present (orphan from an abnormal exit); remove it */
       saveModels(loadModels().filter((x) => x.id !== m.id));
       continue;
     }
     const found = await findDeployCmdline(port);
     const argv = found?.cmdline ?? '';
     const pick = (flag: string): string | undefined => argv.match(new RegExp(`${flag} (\\S+)`))?.[1];
-    /* adapters 是多值 flag：取到下一个 flag 前的全部 token（收编任务只求展示与停止，不必逐个精确还原） */
+    /* adapters is a multi-value flag: take all tokens up to the next flag (adopted tasks only need display and stop, not exact per-item restoration) */
     const adapters = (argv.match(/--adapters ((?:\S+\s*)*\S+)(?=\s+--|$)/)?.[1] ?? '')
       .split(/\s+/)
       .filter(Boolean);
@@ -4256,18 +3710,12 @@ function startDeployTask(body: {
   const engine = body.engine === 'sglang' ? 'sglang' : 'vllm';
   const servedName =
     String(body.servedName ?? '').trim() || model.split('/').pop() || model;
-  /* 前端传数组，避免空格拆分歧义（路径含空格不炸） */
+  /* The frontend passes an array to avoid space-splitting ambiguity (paths with spaces do not break) */
   const rawAdapters = (Array.isArray(body.adapters) ? body.adapters : [])
     .map((a: unknown) => String(a ?? '').trim())
     .filter(Boolean);
   const mergeLora = body.mergeLora === true;
-  /*
-   * 单个无命名的 adapter 直挂时把 served 名给它：部署页选 ckpt 的主场景下，
-   * 用户（对话页下拉同源）拿 served 名请求就应该路由到 LoRA——不命名时 CLI
-   * 默认名 adapter-1 无人知晓，served 名会静默落到裸底座条目。多 adapter 或
-   * 用户已手填 name=path 时保持原样；merge_lora 形态下 adapter 名无意义（合
-   * 并进权重，不走请求期路由）也不动。
-   */
+  /* When a single unnamed adapter is attached directly, give it the served name: in the main scenario of picking a ckpt on the deploy page, a request using the served name (same source as the conversation-page dropdown) should route to the LoRA - unnamed, the CLI default adapter-1 is unknown to anyone and the served name silently lands on the bare base entry. Multiple adapters or a user-filled name=path are left as is; with merge_lora the adapter name is meaningless (merged into the weights, no request-time routing) and untouched too. */
   const adapters =
     !mergeLora && rawAdapters.length === 1 && !rawAdapters[0].includes('=')
       ? [`${servedName}=${rawAdapters[0]}`]
@@ -4276,10 +3724,7 @@ function startDeployTask(body: {
   return { id, model, engine, servedName, adapters, mergeLora };
 }
 
-/**
- * 一份可注入的技能：frontmatter 的 description（索引式注入的唯一常驻内容）+
- * SKILL.md 全文 + 同目录其余 markdown 的相对路径清单。
- */
+/** An injectable skill: the frontmatter description (the only resident content in index-style injection) + the full SKILL.md + a list of relative paths of other markdown files in the same directory. */
 interface SkillEntry {
   group: 'swift' | 'modelscope' | 'huggingface';
   name: string;
@@ -4288,15 +3733,8 @@ interface SkillEntry {
   files: string[];
 }
 
-/*
- * 首页注入模型上下文的技能来源。swift 组：本仓 skills/ 优先（在 swift repo 内
- * 开发时编辑即时生效），否则读 fetch-skills 拷进 public/ 的副本（发布产物形态）；
- * modelscope 组只读 public/ 副本（`npm run fetch:skills` 拷入，未跑则空）。
- */
-/**
- * SKILL.md frontmatter 的 description（单行值或 >- 折叠块）：索引式注入里
- * 每份技能唯一常驻上下文的内容，缺失时由前端兜底取正文摘要。
- */
+/* Skill sources injected into the model context on the home page. swift group: this repo's skills/ first (edits take effect immediately when developing inside the swift repo), otherwise the copy fetch-skills placed in public/ (published artifact form); the modelscope group reads only the public/ copy (placed by `npm run fetch:skills`, empty if not run). */
+/** The SKILL.md frontmatter description (single-line value or >- folded block): in index-style injection, the only content of each skill that stays resident in the context; when missing the frontend falls back to a body summary. */
 function parseSkillDescription(content: string): string {
   const m = content.match(/^---\n([\s\S]*?)\n---\n/);
   if (!m) return '';
@@ -4317,7 +3755,7 @@ function parseSkillDescription(content: string): string {
       ? inline.slice(1, -1)
       : inline;
   }
-  /* 折叠块：description: 之后的更深缩进行拼接，直到空行或回到顶格 */
+  /* Folded block: deeper-indented lines after description: are joined until a blank line or a return to column 0 */
   const after = fm.slice(fm.indexOf(dm[0]) + dm[0].length).split('\n');
   const folded: string[] = [];
   for (const l of after) {
@@ -4359,7 +3797,7 @@ function scanSkills(root: string, group: SkillEntry['group']): SkillEntry[] {
   return entries;
 }
 
-/** isFileSync 的窄化包装（readdirSync withFileTypes 之外这里的文件判存在用） */
+/** Narrowing wrapper around isFileSync (used here for file-existence checks outside readdirSync withFileTypes) */
 function isFile(p: string): boolean {
   try {
     return statSync(p).isFile();
@@ -4368,11 +3806,7 @@ function isFile(p: string): boolean {
   }
 }
 
-/*
- * hub 组技能根：跟随 hubMode() 切组——ms 读 modelscope 副本（`npm run
- * fetch:skills` 拷入，未跑则空），hf 读 huggingface 副本（同机制）。swift
- * 组是 swift 用法技能，与 hub 无关，恒在。组名即 public/ 下的目录名。
- */
+/* Hub-group skill root: follows hubMode() to switch groups - ms reads the modelscope copy (placed by `npm run fetch:skills`, empty if not run), hf reads the huggingface copy (same mechanism). The swift group holds swift usage skills, unrelated to the hub and always present. The group name is the directory name under public/. */
 function hubSkillGroup(): 'modelscope' | 'huggingface' {
   return hubMode() === 'hf' ? 'huggingface' : 'modelscope';
 }
@@ -4386,7 +3820,7 @@ function listSkills(): SkillEntry[] {
   ];
 }
 
-/** swift 组技能根：本仓 skills/ 优先（编辑即时生效），否则读 public/ 副本 */
+/** swift-group skill root: this repo's skills/ first (edits take effect immediately), otherwise the public/ copy */
 function swiftSkillsRoot(): string {
   const root = dirname(fileURLToPath(import.meta.url));
   const localSwift = resolve(root, '../../skills');
@@ -4395,12 +3829,7 @@ function swiftSkillsRoot(): string {
     : join(root, 'public', 'skills', 'swift');
 }
 
-/**
- * 读一份技能的文档（agent 的 read_skill 工具后端）：SKILL.md 主文档或附属
- * .md。按技能名在两组根里找（模型只看到技能名，不感知组）；路径钉死在技能
- * 目录内、只放行 .md。offset/limit 是行窗口（与 fs read 同语义）：默认前
- * 200 行、上限 2000——主文档可达几万字符，整读会一次灌穿上下文。
- */
+/** Read one skill's document (backend of the agent's read_skill tool): the SKILL.md main document or an attached .md. Looked up by skill name in both group roots (the model only sees skill names, not groups); the path is confined to the skill directory and only .md is allowed. offset/limit is a line window (same semantics as fs read): first 200 lines by default, 2000 max - the main document can reach tens of thousands of characters and reading it whole would blow the context in one go. */
 function readSkillDocFile(
   skill: string,
   file: string,
@@ -4434,13 +3863,9 @@ function swiftApiPlugin(): Plugin {
   return {
     name: 'swift-api',
     configureServer(server) {
-      /* 单实例锁先于一切：单写者文件面不允许双 TrainBench 互踩 */
+      /* The single-instance lock comes before everything: the single-writer file surface must not let two TrainBench instances step on each other */
       acquireTrainbenchLock(server);
-      /*
-       * 回合引擎（单写者）：对话回合的执行体——页面提交与事件唤醒都由它跑，
-       * convs.json 的 turns 桶只有它写。工具执行体经 apiBase() 自调用本机
-       * HTTP（端口注入 globalThis），与浏览器同一执行面。
-       */
+      /* Turn engine (single writer): the executor of conversation turns - both page submissions and event wakeups run through it, and only it writes the turns bucket in convs.json. Tool executors self-call the local HTTP via apiBase() (port injected into globalThis), the same execution surface as the browser. */
       const port = server.config.server.port;
       (globalThis as { __TRAINBENCH_PORT__?: number }).__TRAINBENCH_PORT__ = typeof port === 'number' ? port : 5180;
       engine = createTurnEngine({
@@ -4451,7 +3876,7 @@ function swiftApiPlugin(): Plugin {
         },
         appendTurn: (conv, model, msg) => {
           const c = readConvs();
-          /* 坏文件时抛错（回合失败、不落盘），禁止当空库把整库换成单回合桶 */
+          /* Throw on a bad file (turn fails, nothing persisted); replacing the whole store with a single-turn bucket as if empty is forbidden */
           if (c === null) throw new Error('convs.json unreadable');
           const buckets = { ...(c.turns[conv] ?? {}) } as Record<string, unknown[]>;
           buckets[model] = [...(buckets[model] ?? []), msg as unknown];
@@ -4459,7 +3884,7 @@ function swiftApiPlugin(): Plugin {
         },
         upsertChat: (conv, title) => {
           const c = readConvs();
-          if (c === null) return; /* 坏文件不建档：回合照跑，元数据下次补 */
+          if (c === null) return; /* Bad file: no profile created - the turn still runs, metadata is filled in next time */
           const chats = [...c.chats] as Array<{ id?: unknown; title?: unknown; updatedAt?: unknown }>;
           const hit = chats.find((x) => x?.id === conv);
           if (hit) {
@@ -4483,24 +3908,14 @@ function swiftApiPlugin(): Plugin {
         summariesFile: () => join(swiftHome(), 'summaries.json'),
         dataDir: () => swiftHome(),
         onSeveredTurn: (conv, model) => {
-          /*
-           * 回合非正常死亡的补偿（换代腰斩/上游断流）：唤醒事件已被回合消
-           * 费即丢，不补就等 30 分钟停摆哨兵。走 conv 事件队列（带 modelId，
-           * 下一拍 5s 由 turnTick 消费起续轮回合）——不依赖研究档案存在，
-           * 纯对话里自跑脚本的研究同样被覆盖。
-           */
+          /* Compensation for abnormally dead turns (generation cut mid-way / upstream stream break): the wakeup event was consumed and lost with the turn, so without this it waits for the 30-minute stall sentinel. Goes through the conv event queue (with modelId; consumed by turnTick within the next 5s tick to start a continuation turn) - it does not depend on the research archive existing, so research run from a plain conversation via self-run scripts is covered too. */
           pushConvEvent(conv, {
             text: `回合异常中断（流式断开）。本回合消费的唤醒事件在此补偿：读最新对话尾部与工作区文件定位断点，继续推进；无法推进就总结现状并上报用户，不要停在原地。`,
             modelId: model,
           });
         },
       });
-      /*
-       * 重启恢复三步，顺序即语义：收编（活进程，最新真相）先，脚本时限清
-       * 理居中，历史索引（终态快照，旧真相）最后——同 id 活任务覆盖历史里
-       * 的陈旧终态。清理夹在中间是因为它要删工作区脚本源文件，引用判定
-       * 需要收编先把 running 等不在 history 里的活任务放进内存。
-       */
+      /* Restart recovery, three steps, order is semantics: adoption (live processes, latest truth) first, script TTL cleanup in the middle, history index (final-state snapshots, older truth) last - live tasks with the same id override stale final states in history. Cleanup sits in the middle because it deletes workspace script source files and its reference check needs adoption to first load live tasks (e.g. running) that are not in history into memory. */
       void (async () => {
         await adoptOrphanDeploys();
         await adoptOrphanTrainTasks();
@@ -4508,25 +3923,16 @@ function swiftApiPlugin(): Plugin {
         pruneScriptHistory();
         loadHistory();
       })();
-      /*
-       * Research watcher：2s 一拍盯训练/评测状态跃迁，结论进事件队列。
-       * server 关停时清掉定时器——vite 改配置重启会在同进程内重跑
-       * configureServer，不清会叠出多个 watcher。
-       */
+      /* Research watcher: ticks every 2s watching training/eval state transitions; conclusions go to the event queue. Clear the timer on server shutdown - a vite config restart reruns configureServer in the same process and without cleanup watchers would stack. */
       const researchTimer = setInterval(() => void researchTick(), 2000);
       server.httpServer?.on('close', () => clearInterval(researchTimer));
-      /* 收编训练的运行期探活：5s 一拍（终态翻转不需要 2s 级敏捷），同上防叠加 */
+      /* Runtime liveness probes for adopted training: every 5s (final-state flips do not need 2s agility), likewise preventing stacking */
       const trainAdoptTimer = setInterval(() => adoptTrainTick(), 5000);
       server.httpServer?.on('close', () => clearInterval(trainAdoptTimer));
-      /* 未保存脚本条目的时限兜底：6h 一拍（启动时已跑过一次），同上防叠加 */
+      /* TTL fallback for unsaved script entries: every 6h (already run once at startup), likewise preventing stacking */
       const scriptPruneTimer = setInterval(pruneScriptHistory, 6 * 60 * 60 * 1000);
       server.httpServer?.on('close', () => clearInterval(scriptPruneTimer));
-      /*
-       * 事件唤醒 tick：5s 一拍消费积压事件（研究事件 + 脚本事件）并交给回合
-       * 引擎续轮。回合执行全在 server，不再有「浏览器在场让位」的分支——
-       * 浏览器关闭/刷新只影响观看（SSE），不影响执行。MS 登录 token 模型
-       * 例外：models.json 无 key 无法无头跑，事件留队等浏览器提交回合。
-       */
+      /* Event wakeup tick: every 5s, consume pending events (research + script events) and hand them to the turn engine for a continuation turn. Turn execution lives entirely on the server - there is no longer a 'yield while the browser is present' branch; closing/refreshing the browser only affects watching (SSE), not execution. Exception: MS login token models cannot run headless without a key in models.json, so their events stay queued until the browser submits a turn. */
       const turnTimer = setInterval(() => {
         void (async () => {
           if (!engine) return;
@@ -4536,12 +3942,8 @@ function swiftApiPlugin(): Plugin {
             if (!session.events?.length && !convEvents.get(session.convId)?.length) continue;
             if (engine.busyConv(session.convId)) continue;
             const m = loadModels().find((x) => x.id === session.modelId);
-            if (!m?.baseUrl || !m?.apiKey) continue; /* MS token 模型：事件留队 */
-            /*
-             * 事件取走挪进引擎占锁之后的 prepare：tick 与页面提交的竞态窗口
-             * 里事件不会被「取走后丢弃」（runWakeupTurn 返回 false = 未取未跑，
-             * 事件留队下一拍重试）。
-             */
+            if (!m?.baseUrl || !m?.apiKey) continue; /* MS token models: events stay queued */
+            /* Taking events moves into prepare after the engine lock is acquired: in the race window between tick and page submit, events cannot be 'taken then dropped' (runWakeupTurn returning false = not taken, not run; events stay queued and retry next tick). */
             const accepted = engine.runWakeupTurn(session.convId, session.modelId, async () => {
               const researchEvents = session.events?.length ? await takeResearchEvents(session.id) : [];
               const scriptEvents = takeConvEvents(session.convId);
@@ -4554,19 +3956,16 @@ function swiftApiPlugin(): Plugin {
             });
             if (accepted) handledConvs.add(session.convId);
           }
-          /*
-           * 非研究会话的积压脚本事件（普通对话里模型自己跑的后台脚本完成）：
-           * 事件带 modelId 才能定位唤醒哪一列；无 modelId 的旧事件留队。
-           */
+          /* Pending script events of non-research conversations (background scripts run by the model itself in a plain conversation): an event needs modelId to know which conversation to wake; old events without modelId stay queued. */
           for (const conv of [...convEvents.keys()]) {
-            if (handledConvs.has(conv)) continue; /* 研究循环已合并消费 */
+            if (handledConvs.has(conv)) continue; /* Research loop already consumed them */
             const queue = convEvents.get(conv) ?? [];
             const model = queue.find((e) => e.modelId)?.modelId;
             if (!model) continue;
             if (engine.busy(conv, model)) continue;
             const m = loadModels().find((x) => x.id === model);
             if (!m?.baseUrl || !m?.apiKey) continue;
-            /* 事件取走放进引擎锁内（同上：占锁失败 = 事件未取，零丢失） */
+            /* Events are taken inside the engine lock (same as above: failing to acquire the lock = events not taken, zero loss) */
             engine.runWakeupTurn(conv, model, () => {
               const scriptEvents = takeConvEvents(conv);
               console.log(`[turn] 唤醒 ${conv}（${scriptEvents.length} 脚本事件）`);
@@ -4576,11 +3975,7 @@ function swiftApiPlugin(): Plugin {
         })();
       }, 5000);
       server.httpServer?.on('close', () => clearInterval(turnTimer));
-      /*
-       * 排障判别器（最前置）：所有进入的 /api 请求都留一行——请求只要到达
-       * 容器必然被记录，用于裁决「报错发生但服务端无痕迹」类故障属于
-       * 浏览器/网关层（没到达）还是中间件路由层（到达但被别处处理）。
-       */
+      /* Troubleshooting discriminator (frontmost): every incoming /api request leaves one line - any request reaching the container is recorded, to adjudicate whether 'error reported but no server trace' failures belong to the browser/gateway layer (never arrived) or the middleware routing layer (arrived but handled elsewhere). */
       server.middlewares.use((req, _res, next) => {
         if (req.url?.startsWith('/api/')) {
           console.log(`[api-req] ${req.method} ${req.url}`);
@@ -4591,13 +3986,7 @@ function swiftApiPlugin(): Plugin {
         try {
           const url = new URL(req.url ?? '/', 'http://local');
           if (req.method === 'GET') {
-            /*
-             * 本地部署类条目逐条探活（GET baseUrl/models，1.5s 超时、并发）：
-             * 部署停止/死亡后登记不会立刻消失，让「登记还在、服务已死」变成
-             * 页面上的可见状态。用户手动配置的远端 API 不探——那是用户自己
-             * 保证的服务，探活反而会被网络抖动误报。探活失败也不删配置：
-             * 删除权留在模型页的删除按钮；死部署另有启动收编负责清登记。
-             */
+            /* Probe each local deploy entry (GET baseUrl/models, 1.5s timeout, concurrent): registrations do not disappear right after a deploy stops/dies, so this turns 'registered but dead' into a visible state on the page. User-configured remote APIs are not probed - those services are the user's own responsibility and probing would misreport on network jitter. Failed probes do not delete the config: deletion rights stay with the delete button on the model page; dead deploys have startup adoption to clean up registrations. */
             const raw = loadModels();
             const models = await Promise.all(
               raw.map(async (m) => {
@@ -4609,7 +3998,7 @@ function swiftApiPlugin(): Plugin {
                   });
                   alive = probe.ok;
                 } catch {
-                  /* 超时 / 拒连 = 不可达 */
+                  /* Timeout / connection refused = unreachable */
                 }
                 return { ...mask(m), alive };
               }),
@@ -4618,10 +4007,7 @@ function swiftApiPlugin(): Plugin {
             res.end(JSON.stringify({ models }));
             return;
           }
-          /*
-           * 展览模式禁写：多用户共用运行机器，机器侧 models.json 是共享面，
-           * 任何写入都会串到别人的会话里。列表照读（只读展示），增删一律 403。
-           */
+          /* Demo mode forbids writes: multiple users share the host machine and its models.json is a shared surface - any write would leak into someone else's session. The list is still readable (read-only display); create/delete return 403. */
           if (launchMode() === 'expo' && (req.method === 'POST' || req.method === 'DELETE')) {
             res.statusCode = 403;
             res.setHeader('Content-Type', 'application/json');
@@ -4637,7 +4023,7 @@ function swiftApiPlugin(): Plugin {
             }
             const models = loadModels();
             const prev = models.find((m) => m.id === body.id);
-            // key 传空或掩码 = 沿用已存值（编辑时不重输 key）
+            // An empty or masked key keeps the stored value (no need to retype the key when editing)
             const apiKey =
               body.apiKey && body.apiKey !== MASK ? body.apiKey : prev?.apiKey ?? '';
             const next: StoredModel = { ...body, apiKey };
@@ -4651,13 +4037,7 @@ function swiftApiPlugin(): Plugin {
           }
           if (req.method === 'DELETE') {
             const id = url.searchParams.get('id');
-            /*
-             * 活部署禁删登记：重启收编（adoptOrphanDeploys）以 models.json 的
-             * 部署登记为唯一线索找孤儿进程——进程活着时删掉登记，重启后该部署
-             * 在模型页/部署页都不可见，永久占卡。starting 也算活（进程已 spawn）。
-             * 任务表查不到时再探活一次（收编漏网/手工登记的同后果）；探不活
-             * 的死部署放行删除——那正是残留登记的清理路径。
-             */
+            /* Deleting a live deploy registration is forbidden: restart adoption (adoptOrphanDeploys) finds orphan processes only via deploy registrations in models.json - deleting the registration while the process is alive makes the deploy invisible on both the model and deploy pages after restart, holding a GPU forever. starting counts as alive (process already spawned). If the task table has no match, probe once more (same consequence for adoption misses / manual registrations); dead deploys that fail the probe are allowed to be deleted - that is exactly the cleanup path for stale registrations. */
             const entry = loadModels().find((m) => m.id === id);
             if (entry?.note === 'swift 部署') {
               let alive = [...deployTasks.values()].some(
@@ -4670,7 +4050,7 @@ function swiftApiPlugin(): Plugin {
                   });
                   alive = probe.ok;
                 } catch {
-                  /* 超时 / 拒连 = 死部署，放行 */
+                  /* Timeout / connection refused = dead deployment, let it through */
                 }
               }
               if (alive) {
@@ -4695,7 +4075,7 @@ function swiftApiPlugin(): Plugin {
         }
       });
 
-      /** GPU 清单：GET /api/gpus（nvidia-smi 探测；无驱动/无卡返回空数组） */
+      /** GPU list: GET /api/gpus (nvidia-smi probe; empty array when there is no driver / no GPU) */
       server.middlewares.use('/api/gpus', async (req, res) => {
         if (req.method !== 'GET') {
           res.statusCode = 405;
@@ -4713,11 +4093,7 @@ function swiftApiPlugin(): Plugin {
         }
       });
 
-      /**
-       * 运行环境：GET /api/env（agent 的 env_info 工具）。GPU 清单 + swift
-       * 版本/安装路径 + python 解释器——规划训练/部署的用卡与分片前一次拿全，
-       * 免得模型拿 nvidia-smi / python -c 一条条试探（每条都要审批）。
-       */
+      /** Runtime environment: GET /api/env (the agent's env_info tool). GPU list + swift version/install path + python interpreter - everything needed to plan GPU usage and sharding for training/deployment in one call, so the model does not probe one command at a time with nvidia-smi / python -c (each requiring approval). */
       server.middlewares.use('/api/env', async (req, res) => {
         if (req.method !== 'GET') {
           res.statusCode = 405;
@@ -4738,7 +4114,7 @@ function swiftApiPlugin(): Plugin {
               python: resolvePython(),
               swift,
               evalscope,
-              /* evalscope 基准注册表：名 → subset 值域（--eval_dataset 合法名 + subset_list 可选值；null=探测不可达） */
+              /* evalscope benchmark registry: name -> subset domain (valid --eval_dataset names + optional subset_list values; null = probe unreachable) */
               benchmarks,
             }),
           );
@@ -4749,11 +4125,7 @@ function swiftApiPlugin(): Plugin {
         }
       });
 
-      /**
-       * 外部数据目录登记：GET 列表 / POST 添加（body: { path }）/ DELETE ?path=。
-       * 登记的是运行机器上的目录，agent 文件工具对它们只读放行（探查原始数据
-       * 写前处理脚本用）。展览模式下机器侧文件是共享面：读空、写 403。
-       */
+      /** External data directory registry: GET list / POST add (body: { path })/ DELETE ?path=. Registered directories live on the host machine; agent file tools have read-only access to them (for exploring raw data before writing preprocessing scripts). In demo mode host-side files are a shared surface: reads return empty, writes return 403. */
       server.middlewares.use('/api/data-roots', async (req, res) => {
         try {
           const url = new URL(req.url ?? '/', 'http://local');
@@ -4812,14 +4184,11 @@ function swiftApiPlugin(): Plugin {
         }
       });
 
-      /** 部署任务：GET 列表 / POST 新建 / :id/log 日志 / DELETE 停止 */
+      /** Deploy tasks: GET list / POST create / :id/log log / DELETE stop */
       server.middlewares.use('/api/deploy', async (req, res) => {
         try {
 
-          /*
-           * 展览模式禁执行:多用户共用运行机器,本功能会在展览机上 spawn
-           * 进程(GPU/解释器),绕过前端的直接调用也不该落地。只读列表照常。
-           */
+          /* Demo mode forbids execution: multiple users share the host machine; this feature spawns processes (GPU/interpreter) on the demo machine, and direct calls bypassing the frontend should not land either. Read-only list as usual. */
           if (launchMode() === 'expo' && (req.method === 'POST' || req.method === 'DELETE')) {
             res.statusCode = 403;
             res.setHeader('Content-Type', 'application/json');
@@ -4832,7 +4201,7 @@ function swiftApiPlugin(): Plugin {
 
           if (req.method === 'GET' && !taskId) {
             res.setHeader('Content-Type', 'application/json');
-            /* 最近更新排最前（与训练列表同规则）；缺省兜底 startedAt */
+            /* Most recently updated first (same rule as the training list); falls back to startedAt */
             const tasks = [...deployTasks.values()].sort((a, b) =>
               (b.updatedAt ?? b.startedAt).localeCompare(a.updatedAt ?? a.startedAt),
             );
@@ -4854,15 +4223,7 @@ function swiftApiPlugin(): Plugin {
             const body = await readJsonBody(req);
             const { id, model, engine, servedName, adapters, mergeLora } = startDeployTask(body);
             const port = Number(body.port) > 0 ? Number(body.port) : await pickFreePort(8100);
-            /*
-             * 显卡分配两模式：本机选卡的卡号列表进 CUDA_VISIBLE_DEVICES；
-             * 集群模式只声明卡数（远端资源由集群调度，本机不设 CUDA 限制）。
-             * 卡数的权威入口是 --nproc_per_node（sampler DeviceGroup 的 ranks）：
-             * Ray 据此把 N 张卡分给 sampler actor，vLLM 引擎从 actor 可见卡
-             * 自动推出张量并行数。不能只传 --vllm_tensor_parallel_size——它只是
-             * 引擎层声明，不会让 Ray 多分卡，actor 仍只拿到一张卡时 TP>1 必然
-             * 断言失败（visible devices 1 < local_world_size N）。
-             */
+            /* Two GPU allocation modes: local GPU picks go into CUDA_VISIBLE_DEVICES; cluster mode only declares a GPU count (remote resources are scheduled by the cluster, no local CUDA restriction). The authoritative entry for the GPU count is --nproc_per_node (DeviceGroup ranks in the sampler): Ray assigns N GPUs to the sampler actor accordingly, and the vLLM engine derives tensor parallelism from the actor's visible GPUs. Passing only --vllm_tensor_parallel_size does not work - it is merely an engine-level declaration and does not make Ray assign more GPUs; if the actor still gets one GPU, TP>1 is guaranteed to fail the assertion (visible devices 1 < local_world_size N). */
             const gpus = Array.isArray(body.gpus)
               ? [...new Set(body.gpus.map(Number).filter((n) => Number.isInteger(n) && n >= 0))].sort(
                   (a, b) => a - b,
@@ -4872,14 +4233,14 @@ function swiftApiPlugin(): Plugin {
               !gpus?.length && Number.isInteger(body.gpuCount) && body.gpuCount > 0
                 ? body.gpuCount
                 : undefined;
-            /* Ray 集群地址（--ray_address）：留空 = 任务内独立集群（RAY_TMPDIR 隔离） */
+            /* Ray cluster address (--ray_address): empty = per-task isolated cluster (RAY_TMPDIR isolation) */
             const rayAddress = String(body.rayAddress ?? '').trim() || undefined;
-            /* 并行度（抽象字段，按 engine 映射真实旗标；TP/PP >1、EP true 才生效） */
+            /* Parallelism (abstract fields, mapped to real flags per engine; effective only when TP/PP > 1 or EP is true) */
             const parallelTp = Number.isInteger(body.tp) && body.tp > 1 ? body.tp : undefined;
             const parallelPp = Number.isInteger(body.pp) && body.pp > 1 ? body.pp : undefined;
             const parallelEp = body.ep === true;
             const nproc = gpus?.length ?? gpuCount ?? 0;
-            /* 卡位与磁盘守卫：冲突/水位不足在提交时挡下（409），不留给 OOM 事后排障 */
+            /* GPU slot and disk guards: conflicts / low watermark are rejected at submit time (409), not left for post-mortem OOM debugging */
             const gpuConflict = gpuConflictError(gpus);
             if (gpuConflict) {
               res.statusCode = 409;
@@ -4894,7 +4255,7 @@ function swiftApiPlugin(): Plugin {
               res.end(JSON.stringify({ error: diskShort }));
               return;
             }
-            /* 「将要执行」直写的附加参数（引号包着的带空格值支持） */
+            /* Extra arguments typed into 'will execute' (quoted values with spaces supported) */
             const extraArgs = splitExtraArgs(String(body.extraArgs ?? ''));
             const plugins = (Array.isArray(body.plugins) ? body.plugins : [])
               .map((p: unknown) => String(p ?? '').trim())
@@ -4926,15 +4287,15 @@ function swiftApiPlugin(): Plugin {
               '--model', model,
               '--infer_backend', engine,
               '--served_model_name', servedName,
-              /* 多 adapter 直出多个值（HfArgumentParser nargs），name=path 语法由 config 层统一解析 */
+              /* Multiple adapters produce multiple values (HfArgumentParser nargs); name=path syntax is parsed uniformly by the config layer */
               ...(adapters.length ? ['--adapters', ...adapters] : []),
-              /* 合并单个 adapter 进权重：启动时现场合并，请求不走 adapter 路由 */
+              /* Merge a single adapter into the weights: merged at startup, requests skip adapter routing */
               ...(mergeLora ? ['--merge_lora', 'true'] : []),
               '--port', String(port),
               ...(nproc > 1 ? ['--nproc_per_node', String(nproc)] : []),
-              /* 显式指定则连接已有集群；留空由 RAY_TMPDIR 隔离出任务内独立集群 */
+              /* An explicit address connects to an existing cluster; empty isolates a per-task cluster via RAY_TMPDIR */
               ...(rayAddress ? ['--ray_address', rayAddress] : []),
-              /* 并行度按引擎映射（与前端 parallelFlags 同源）：TP/PP >1、EP 开启才输出 */
+              /* Parallelism mapped per engine (same source as the frontend parallelFlags): emitted only when TP/PP > 1 or EP is enabled */
               ...(parallelTp ? [engine === 'vllm' ? '--vllm_tensor_parallel_size' : '--sglang_tp_size', String(parallelTp)] : []),
               ...(parallelPp ? [engine === 'vllm' ? '--vllm_pipeline_parallel_size' : '--sglang_pp_size', String(parallelPp)] : []),
               ...(parallelEp ? [engine === 'vllm' ? '--vllm_enable_expert_parallel' : '--sglang_enable_ep_moe', 'true'] : []),
@@ -4946,13 +4307,9 @@ function swiftApiPlugin(): Plugin {
               env: {
                 ...spawnEnv(),
                 USE_SWIFT_V5: '1',
-                /* 日志实时：Python 对管道输出全缓冲，不设这个部署日志要等进程退出才一次性可见 */
+                /* Real-time logs: Python fully buffers pipe output; without this the deploy log is only visible all at once after the process exits */
                 PYTHONUNBUFFERED: '1',
-                /*
-                 * 独立 Ray 集群（见 rayTmpDir）；显式指定地址时不设——ray.init(address=...)
-                 * 直接 attach 目标集群（含 auto 连本机默认集群，RAY_TMPDIR 隔离会让 auto
-                 * 找不到 /tmp/ray 的 current_cluster），留空才隔离出任务内集群。
-                 */
+                /* Isolated Ray cluster (see rayTmpDir); not set when an address is explicit - ray.init(address=...) attaches to the target cluster directly (including auto connecting to the local default cluster; RAY_TMPDIR isolation makes auto miss /tmp/ray's current_cluster); only an empty value isolates a per-task cluster. */
                 ...(rayAddress ? {} : { RAY_TMPDIR: rayTmpDir(id) }),
                 ...(gpus?.length ? { CUDA_VISIBLE_DEVICES: gpus.join(',') } : {}),
               },
@@ -4967,11 +4324,7 @@ function swiftApiPlugin(): Plugin {
             const onChunk = (buf: Buffer) => buf.toString('utf-8').split('\n').filter(Boolean).forEach((l) => pushLog(task, l));
             proc.stdout?.on('data', onChunk);
             proc.stderr?.on('data', onChunk);
-            /*
-             * spawn 失败（如解释器路径失效）只发 error + close，不发 exit——
-             * 其余四类执行器都有这段，deploy 漏了会让 error 变 uncaught
-             * exception 直接崩掉 dev server，连带杀死全部在跑任务的监管。
-             */
+            /* A spawn failure (e.g. a stale interpreter path) emits only error + close, not exit - the other four executors have this; without it on deploy the error becomes an uncaught exception that crashes the dev server and kills supervision of all running tasks with it. */
             proc.on('error', (e) => {
               pushLog(task, `[TrainBench] deploy spawn 失败: ${e}`);
               task.status = 'failed';
@@ -4980,15 +4333,13 @@ function swiftApiPlugin(): Plugin {
             });
             proc.on('exit', (code) => {
               if (task.status === 'starting' || task.status === 'running') {
-                /* 成败只看退出码：曾就绪过的部署失败退出同样是失败，不是「已停止」；
-                   用户主动停止走 DELETE，那里先把状态置成 stopped，不会进这个分支 */
+                /* Success/failure depends only on the exit code: a deploy that was ready once and exited with failure is a failure, not 'stopped'; user-initiated stops go through DELETE, which sets the state to stopped first and never reaches this branch */
                 task.status = code === 0 ? 'stopped' : 'failed';
                 task.updatedAt = touchStamp();
                 if (code !== 0) pushLog(task, `[TrainBench] deploy process exited with code ${code}`);
               }
               unregisterDeployedModel(task);
-              /* 进程已死：它的进程内 Ray 集群（RAY_TMPDIR）随之终结，清掉会话
-                 残留（/tmp 小盘，多部署累积会挤爆） */
+              /* Process dead: its in-process Ray cluster (RAY_TMPDIR) dies with it; clean up the session leftovers (small /tmp disk, accumulates across deploys and can fill up) */
               try {
                 rmSync(rayTmpDir(task.id), { recursive: true, force: true });
               } catch {
@@ -5002,7 +4353,7 @@ function swiftApiPlugin(): Plugin {
             res.end(JSON.stringify({ id }));
             return;
           }
-          /* 重命名：只改 TrainBench 里的显示名，不触碰任务本体与登记 */
+          /* Rename: only changes the display name in TrainBench, never touches the task itself or the registration */
           if (req.method === 'PATCH' && taskId) {
             const task = deployTasks.get(taskId);
             if (!task) {
@@ -5031,17 +4382,14 @@ function swiftApiPlugin(): Plugin {
               return;
             }
             if (task.status === 'starting' || task.status === 'running') {
-              /*
-               * 正常任务有子进程句柄，kill 后 exit 回调会置 stopped 并摘除登记；
-               * 重启收编的孤儿没有句柄，只有记下的 pid——kill 后主动收尾。
-               */
+              /* A normal task has a child-process handle, and the exit callback after kill sets stopped and removes the registration; a restart-adopted orphan has no handle, only the recorded pid - finish it up actively after kill. */
               if (task.proc) {
                 task.proc.kill('SIGTERM');
               } else if (task.pid) {
                 try {
                   process.kill(task.pid, 'SIGTERM');
                 } catch {
-                  /* 进程已不在：直接收尾 */
+                  /* Process already gone: finalize directly */
                 }
                 task.status = 'stopped';
                 task.updatedAt = touchStamp();
@@ -5060,17 +4408,11 @@ function swiftApiPlugin(): Plugin {
         }
       });
 
-      /**
-       * 评测任务：GET 列表 / GET datasets 数据集注册表 / :id/log 日志 /
-       * POST 新建（body: { modelId, items: [{dataset, limit?}] }）/ DELETE :id 停止。
-       * 'datasets' 走 segs[0]，与任务 id（eval-* 前缀）不冲突。
-       */
+      /** Eval tasks: GET list / GET datasets dataset registry / :id/log log / POST create (body: { modelId, items: [{dataset, limit?}] })/ DELETE :id stop. 'datasets' goes through segs[0] and does not conflict with task ids (eval-* prefix). */
       server.middlewares.use('/api/eval', async (req, res) => {
         try {
 
-          /* 评测放行:api 模式(--eval_url 指向部署实例)本机进程只发请求算
-           * 指标,不加载模型不占 GPU,符合展览机轻负载原则;被测模型候选
-           * 只认 models.json 里 swift 部署 条目(管理员预部署)。 */
+          /* Eval allowed in demo mode: api mode (--eval_url pointing to a deploy instance) only sends requests from a local process to compute metrics - no model loading, no GPU usage, in line with the demo machine's light-load principle; candidate models under test are only swift deploy entries in models.json (pre-deployed by the admin). */
           const url = new URL(req.url ?? '/', 'http://local');
           const segs = url.pathname.split('/').filter(Boolean);
           const seg0 = segs[0];
@@ -5083,7 +4425,7 @@ function swiftApiPlugin(): Plugin {
           }
           if (req.method === 'GET' && !seg0) {
             res.setHeader('Content-Type', 'application/json');
-            /* 最近更新排最前（与训练列表同规则）；缺省兜底 startedAt */
+            /* Most recently updated first (same rule as the training list); falls back to startedAt */
             const tasks = [...evalTasks.values()].sort((a, b) =>
               (b.updatedAt ?? b.startedAt).localeCompare(a.updatedAt ?? a.startedAt),
             );
@@ -5103,11 +4445,7 @@ function swiftApiPlugin(): Plugin {
           }
           if (req.method === 'POST' && !seg0) {
             const body = await readJsonBody(req);
-            /*
-             * 两形态互斥：api 模式（models.json 的 modelId）或本地直评
-             * （local: { model, adapters?, gpus? }——底座 + checkpoint 直接评）。
-             * 本地模式给 Research watcher 与 agent 用，也允许评测页手填。
-             */
+            /* Two mutually exclusive forms: api mode (modelId from models.json) or local direct eval (local: { model, adapters?, gpus? } - base + checkpoint evaluated directly). The local form is for the Research watcher and the agent, and is also allowed when manually filled on the eval page. */
             const localBody =
               body.local && typeof body.local === 'object' && !Array.isArray(body.local) ? body.local : null;
             const local = localBody
@@ -5150,11 +4488,7 @@ function swiftApiPlugin(): Plugin {
               res.end(JSON.stringify({ error: '至少选择一个评测集' }));
               return;
             }
-            /*
-             * 本地直评是占卡作业（api 模式打的是远端端点）：与训练/导出/部署
-             * 同一道卡位/磁盘守卫——此前评测「卫人而不被人卫」，手动提交可与
-             * 在跑训练撞卡（watcher 的自动路径自己挑了空闲卡，不受此影响）。
-             */
+            /* Local direct eval is a GPU-occupying job (api mode hits a remote endpoint): it goes through the same GPU slot/disk guard as training/export/deploy - previously eval 'guarded others but was not guarded', so manual submits could collide with a running training (the watcher's automatic path picks free GPUs itself and was unaffected). */
             const evalGuardErr = gpuConflictError(local?.gpus) ?? diskGuardError();
             if (evalGuardErr) {
               res.statusCode = 409;
@@ -5187,7 +4521,7 @@ function swiftApiPlugin(): Plugin {
             res.end(JSON.stringify({ id }));
             return;
           }
-          /* 重命名：只改 TrainBench 里的显示名，不触碰任务本体与结果文件 */
+          /* Rename: only changes the display name in TrainBench, never touches the task itself or the result files */
           if (req.method === 'PATCH' && seg0) {
             const task = evalTasks.get(seg0);
             if (!task) {
@@ -5215,7 +4549,7 @@ function swiftApiPlugin(): Plugin {
               res.end(JSON.stringify({ error: 'unknown eval task' }));
               return;
             }
-            /* 已终态的任务没有可停的进程，不改写终态（否则 done 会被改成 stopped） */
+            /* A task already in a final state has no process to stop; do not rewrite the final state (otherwise done would become stopped) */
             if (task.status === 'starting' || task.status === 'running') {
               task.status = 'stopped';
               task.proc?.kill('SIGTERM');
@@ -5234,17 +4568,11 @@ function swiftApiPlugin(): Plugin {
         }
       });
 
-      /**
-       * 导出任务：GET 列表 / :id/log 日志 / POST 新建（body 见 startExport 入参）/
-       * PATCH :id 重命名 / DELETE :id 停止。导出是有限作业，没有 starting 态。
-       */
+      /** Export tasks: GET list / :id/log log / POST create (body: see startExport params)/ PATCH :id rename / DELETE :id stop. Export is a bounded job with no starting state. */
       server.middlewares.use('/api/export', async (req, res) => {
         try {
 
-          /*
-           * 展览模式禁执行:多用户共用运行机器,本功能会在展览机上 spawn
-           * 进程(GPU/解释器),绕过前端的直接调用也不该落地。只读列表照常。
-           */
+          /* Demo mode forbids execution: multiple users share the host machine; this feature spawns processes (GPU/interpreter) on the demo machine, and direct calls bypassing the frontend should not land either. Read-only list as usual. */
           if (launchMode() === 'expo' && (req.method === 'POST' || req.method === 'DELETE')) {
             res.statusCode = 403;
             res.setHeader('Content-Type', 'application/json');
@@ -5257,7 +4585,7 @@ function swiftApiPlugin(): Plugin {
 
           if (req.method === 'GET' && !seg0) {
             res.setHeader('Content-Type', 'application/json');
-            /* 最近更新排最前（与训练列表同规则）；缺省兜底 startedAt */
+            /* Most recently updated first (same rule as the training list); falls back to startedAt */
             const tasks = [...exportTasks.values()].sort((a, b) =>
               (b.updatedAt ?? b.startedAt).localeCompare(a.updatedAt ?? a.startedAt),
             );
@@ -5294,7 +4622,7 @@ function swiftApiPlugin(): Plugin {
               .map((p: unknown) => String(p ?? '').trim())
               .filter(Boolean);
             const extraArgs = String(body.extraArgs ?? '').trim() || undefined;
-            /* 卡位与磁盘守卫：导出要加载模型，与训练同属重作业 */
+            /* GPU slot and disk guards: export loads a model and is a heavy job like training */
             const guardErr = gpuConflictError(gpus) ?? diskGuardError();
             if (guardErr) {
               res.statusCode = 409;
@@ -5302,7 +4630,7 @@ function swiftApiPlugin(): Plugin {
               res.end(JSON.stringify({ error: guardErr }));
               return;
             }
-            /* 与 CLI 的 _validate_export 同一套早失败，把报错留在提交时刻 */
+            /* Same early failures as the CLI's _validate_export, keeping errors at submit time */
             if (!model) {
               res.statusCode = 400;
               res.setHeader('Content-Type', 'application/json');
@@ -5356,7 +4684,7 @@ function swiftApiPlugin(): Plugin {
             res.end(JSON.stringify({ id }));
             return;
           }
-          /* 重命名：只改 TrainBench 里的显示名，不触碰任务本体与产物 */
+          /* Rename: only changes the display name in TrainBench, never touches the task itself or the artifacts */
           if (req.method === 'PATCH' && seg0) {
             const task = exportTasks.get(seg0);
             if (!task) {
@@ -5402,11 +4730,7 @@ function swiftApiPlugin(): Plugin {
         }
       });
 
-      /**
-       * 候选清单：新建页可搜索下拉的数据源。真相源是 swift 的模型/数据集注册
-       * 表（MODEL_MAPPING / DATASET_MAPPING），探测一次后缓存——swift 新增
-       * 模型后重启 TrainBench 即自动出现，无需改前端。
-       */
+      /** Candidate list: data source of the searchable dropdown on the create page. Source of truth is swift's model/dataset registries (MODEL_MAPPING / DATASET_MAPPING), probed once then cached - new swift models appear automatically after a TrainBench restart, no frontend changes needed. */
       server.middlewares.use('/api/catalog', async (_req, res) => {
         try {
           const catalog = await listCatalog();
@@ -5418,10 +4742,7 @@ function swiftApiPlugin(): Plugin {
         }
       });
 
-      /*
-       * 本机训练 ckpt 清单（新建页模型下拉候选的补充源）：实时扫描、不缓存
-       * ——ckpt 随训练与清理动态增删，删了即从下拉消失。见 scanLocalCheckpoints。
-       */
+      /* Local training ckpt list (extra source of create-page model dropdown candidates): scanned live, not cached - ckpts appear and disappear with training and cleanup, so deleted ones drop from the dropdown. See scanLocalCheckpoints. */
       server.middlewares.use('/api/ckpt-catalog', (_req, res) => {
         try {
           res.setHeader('Content-Type', 'application/json');
@@ -5432,13 +4753,7 @@ function swiftApiPlugin(): Plugin {
         }
       });
 
-      /*
-       * 技能清单：GET /api/skills 列表 / GET /api/skills/doc?skill=&file= 附属
-       * 文档正文。首页把每份 skill 的 SKILL.md 注入 system 上下文（附属文件
-       * 只报清单，不进上下文——skill 本身就是渐进展开结构）；模型按需用
-       * read_skill 工具取深度文档，不然清单挂在那里却物理不可达，会被模型
-       * 拿 read_file/shell 乱翻工作空间。路径无前缀撞车，注册位置不构成安全边界。
-       */
+      /* Skill list: GET /api/skills list / GET /api/skills/doc?skill=&file= attached document body. The home page injects each skill's SKILL.md into the system context (attached files are only listed, not injected - a skill is itself a progressively-disclosed structure); the model fetches deep docs on demand with the read_skill tool, otherwise the listing would dangle physically unreachable and the model would rummage through the workspace with read_file/shell. No path prefix collisions; the registration location is not a security boundary. */
       server.middlewares.use('/api/skills', async (req, res) => {
         try {
           const url = new URL(req.url ?? '/', 'http://local');
@@ -5470,30 +4785,19 @@ function swiftApiPlugin(): Plugin {
         }
       });
 
-      /*
-       * 启动模式：GET /api/mode → { mode }。前端 boot 时读一次决定展览形态。
-       * 注意挂载路径是 /api/models 的字符串前缀（'mode' + 'ls'），必须注册在
-       * /api/models 之后——那边所有分支都终结响应，这里的顺序才不构成拦截。
-       */
+      /* Launch mode: GET /api/mode -> { mode }. The frontend reads it once at boot to decide the demo form. Note the mount path is a string prefix of /api/models ('mode' + 'ls'), so it must be registered after /api/models - all branches there terminate the response, so the ordering here does not intercept. */
       server.middlewares.use('/api/mode', (_req, res) => {
         res.setHeader('Content-Type', 'application/json');
         res.end(JSON.stringify({ mode: launchMode() }));
       });
 
-      /*
-       * hub 来源与锁定态：GET /api/hub → { hub, locked }。locked = 启动时设了
-       * TRAINBENCH_HUB——集成式部署把 hub 定死在环境里，设置页据此禁用开关
-       * （改了也会被 env 覆盖，与其让用户白改不如直接说明）。
-       */
+      /* Hub source and lock state: GET /api/hub -> { hub, locked }. locked = TRAINBENCH_HUB was set at startup - integrated deployments pin the hub in the environment, and the settings page disables the toggle accordingly (changes would be overridden by env; better to state it than let the user edit in vain). */
       server.middlewares.use('/api/hub', (_req, res) => {
         res.setHeader('Content-Type', 'application/json');
         res.end(JSON.stringify({ hub: hubMode(), locked: hubEnvLocked() }));
       });
 
-      /*
-       * 首页默认模型：GET /api/ms-models → { models, default, source }。
-       * 两种模式都可调用（normal 模式前端不消费），dolphin 不可达时返回空清单。
-       */
+      /* Home page default models: GET /api/ms-models -> { models, default, source }. Callable in both modes (not consumed by the frontend in normal mode); returns an empty list when dolphin is unreachable. */
       server.middlewares.use('/api/ms-models', async (_req, res) => {
         try {
           res.setHeader('Content-Type', 'application/json');
@@ -5505,20 +4809,12 @@ function swiftApiPlugin(): Plugin {
       });
 
 
-      /*
-       * 全局偏好：GET 全量读 / POST 全量写（~/.trainbench/trainbench-settings.json）。
-       * 全量语义最简单——前端持整份状态，改一个字段也 POST 整份；无并发写方，
-       * 无需局部更新。路径无前缀撞车（没有其它 /api/settings* 端点）。
-       */
+      /* Global preferences: GET reads all / POST writes all (~/.trainbench/trainbench-settings.json). Whole-object semantics is simplest - the frontend holds the entire state and POSTs it all even for one field; no concurrent writers, no partial updates needed. No path prefix collisions (no other /api/settings* endpoints). */
       server.middlewares.use('/api/settings', async (req, res) => {
         try {
           if (req.method === 'GET') {
             res.setHeader('Content-Type', 'application/json');
-            /*
-             * 展览模式返回空对象（= 前端全默认）：trainbench-settings.json 是机器侧
-             * 共享文件，读它会把他人/历史配置带进展览会话；写它更会互相覆盖。
-             * 前端在展览模式下把改动全部留在浏览器会话内存。
-             */
+            /* Demo mode returns an empty object (= frontend all defaults): trainbench-settings.json is a shared host-side file; reading it would bring other users'/historical configs into demo sessions, and writing it would overwrite others. In demo mode the frontend keeps all changes in browser session memory. */
             res.end(JSON.stringify(launchMode() === 'expo' ? {} : loadTrainbenchSettings()));
             return;
           }
@@ -5549,17 +4845,11 @@ function swiftApiPlugin(): Plugin {
         }
       });
 
-      /**
-       * 插件登记：GET 列表 / POST upsert（body: { id?, source, tags?, note? }）/
-       * DELETE :id。单中间件内部按剩余段分发（对齐 eval/export，避开前缀撞车）。
-       */
+      /** Plugin registry: GET list / POST upsert (body: { id?, source, tags?, note? })/ DELETE :id. Dispatched by remaining segments inside a single middleware (aligned with eval/export, avoiding prefix collisions). */
       server.middlewares.use('/api/plugins', async (req, res) => {
         try {
 
-          /*
-           * 展览模式禁写:机器侧这份文件是多用户共享面,任何写入都会串到
-           * 别人的会话里。列表照读(只读展示),增改一律 403。
-           */
+          /* Demo mode forbids writes: this host-side file is a shared surface for multiple users; any write would leak into someone else's session. The list is still readable (read-only display); create/update return 403. */
           if (launchMode() === 'expo' && (req.method === 'POST' || req.method === 'DELETE')) {
             res.statusCode = 403;
             res.setHeader('Content-Type', 'application/json');
@@ -5572,7 +4862,7 @@ function swiftApiPlugin(): Plugin {
 
           if (req.method === 'GET' && !seg0) {
             res.setHeader('Content-Type', 'application/json');
-            /* 登记条目 + 工作空间 plugins/ 扫描（agent 产出），同名不覆盖 */
+            /* Registered entries + workspace plugins/ scan (agent output); same-name entries are not overwritten */
             res.end(JSON.stringify({ plugins: [...loadPlugins(), ...workspacePlugins()] }));
             return;
           }
@@ -5608,15 +4898,7 @@ function swiftApiPlugin(): Plugin {
         }
       });
 
-      /*
-       * 热重启生命周期：vite 改配置重启是同进程内重启（node 进程不退出、子进程
-       * stdin 不断 EOF），两张注册表在模块级、由下面的 close 钩子清空——旧会话进程
-       * 若不清理就被清空后的注册表遗忘，继续占着 GPU，预热又起一份新的（同一实验多份
-       * 占卡）。server 关闭（热重启 / 整体退出）时给注册表内每个会话发 release
-       * 让进程自行收尾；10s 不退则 SIGKILL 兜底（ray actor 与 driver 共命运，
-       * driver 死则 raylet 回收）。整进程被杀的场景不依赖此钩子：stdin EOF 会让
-       * session.py 自己走 _release + twinkle.shutdown 退出。
-       */
+      /* Hot-restart lifecycle: a vite config restart restarts in the same process (node does not exit, child stdin never EOFs); the two registries are module-level and cleared by the close hook below - old session processes, if not cleaned up, are forgotten by the emptied registries and keep holding GPUs while prewarm starts another copy (multiple GPU-holding copies of one experiment). On server close (hot restart / full exit) send release to every session in the registries so the processes wind down themselves; SIGKILL fallback after 10s (ray actors share the driver's fate - when the driver dies the raylet reclaims them). Full-process kills do not rely on this hook: stdin EOF makes session.py exit on its own via _release + twinkle.shutdown. */
       server.httpServer?.on('close', () => {
         for (const s of workflowSessions.values()) {
           const proc = s.proc;
@@ -5631,13 +4913,7 @@ function swiftApiPlugin(): Plugin {
         workflowKeys.clear();
       });
 
-      /*
-       * Idle cap of prewarmed sessions (WORKFLOW_PREWARM_IDLE_MS)：只 spawn 过、从未收到
-       * run 的会话除了声明的卡什么都不持有，空闲超时即 release——看一眼实验页不再
-       * 留下常驻进程。运行过的会话资源常驻是设计（同 key 复用、显式 release），不在
-       * 回收之列。'queued' = 一次 run 提交正持有会话；'releasing' = 已在退出。释放
-       * 后同 key 再点运行会经 ensureSession 重新冷启动。
-       */
+      /* Idle cap of prewarmed sessions (WORKFLOW_PREWARM_IDLE_MS): sessions that were only spawned and never received a run hold nothing but their declared GPUs and are released on idle timeout - glancing at the experiment page no longer leaves resident processes. Sessions that have run keep resident resources by design (same-key reuse, explicit release) and are not reclaimed. 'queued' = a run submission holds the session; 'releasing' = already exiting. After release, clicking run on the same key cold-starts again via ensureSession. */
       const workflowReapTimer = setInterval(() => {
         const now = Date.now();
         for (const s of workflowSessions.values()) {
@@ -5648,22 +4924,14 @@ function swiftApiPlugin(): Plugin {
       }, WORKFLOW_REAP_INTERVAL_MS);
       server.httpServer?.on('close', () => clearInterval(workflowReapTimer));
 
-      /* 仅启动/复用进程；调用入口取得 busy 锁后才发送 update/run。GPU 分配是
-       * 声明 resource 段的一部分：session 自己从 graph.json 读取（本机选卡时
-       * 子进程内设 CUDA_VISIBLE_DEVICES，集群模式 ray.init(address)），中间件
-       * 不再另设一条选卡通道。 */
+      /* Only start/reuse the process; the call site acquires the busy lock before sending update/run. GPU allocation is part of the declared resource section: the session reads it from graph.json itself (CUDA_VISIBLE_DEVICES set inside the child for local GPU picks; ray.init(address) in cluster mode); the middleware sets up no separate GPU-pick channel. */
       function ensureSession(key: string, graph: { nodes: any[]; edges: any[]; resource?: any }): WorkflowSession {
         const existing = workflowKeys.get(key);
         const live = existing ? workflowSessions.get(existing) : undefined;
         if (live && workflowSessionAlive(live)) {
           return live;
         }
-        /*
-         * 编排会话复用任务守卫：graph 的 resource 段声明本机选卡（resource.cards
-         * 数字数组，见 swift/dev/webui/graph.py 的 resource 声明键）时查卡位冲突；
-         * 新建会话要跑训练/导出节点，水位同样要查。
-         * 抛错由外层路由的 catch 统一回给提交方（fail loudly，带可行动文案）。
-         */
+        /* Orchestration session reuse task guard: when the graph's resource section declares local GPU picks (resource.cards, an array of numbers; see the resource declaration keys in swift/dev/webui/graph.py), check GPU slot conflicts; a new session that will run training/export nodes also needs the disk watermark check. Errors are returned to the submitter by the outer route's catch (fail loudly with actionable text). */
         const declaredGpus = declaredCards(graph?.resource);
         const guardErr = gpuConflictError(declaredGpus) ?? diskGuardError();
         if (guardErr) throw new Error(guardErr);
@@ -5682,7 +4950,7 @@ function swiftApiPlugin(): Plugin {
         const proc = spawn(resolvePython(), ['-m', 'swift.dev.webui.session', join(dir, 'graph.json')], {
           cwd: dir,
           env: {
-            /* 与其余执行器同一环境源：解释器选谁，PATH 就优先谁的 bin（spawnEnv） */
+            /* Same environment source as the other executors: the chosen interpreter's bin goes first on PATH (spawnEnv) */
             ...spawnEnv(),
             USE_SWIFT_V5: '1',
           },
@@ -5691,7 +4959,7 @@ function swiftApiPlugin(): Plugin {
         session.proc = proc;
         workflowSessions.set(id, session);
         if (key) workflowKeys.set(key, id);
-        /* 解码器保留跨 chunk 的 UTF-8 字节；两条流分别缓存未完成行。 */
+        /* The decoders preserve UTF-8 bytes across chunks; the two streams buffer incomplete lines separately. */
         for (const stream of [proc.stdout, proc.stderr]) {
           const decoder = new StringDecoder('utf8');
           let pending = '';
@@ -5716,7 +4984,7 @@ function swiftApiPlugin(): Plugin {
           session.state = 'lost';
           handleSessionLine(session, `[TrainBench] 会话进程异常：${error.message}`);
         });
-        // close 在 stdout/stderr 排空后触发，末尾的 run_end 不会被退出事件覆盖。
+        // close fires after stdout/stderr drain, so a trailing run_end is not overwritten by the exit event.
         proc.on('close', (code) => {
           handleSessionLine(session, `[workflow] ${JSON.stringify({
             event: 'session_exit', state: code === 0 ? 'released' : 'lost', exit: code,
@@ -5725,8 +4993,7 @@ function swiftApiPlugin(): Plugin {
         return session;
       }
 
-      /* 查会话：内存命中；进程已死且状态非 released → lost（进程丢失明确显示，
-       * 不能按退出码自动重发训练）。 */
+      /* Session lookup: memory hit; process dead with state not released -> lost (a lost process is shown explicitly; it must not be auto-resent as training based on the exit code). */
       function resolveWorkflowSession(id: string): WorkflowSession | null {
         const session = workflowSessions.get(id);
         if (!session) return null;
@@ -5737,7 +5004,7 @@ function swiftApiPlugin(): Plugin {
         return session;
       }
 
-      /* 会话的公开形态（GET 回给前端的字段镜像） */
+      /* Public form of a session (field mirror returned to the frontend by GET) */
       function publicSession(session: WorkflowSession): Record<string, any> {
         return {
           id: session.id, key: session.key, state: session.state,
@@ -5751,12 +5018,7 @@ function swiftApiPlugin(): Plugin {
         };
       }
 
-      /*
-       * 从会话日志提取真实的失败原因：bootstrap / 运行期崩溃的 Traceback 走
-       * stderr 进日志环，HTTP 层若只回笼统文案，用户就看不到「选卡不足」这类
-       * 自己就能解决的问题。取最后一个 Traceback 块的异常行；环形缓冲把头
-       * 裁掉了就退化为扫尾部最近一条异常形态的行。
-       */
+      /* Extract the real failure reason from the session log: tracebacks from bootstrap / runtime crashes go into the log ring via stderr; if the HTTP layer only returned a generic message, users would not see self-fixable issues like 'not enough GPUs selected'. Take the exception line of the last Traceback block; if the ring buffer cut off the head, fall back to scanning the tail for the most recent exception-shaped line. */
       function lastSessionError(session: WorkflowSession): string | null {
         const lines = session.log;
         const tb = lines.lastIndexOf('Traceback (most recent call last):');
@@ -5775,10 +5037,7 @@ function swiftApiPlugin(): Plugin {
         return null;
       }
 
-      /* 画布声明的双形态归一：params 数组（label/value）或 dict；边字段 from/to 双兼容。
-       * dict 形态的参数值保持原类型（不统一 String）；frames/edge id/slot 原样透传；
-       * resource 段（本机选卡 / 集群地址+卡数）属于会话的放置规划输入，中间件无权
-       * 丢弃也无权改写——session 靠它规划 DeviceGroup，丢了就是「没有 GPU 分配」。 */
+      /* Normalize the two canvas declaration forms: params as array (label/value) or dict; edge fields from/to both accepted. Dict-form param values keep their original type (not stringified); frames/edge id/slot passed through as is; the resource section (local GPU picks / cluster address + GPU count) is placement-planning input for the session, which the middleware has no right to drop or rewrite - the session plans the DeviceGroup from it, and losing it means 'no GPU allocation'. */
       function normalizeGraph(graph: any): {
         version: number; workflow_id: string; nodes: any[]; edges: any[]; frames?: any[];
         resource?: any;
@@ -5817,8 +5076,7 @@ function swiftApiPlugin(): Plugin {
           })
           .filter((e: any) => e.source && e.target);
         const frames = Array.isArray(graph?.frames) ? graph.frames : undefined;
-        /* version/workflow_id 透传：session 只认声明版本且要求非空身份，剥掉它们
-         * 等于把每张合法图变成「旧图必须显式升级」的拒绝——中间件无权改写声明。 */
+        /* version/workflow_id passed through: the session only accepts the declared version and requires a non-empty identity; stripping them would turn every valid graph into a 'legacy graph must be upgraded explicitly' rejection - the middleware has no right to rewrite the declaration. */
         const version = Number.isInteger(graph?.version) ? graph.version : 3;
         const workflowId = String(graph?.workflow_id ?? '').trim();
         const resource = graph?.resource && typeof graph.resource === 'object'
@@ -5830,7 +5088,7 @@ function swiftApiPlugin(): Plugin {
         };
       }
 
-      /* 等一条命令回执：session 的 stdout 会把带 request_id/op 的 reply 写回事件流 */
+      /* Wait for one command reply: the session's stdout writes the reply with request_id/op back into the event stream */
       async function waitForReply(session: WorkflowSession, requestId: string,
                                   timeoutMs: number): Promise<any> {
         const deadline = Date.now() + timeoutMs;
@@ -5854,7 +5112,7 @@ function swiftApiPlugin(): Plugin {
       let inspectionProc: ChildProcess | undefined;
       let inspectionReady = false;
       let inspectionSeq = 0;
-      /* 失败退避：进程起不来时按用户停顿节奏反复 spawn 一个要 import torch 的解释器会卡住 dev server。 */
+      /* Failure backoff: repeatedly spawning a torch-importing interpreter at the user's click cadence when the process cannot start would hang the dev server. */
       let inspectionFailedAt = 0;
       let inspectionFailure = '';
       const inspectionPending = new Map<string, PendingInspection>();
@@ -5874,7 +5132,7 @@ function swiftApiPlugin(): Plugin {
         inspectionPending.clear();
       }
 
-      /* 结构预览只加载 Python 注册表，不启动 Ray、不规划或占用 GPU。 */
+      /* The structure preview only loads the Python registry; no Ray startup, no GPU planning or occupation. */
       function ensureInspectionProcess(): ChildProcess {
         if (inspectionProc && inspectionProc.exitCode === null && !inspectionProc.killed) return inspectionProc;
         if (inspectionFailedAt && Date.now() - inspectionFailedAt < 5000) throw new Error(inspectionFailure);
@@ -5886,7 +5144,7 @@ function swiftApiPlugin(): Plugin {
         });
         inspectionProc = proc;
         inspectionReady = false;
-        /* 留住 stderr 尾巴：模块没装（老版 ms-swift）时只有这里能说清原因。 */
+        /* Keep the stderr tail: when the module is not installed (older ms-swift) this is the only place that explains why. */
         let stderrTail = '';
         const decoder = new StringDecoder('utf8');
         let pending = '';
@@ -5911,7 +5169,7 @@ function swiftApiPlugin(): Plugin {
               if (reply.ok) waiter.resolve(reply.result);
               else waiter.reject(new Error(String(reply.error ?? '模型结构检查失败')));
             } catch {
-              /* 非协议输出不属于这个请求通道。 */
+              /* Non-protocol output does not belong to this request channel. */
             }
           }
         };
@@ -5920,8 +5178,8 @@ function swiftApiPlugin(): Plugin {
         proc.stderr?.on('data', (buf: Buffer) => {
           stderrTail = (stderrTail + buf.toString('utf-8')).slice(-600);
         });
-        /* 子进程先死时 write 会 EPIPE：没有监听就是 uncaughtException，整个 dev server 挂掉。 */
-        proc.stdin?.on('error', () => { /* 交给 close 分支回错误 */ });
+        /* Write EPIPEs if the child dies first; without a listener it becomes an uncaughtException that takes down the whole dev server. */
+        proc.stdin?.on('error', () => { /* Let the close branch report the error */ });
         proc.on('error', (error) => {
           if (inspectionProc === proc) inspectionProc = undefined;
           noteInspectionFailure(`模型检查进程异常：${error.message}`);
@@ -5929,7 +5187,7 @@ function swiftApiPlugin(): Plugin {
         proc.on('close', (code) => {
           if (inspectionProc === proc) inspectionProc = undefined;
           if (inspectionPending.size === 0) {
-            /* 空闲态自行退出（如被杀）只留退避，不必报给谁。 */
+            /* Idle self-exits (e.g. killed) only trigger backoff; nothing to report. */
             inspectionFailedAt = Date.now();
             inspectionFailure = `模型检查进程已退出（${code}）`;
             inspectionReady = false;
@@ -5966,7 +5224,7 @@ function swiftApiPlugin(): Plugin {
               timeout_s: timeoutS,
             }) + '\n');
           } catch (e) {
-            /* 同步写失败（流已销毁）：立刻收口，别留一个只能等超时的 pending。 */
+            /* Synchronous write failure (stream already destroyed): settle immediately instead of leaving a pending that can only time out. */
             inspectionPending.delete(requestId);
             clearTimeout(timer);
             reject(e instanceof Error ? e : new Error(String(e)));
@@ -5981,14 +5239,11 @@ function swiftApiPlugin(): Plugin {
         failInspections('模型检查服务已停止');
       });
 
-      /* 编排实验 CRUD：脚手架是初始状态，实验本体持久在 ~/.trainbench/flows.json */
+      /* Orchestration experiment CRUD: the scaffold is the initial state; experiments persist in ~/.trainbench/flows.json */
       server.middlewares.use('/api/flows', async (req, res) => {
         try {
 
-          /*
-           * 展览模式禁写:机器侧这份文件是多用户共享面,任何写入都会串到
-           * 别人的会话里。列表照读(只读展示),增改一律 403。
-           */
+          /* Read-only in exhibition mode: this machine-side file is shared across users, so any write leaks into other sessions. List still readable (display only); create/update return 403. */
           if (launchMode() === 'expo' && (req.method === 'POST' || req.method === 'DELETE')) {
             res.statusCode = 403;
             res.setHeader('Content-Type', 'application/json');
@@ -6002,10 +5257,7 @@ function swiftApiPlugin(): Plugin {
           if (req.method === 'GET' && !seg0) {
             res.setHeader('Content-Type', 'application/json');
             res.end(JSON.stringify({
-              /* 最近更新排最前（与任务列表同规则）：flows.json 自带 updatedAt
-               * （旧数据缺此字段时兜底 ''，排最后）。每个实验附它的常驻会话状
-               * 态（仅进程活着的）：列表页据此显示「资源占用中/运行中」并给出
-               * 释放入口——释放是归还显存的唯一通道，只藏在编辑页里用户找不到。 */
+              /* Most recently updated first (same rule as the task list): flows.json carries updatedAt (legacy entries without it fall back to '' and sort last). Each experiment is attached its resident session state (only while the process is alive) so the list page can show 'resources in use / running' and offer a release entry — release is the only way to return GPU memory, and hiding it on the edit page makes it unfindable. */
               flows: [...flows]
                 .sort((a, b) => (b.updatedAt ?? '').localeCompare(a.updatedAt ?? ''))
                 .map((f) => {
@@ -6082,13 +5334,7 @@ function swiftApiPlugin(): Plugin {
         }
       });
 
-/* 展览模式的编排档位守卫：local（本机选卡规划 DeviceGroup）与空地址
- * cluster（留空 = 任务内在展览机起独立 ray 集群）都会吃展览机资源，
- * 一律拒；带外部集群地址的 cluster 与 remote（引擎全是 served objects）
- * 放行——判据与训练「仅 mode=remote」同源（能否逃逸出展览机），编排
- * 多一条真正的 ray 集群通道。prewarm 与运行提交共用本守卫：预热 spawn
- * 的就是同一个会话进程。resource 段缺省按 local 拦（没声明资源 = 必然
- * 要本机规划）。 */
+/* Exhibition-mode tier guard for orchestration: local (local card planning via DeviceGroup) and cluster with an empty address (blank = start a dedicated ray cluster on the exhibition machine) both consume exhibition-machine resources and are rejected; cluster with an external cluster address and remote (all served objects) are allowed — same criterion as training's 'mode=remote only' (can it escape the exhibition machine), plus a real ray cluster channel for orchestration. Prewarm shares this guard with run submission: prewarm spawns the very same session process. A missing resource section is treated as local (no declared resources = local planning is inevitable). */
 function expoWorkflowBlocked(graph: { resource?: { mode?: unknown; cluster_address?: unknown } }): boolean {
   const resource = graph?.resource;
   const mode = String(resource?.mode ?? 'local');
@@ -6110,7 +5356,7 @@ function expoWorkflowBlocked(graph: { resource?: { mode?: unknown; cluster_addre
             return;
           }
 
-          /* 会话日志：stdout 环形镜像 */
+          /* Session log: ring mirror of stdout */
           if (req.method === 'GET' && seg0 && segs[1] === 'log') {
             const session = workflowSessions.get(seg0);
             if (!session) {
@@ -6122,10 +5368,7 @@ function expoWorkflowBlocked(graph: { resource?: { mode?: unknown; cluster_addre
             res.end(JSON.stringify({ lines: session.log }));
             return;
           }
-          /* 旧图升级：one-shot 子进程跑 GraphUpgrade.preview。声明先过
-           * normalizeGraph（与提交运行同一套序列化转换，不拿 label/value 编辑态
-           * 当执行声明）；choices 未清零时 can_confirm=false，前端展示升级问题
-           * 并禁止运行/自动保存，用户确认副本后才替换编辑态。 */
+          /* Legacy graph upgrade: a one-shot child process runs GraphUpgrade.preview. The declaration first goes through normalizeGraph (the same serialization transform as run submission, not the label/value editing state); can_confirm=false while choices remain, the frontend shows the upgrade issues and blocks run/autosave, and the editing state is replaced only after the user confirms the copy. */
           if (req.method === 'POST' && seg0 === 'upgrade' && !segs[1]) {
             const body = await readJsonBody(req);
             const graph = normalizeGraph(body?.graph ?? body);
@@ -6141,12 +5384,12 @@ function expoWorkflowBlocked(graph: { resource?: { mode?: unknown; cluster_addre
               stderrTail.push(buf.toString('utf-8'));
               if (stderrTail.length > 40) stderrTail.shift();
             });
-            /* 先喂 stdin 再等退出：close 之后才写会 EPIPE，子进程收到 EOF 才会算完回包 */
-            proc.stdin?.on('error', () => { /* 子进程提前退出时静默：退出码分支已回错误 */ });
+            /* Feed stdin before waiting for exit: writing after close EPIPEs, and the child only finishes computing the reply once it gets EOF */
+            proc.stdin?.on('error', () => { /* Silent on early child exit: the exit-code branch already reported the error */ });
             try {
               proc.stdin?.write(JSON.stringify({ graph, selections: body?.selections ?? undefined }));
               proc.stdin?.end();
-            } catch { /* 同上：交给退出码分支 */ }
+            } catch { /* Same as above: defer to the exit-code branch */ }
             const exitCode = await new Promise<number | null>((resolve) => {
               proc.on('error', () => resolve(null));
               proc.on('close', (code) => resolve(code));
@@ -6165,8 +5408,7 @@ function expoWorkflowBlocked(graph: { resource?: { mode?: unknown; cluster_addre
             res.end(raw);
             return;
           }
-          /* 按业务 key 查会话：编辑页回到实验时恢复运行态（在途运行/节点灯/停止入口）。
-           * 页面切走只丢前端引用，会话本体常驻在这里——key 是接回引用的把手。 */
+          /* Session lookup by business key: restores the running state (in-flight run / node lights / stop entry) when the edit page returns to the experiment. Leaving the page only drops the frontend reference; the session itself lives here — the key is the handle to reattach it. */
           if (req.method === 'GET' && !seg0) {
             const key = (url.searchParams.get('key') ?? '').trim();
             const id = key ? workflowKeys.get(key) : '';
@@ -6184,7 +5426,7 @@ function expoWorkflowBlocked(graph: { resource?: { mode?: unknown; cluster_addre
             }));
             return;
           }
-          /* 会话状态 + 事件流（真实调用事件驱动节点灯，非日志猜测） */
+          /* Session state + event stream (node lights driven by real call events, not log guessing) */
           if (req.method === 'GET' && seg0) {
             const session = resolveWorkflowSession(seg0);
             if (!session) {
@@ -6199,10 +5441,7 @@ function expoWorkflowBlocked(graph: { resource?: { mode?: unknown; cluster_addre
             }));
             return;
           }
-          /* 预热：进编辑页就把常驻会话起起来（只 spawn 不 run），把冷启动
-           * （python import + ray + DeviceGroup 声明）藏在用户看图的时间里，
-           * 首次点运行不再干等 bootstrap。失败由调用方静默忽略，运行提交
-           * 路径会重新走 ensureSession 并把真实错误报给用户。 */
+          /* Prewarm: start the resident session on entering the edit page (spawn only, no run) to hide cold start (python imports + ray + DeviceGroup declaration) in the time the user spends reading the graph, so the first run click no longer waits on bootstrap. Failures are silently ignored here; the run submission path re-runs ensureSession and reports the real error to the user. */
           if (req.method === 'POST' && seg0 === 'prewarm') {
             const body = await readJsonBody(req);
             const key = String(body?.workflowKey ?? body?.key ?? '').trim();
@@ -6225,12 +5464,12 @@ function expoWorkflowBlocked(graph: { resource?: { mode?: unknown; cluster_addre
             res.end(JSON.stringify({ id: session.id, state: session.state }));
             return;
           }
-          /* 发起/复用常驻会话并发 run 命令：同 key 不 spawn、资源常驻 */
+          /* Start/reuse the resident session and send the run command: same key does not respawn; resources stay resident */
           if (req.method === 'POST' && !seg0) {
             const body = await readJsonBody(req);
             const key = String(body?.workflowKey ?? body?.key ?? '').trim();
             const graph = normalizeGraph(body?.graph);
-            /* 声明身份兜底：图没写 workflow_id 时用会话 key（同一个常驻身份），空身份会被 session 拒。 */
+            /* Identity fallback: use the session key when the graph has no workflow_id (same resident identity); an empty identity is rejected by session. */
             if (key && !graph.workflow_id) graph.workflow_id = key;
             if (!graph.nodes.length) {
               res.statusCode = 400;
@@ -6238,7 +5477,7 @@ function expoWorkflowBlocked(graph: { resource?: { mode?: unknown; cluster_addre
               res.end(JSON.stringify({ error: '画布声明不完整：需要至少一个节点' }));
               return;
             }
-            /* 档位守卫先于 ensureSession：被拒档位绝不能把会话进程 spawn 出来 */
+            /* Tier guard runs before ensureSession: a rejected tier must never spawn a session process */
             if (launchMode() === 'expo' && expoWorkflowBlocked(graph)) {
               res.statusCode = 403;
               res.setHeader('Content-Type', 'application/json');
@@ -6246,8 +5485,7 @@ function expoWorkflowBlocked(graph: { resource?: { mode?: unknown; cluster_addre
               return;
             }
             const target = String(body?.target ?? '').trim() || undefined;
-            /* session 的 run 契约是 component|full：带目标跑一段/一环，不带目标
-             * 跑整图。旧词表（to_target/debug/train）在 session 重写时已废。 */
+            /* session's run contract is component|full: run one segment/hop with a target, the whole graph without. The old vocabulary (to_target/debug/train) was dropped in the session rewrite. */
             const rawMode = String(body?.mode ?? '').trim();
             const mode = rawMode === 'component' || rawMode === 'full'
               ? rawMode : (target ? 'component' : 'full');
@@ -6259,7 +5497,7 @@ function expoWorkflowBlocked(graph: { resource?: { mode?: unknown; cluster_addre
               res.end(JSON.stringify({ error: 'busy: 会话正在处理一次图调用', id: session.id }));
               return;
             }
-            // 在第一个 await 前占用提交窗口；update 失败时绝不能运行上一份图。
+            // Claim the submit window before the first await; if update fails, the previous graph must never run.
             session.state = 'queued';
             session.requestId = undefined;
             session.runEnd = undefined;
@@ -6269,7 +5507,7 @@ function expoWorkflowBlocked(graph: { resource?: { mode?: unknown; cluster_addre
             session.activeNodes = [];
             session.activeEdges = [];
             session.usedEdges = [];
-            /* update 发送+等回执；失败时把会话状态落定并返回错误响应体 */
+            /* Send update and await the receipt; on failure settle the session state and return an error body */
             const tryUpdate = async (s: WorkflowSession) => {
               const updateId = sendSessionCommand(s, { op: 'update', declaration: graph });
               const updated = updateId ? await waitForReply(s, updateId, 30_000) : null;
@@ -6277,12 +5515,10 @@ function expoWorkflowBlocked(graph: { resource?: { mode?: unknown; cluster_addre
                 if (s.state === 'queued') s.state = updated?.state ?? 'failed';
                 return {
                   status: updated ? 409 : 500,
-                  /* rebuild_required 在回执的 state 字段里，error 文案不含该词，
-                   * 单独带出来供下方选卡兜底判定 */
+                  /* rebuild_required lives in the receipt's state field and never appears in the error text; surface it separately for the card-selection fallback below */
                   rebuild: updated?.state === 'rebuild_required',
                   body: {
-                    /* 优先级：会话明确拒绝的报错 > 进程崩溃日志里的真实 Traceback
-                     * （bootstrap 失败即退出，没有回执）> reset 提示 > 笼统兜底。 */
+                    /* Priority: explicit session rejection > real Traceback from the crash log (bootstrap failure exits without a receipt) > reset hint > generic fallback. */
                     error: updated?.error
                       ?? lastSessionError(s)
                       ?? (updated?.state === 'reset_required'
@@ -6294,10 +5530,10 @@ function expoWorkflowBlocked(graph: { resource?: { mode?: unknown; cluster_addre
               }
               return null;
             };
-            /* update 确认后的 run 提交：留档本次目标与资源声明，发 run 命令 */
+            /* Run submission after update is confirmed: record this target and resource declaration, then send the run command */
             const sendRun = (s: WorkflowSession) => {
               s.lastRun = { ...(target ? { target } : {}), mode };
-              /* 本次生效的资源声明留档：页面回到实验时资源页按它回填 */
+              /* Record the resource declaration in effect: the resource page refills from it when returning to the experiment */
               s.resource = graph.resource;
               const requestId = sendSessionCommand(s, { op: 'run', target, mode, steps });
               if (!requestId) {
@@ -6310,11 +5546,7 @@ function expoWorkflowBlocked(graph: { resource?: { mode?: unknown; cluster_addre
               };
             };
             let failure = await tryUpdate(session);
-            /* 预热会话的选卡兜底：DeviceGroup 在 bootstrap 一次性声明不可运行期
-             * 改组，预热后用户改了选卡会撞 rebuild_required。从未运行过的会话
-             * （lastRun 空 = 只有预热没有训练状态）自动释放重起一份再试一次；
-             * 运行过的会话不自动重建，保留原来的显式报错。旧会话标 released
-             * 让 ensureSession 不再复用（release 命令已发，进程自行收尾）。 */
+            /* Card-selection fallback for prewarmed sessions: DeviceGroup is declared once at bootstrap and cannot be regrouped while running, so changing cards after prewarm hits rebuild_required. A session that has never run (lastRun empty = prewarm only, no training state) is released and restarted automatically for one retry; a session that has run is not rebuilt, keeping the explicit error. The old session is marked released so ensureSession no longer reuses it (the release command was sent; the process winds down on its own). */
             if (failure?.rebuild && !session.lastRun) {
               sendSessionCommand(session, { op: 'release' });
               session.state = 'released';
@@ -6341,7 +5573,7 @@ function expoWorkflowBlocked(graph: { resource?: { mode?: unknown; cluster_addre
             res.end(JSON.stringify(out.body));
             return;
           }
-          /* 暂停/继续：运行中随时入队，回执立即返回（暂停在下一个节点边界生效） */
+          /* Pause/resume: enqueue any time while running; the receipt returns immediately (pause takes effect at the next node boundary) */
           if (req.method === 'POST' && seg0 && (segs[1] === 'pause' || segs[1] === 'resume')) {
             const session = resolveWorkflowSession(seg0);
             if (!session) {
@@ -6360,7 +5592,7 @@ function expoWorkflowBlocked(graph: { resource?: { mode?: unknown; cluster_addre
             res.end(JSON.stringify(reply ?? { ok: false, error: `${segs[1]} 超时` }));
             return;
           }
-          /* 停止本次图调用：会话与常驻资源保留（后台可能有有界预取） */
+          /* Stop this graph invocation: session and resident resources are kept (bounded prefetch may continue in the background) */
           if (req.method === 'DELETE' && seg0) {
             const session = resolveWorkflowSession(seg0);
             if (!session) {
@@ -6373,7 +5605,7 @@ function expoWorkflowBlocked(graph: { resource?: { mode?: unknown; cluster_addre
             res.end(JSON.stringify({ ok: true, state: session.state }));
             return;
           }
-          /* 释放：终止 source、关闭模型/采样器/工具；幂等 */
+          /* Release: terminate the source, close the model/sampler/tools; idempotent */
           if (req.method === 'POST' && seg0 && segs[1] === 'release') {
             const session = resolveWorkflowSession(seg0);
             if (!session) {
@@ -6386,9 +5618,7 @@ function expoWorkflowBlocked(graph: { resource?: { mode?: unknown; cluster_addre
             res.end(JSON.stringify({ ok: true, state: 'releasing' }));
             return;
           }
-          /* 有界输出预览：分页参数原样透传，回执落在事件流（preview 回执）里。
-           * 超时放宽到 30s：lane 页是会话里唯一 deref 重载荷引用的地方，大张量
-           * 的物化可能远超普通命令。 */
+          /* Bounded output preview: pagination params pass through unchanged; the receipt lands in the event stream (preview receipt). Timeout relaxed to 30s: the lane page is the only place in the session that dereferences heavy payloads, and materializing large tensors can far exceed an ordinary command. */
           if (req.method === 'POST' && seg0 && segs[1] === 'preview') {
             const session = resolveWorkflowSession(seg0);
             if (!session) {
@@ -6422,10 +5652,7 @@ function expoWorkflowBlocked(graph: { resource?: { mode?: unknown; cluster_addre
         }
       });
 
-      /**
-       * 训练任务：GET 列表 / :id/log / POST 新建（body 见 startTrain 入参）/
-       * PATCH :id 重命名 / DELETE :id 停止。训练是长作业，进度与指标从日志解析 。
-       */
+      /** Training tasks: GET list / :id/log / POST create (body = startTrain input) / PATCH :id rename / DELETE :id stop. Training is long-running; progress and metrics are parsed from logs. */
       server.middlewares.use('/api/train', async (req, res) => {
         try {
           const url = new URL(req.url ?? '/', 'http://local');
@@ -6435,10 +5662,7 @@ function expoWorkflowBlocked(graph: { resource?: { mode?: unknown; cluster_addre
           if (req.method === 'GET' && !seg0) {
             for (const task of trainTasks.values()) syncTrainMetricsFile(task);
             res.setHeader('Content-Type', 'application/json');
-            /*
-             * 最近更新排最前：updatedAt 缺省（收编前的历史数据等）兜底 startedAt；
-             * 两种戳同构 ISO 格式，字符串比较即时间序。
-             */
+            /* Most recently updated first: updatedAt falls back to startedAt when missing (e.g. legacy data from before adoption); both stamps are ISO strings, so string comparison equals time order. */
             const tasks = [...trainTasks.values()].sort((a, b) =>
               (b.updatedAt ?? b.startedAt).localeCompare(a.updatedAt ?? a.startedAt),
             );
@@ -6453,8 +5677,7 @@ function expoWorkflowBlocked(graph: { resource?: { mode?: unknown; cluster_addre
               return;
             }
             const remote = task.params.mode === 'remote';
-            /* 远端形态：ckpt 在 server 侧 store（twinkle:// URI），本地 output 不可枚举——
-             * 转发 server 的 training_runs API（run id 由 driver 日志回显解析）。 */
+            /* Remote form: checkpoints live in the server-side store (twinkle:// URI) and the local output is not enumerable — forward the server's training_runs API (run id parsed from the driver log echo). */
             if (remote) {
               const endpoint = effectiveRemoteEndpoint(task);
               if (!endpoint) {
@@ -6482,13 +5705,13 @@ function expoWorkflowBlocked(graph: { resource?: { mode?: unknown; cluster_addre
                 res.end(
                   JSON.stringify({
                     checkpoints: ckpts,
-                    /* 最新断点 + 续跑模板（twinkle:// URI 即 CLI 的 resume 句柄）：agent 与一键续跑共用同一事实源 */
+                    /* Latest checkpoint + resume template (the twinkle:// URI is the CLI's resume handle): agents and one-click resume share the same source of truth */
                     ...(latest ? { resumeFrom: latest.path } : {}),
                     remote: true,
                   }),
                 );
               } catch (e) {
-                /* server 不可达/404：错误体直接给到调用方（UI 态可见），不静默降级空列表 */
+                /* Server unreachable/404: pass the error body straight to the caller (visible in UI state); never silently degrade to an empty list */
                 res.statusCode = 502;
                 res.setHeader('Content-Type', 'application/json');
                 res.end(JSON.stringify({ error: `server 侧 checkpoint 枚举失败: ${String(e)}` }));
@@ -6501,7 +5724,7 @@ function expoWorkflowBlocked(graph: { resource?: { mode?: unknown; cluster_addre
             res.end(
               JSON.stringify({
                 checkpoints: ckpts,
-                /* 最新断点 + 续跑模板：agent 与一键续跑共用同一事实源 */
+                /* Latest checkpoint + resume template: agents and one-click resume share the same source of truth */
                 ...(latest ? { resumeFrom: latest.path } : {}),
               }),
             );
@@ -6518,12 +5741,7 @@ function expoWorkflowBlocked(graph: { resource?: { mode?: unknown; cluster_addre
             res.end(JSON.stringify({ lines: task.log }));
             return;
           }
-          /*
-           * 断点清理（POST :id/prune {keep:N}）：只删本任务 output 下的旧
-           * checkpoint 目录，保留最新 N 个；lineage 同步重写。磁盘水位的
-           * 出口——agent（prune_checkpoints 工具）与人（curl）共用。
-           * remote 形态转发 server 的 delete-checkpoint API（run id 映射同一来源）。
-           */
+          /* Checkpoint pruning (POST :id/prune {keep:N}): deletes only old checkpoint directories under this task's output, keeping the latest N; lineage is rewritten accordingly. The disk-pressure exit — shared by agents (prune_checkpoints tool) and humans (curl). The remote form forwards the server's delete-checkpoint API (same run id mapping source). */
           if (req.method === 'POST' && seg0 && segs[1] === 'prune') {
             const task = trainTasks.get(seg0);
             if (!task) {
@@ -6593,7 +5811,7 @@ function expoWorkflowBlocked(graph: { resource?: { mode?: unknown; cluster_addre
             res.end(JSON.stringify({ pruned: victims.map((v) => v.name), kept: ckpts.slice(0, keep).map((c) => c.name) }));
             return;
           }
-                    /* 并行规划器的规则名清单（orm/prm 注册表；判别奖励条目是否占独立组）。缓存，失败降级空清单 */
+                    /* Rule names of the parallel planner (orm/prm registry; whether discriminative-reward entries occupy their own group). Cached; degrades to an empty list on failure */
           if (req.method === 'GET' && seg0 === 'orm-rules') {
             if (ormRulesCache) {
               res.setHeader('Content-Type', 'application/json');
@@ -6603,7 +5821,7 @@ function expoWorkflowBlocked(graph: { resource?: { mode?: unknown; cluster_addre
             let out = '';
             const proc = spawn(resolvePython(), ['-c', ORM_RULES_PROBE], { stdio: ['ignore', 'pipe', 'pipe'] });
             proc.stdout.on('data', (d: Buffer) => { out += d.toString(); });
-            /* spawn 失败只发 error + close 不发 exit；close 兜底分支会以 500 收口，这里只防 uncaught */
+            /* spawn failure emits error + close but not exit; the close fallback branch settles with 500 — this only prevents an uncaught exception */
             proc.on('error', () => {});
             const timer = setTimeout(() => proc.kill('SIGKILL'), 30_000);
             proc.on('close', () => {
@@ -6621,8 +5839,7 @@ function expoWorkflowBlocked(graph: { resource?: { mode?: unknown; cluster_addre
             });
             return;
           }
-          /* 训练创建页预检：数据集前 N 条预览。loader 的 stderr 里混着大量
-             [INFO:swift] 等噪声，成功判定以 stdout 尾行 JSON 为准。 */
+          /* Training creation page precheck: preview of the first N dataset rows. The loader's stderr carries lots of noise such as [INFO:swift]; success is judged by the trailing JSON line on stdout. */
           if (req.method === 'POST' && seg0 === 'dataset-preview') {
             const body = await readJsonBody(req);
             const dataset = String(body.dataset ?? '').trim();
@@ -6632,7 +5849,7 @@ function expoWorkflowBlocked(graph: { resource?: { mode?: unknown; cluster_addre
               res.end(JSON.stringify({ error: 'dataset is required' }));
               return;
             }
-            /* 本地绝对路径不存在时，loader 会把它当 hub id 联网探测并走满超时；先快失败 */
+            /* If the local absolute path does not exist, the loader treats it as a hub id, probes the network and runs the full timeout; fail fast first */
             if (dataset.startsWith('/') && !existsSync(dataset)) {
               res.statusCode = 400;
               res.end(JSON.stringify({ error: `路径不存在: ${dataset}` }));
@@ -6646,7 +5863,7 @@ function expoWorkflowBlocked(graph: { resource?: { mode?: unknown; cluster_addre
             });
             proc.stdout.on('data', (d: Buffer) => { stdout += d.toString(); });
             proc.stderr.on('data', (d: Buffer) => { stderr += d.toString(); });
-            /* spawn 失败只发 error + close 不发 exit；close 兜底分支会以 500 收口，这里只防 uncaught */
+            /* spawn failure emits error + close but not exit; the close fallback branch settles with 500 — this only prevents an uncaught exception */
             proc.on('error', () => {});
             const timer = setTimeout(() => proc.kill('SIGKILL'), 120_000);
             proc.on('close', () => {
@@ -6668,8 +5885,7 @@ function expoWorkflowBlocked(graph: { resource?: { mode?: unknown; cluster_addre
             });
             return;
           }
-          /* 训练创建页预检：模型可训练结构探测（参数量 + LoRA 模块统计）。
-             结果按 model 缓存；非缓存模型由探针走 modelscope 拉 config。 */
+          /* Training creation page precheck: probe of the model's trainable structure (parameter count + LoRA module stats). Results cached per model; uncached models are probed by pulling config via modelscope. */
           if (req.method === 'POST' && seg0 === 'model-structure') {
             const body = await readJsonBody(req);
             const model = String(body.model ?? '').trim();
@@ -6692,7 +5908,7 @@ function expoWorkflowBlocked(graph: { resource?: { mode?: unknown; cluster_addre
             });
             proc.stdout.on('data', (d: Buffer) => { stdout += d.toString(); });
             proc.stderr.on('data', (d: Buffer) => { stderr += d.toString(); });
-            /* spawn 失败只发 error + close 不发 exit；close 兜底分支会以 500 收口，这里只防 uncaught */
+            /* spawn failure emits error + close but not exit; the close fallback branch settles with 500 — this only prevents an uncaught exception */
             proc.on('error', () => {});
             const timer = setTimeout(() => proc.kill('SIGKILL'), 30_000);
             proc.on('close', () => {
@@ -6719,12 +5935,7 @@ function expoWorkflowBlocked(graph: { resource?: { mode?: unknown; cluster_addre
           }
 if (req.method === 'POST' && !seg0) {
             const body = await readJsonBody(req);
-            /*
-             * 展览模式只认 remote：训练必须打在 twinkle-server 上，任何本机
-             * 形态（code 直接 spawn 解释器 / local / ray）都会吃展览机的
-             * GPU。前端默认已锁 remote，此处是绕过前端直调的第二道锁——
-             * mode 缺省也拒，必须显式 mode=remote。
-             */
+            /* Exhibition mode accepts remote only: training must run on twinkle-server; any local form (code spawning an interpreter directly / local / ray) consumes the exhibition machine's GPU. The frontend already defaults to remote; this is the second lock against direct calls bypassing the frontend — a missing mode is rejected too, mode=remote must be explicit. */
             if (launchMode() === 'expo') {
               const pmode = String((body.params as Record<string, unknown> | undefined)?.mode ?? body.mode ?? '');
               if (body.mode === 'code' || pmode !== 'remote') {
@@ -6734,12 +5945,7 @@ if (req.method === 'POST' && !seg0) {
                 return;
               }
             }
-            /*
-             * 代码形态：整份 Python 落盘 workspace/train-code/<id>.py 后直接
-             * spawn 解释器执行。校验只有「代码非空」——内容对错由解释器与
-             * swift.dev 报错（与命令行同级信任）。模型/数据集等结构化字段
-             * 留空（对比页只做代码 diff，不消费这些字段）。
-             */
+            /* Code form: the whole Python file is written to workspace/train-code/<id>.py and executed by spawning an interpreter directly. The only validation is non-empty code — correctness is reported by the interpreter and swift.dev (same trust level as the CLI). Structured fields such as model/dataset stay empty (the comparison page only diffs code and does not consume them). */
             if (body.mode === 'code') {
               const code = String(body.code ?? '');
               if (!code.trim()) {
@@ -6751,7 +5957,7 @@ if (req.method === 'POST' && !seg0) {
               const gpus = (Array.isArray(body.gpus) ? body.gpus : [])
                 .map((g: unknown) => Number(g))
                 .filter((g: number) => Number.isInteger(g) && g >= 0);
-              /* 卡位与磁盘守卫（与 CLI 形态同一条） */
+              /* Slot and disk guard (same one as the CLI form) */
               const guardErr = gpuConflictError(gpus) ?? diskGuardError();
               if (guardErr) {
                 res.statusCode = 409;
@@ -6776,7 +5982,7 @@ if (req.method === 'POST' && !seg0) {
                 ...(gpus.length ? { gpus } : {}),
                 params: {},
                 outputDir: join(swiftHome(), 'train', id, 'output'),
-                /* args 即落盘文件本身——日志首行回显 python <file>，与展示同源 */
+                /* args is the on-disk file itself — the first log line echoes python <file>, same source as the display */
                 args: [codeFile],
                 status: 'running',
                 startedAt: new Date().toISOString().slice(0, 19).replace('T', ' '),
@@ -6807,9 +6013,9 @@ if (req.method === 'POST' && !seg0) {
               .map((g: unknown) => Number(g))
               .filter((g: number) => Number.isInteger(g) && g >= 0);
             const gpuCount = Number.isInteger(body.gpuCount) && body.gpuCount > 0 ? body.gpuCount : undefined;
-            /* Ray 集群地址（params.mode='ray' 时生效）：env 通道，留空 = CLI 缺省连本机集群 */
+            /* Ray cluster address (effective when params.mode='ray'): env channel; blank = CLI default of connecting to the local cluster */
             const rayAddress = String(body.rayAddress ?? '').trim() || undefined;
-            /* 卡位与磁盘守卫：本机选卡才查冲突（集群卡数是远端资源）；水位两类都查 */
+            /* Slot and disk guard: card conflicts are checked only for local card selection (cluster cards are remote resources); disk level is checked for both */
             const guardErr = gpuConflictError(gpus) ?? diskGuardError();
             if (guardErr) {
               res.statusCode = 409;
@@ -6817,16 +6023,12 @@ if (req.method === 'POST' && !seg0) {
               res.end(JSON.stringify({ error: guardErr }));
               return;
             }
-            /* params 只收标量 KV（key = CLI flag 名），非标量值丢弃 */
+            /* params only accepts scalar KV (key = CLI flag name); non-scalar values are dropped */
             const params: Record<string, string | number | boolean> = {};
             for (const [k, v] of Object.entries(body.params ?? {})) {
               if (typeof v === 'string' || typeof v === 'number' || typeof v === 'boolean') params[k] = v;
             }
-            /*
-             * rl 的算法选择是 --rl_type（RLConfig.rl_type 的 12 值 Literal）。
-             * 不传时兜底 dpo（与 CLI 默认一致）；传了但不在 Literal 里则拒绝，
-             * 否则要到 python 解析期才炸，TrainBench 里只看到一个 failed 任务。
-             */
+            /* rl's algorithm choice is --rl_type (a 12-value Literal on RLConfig.rl_type). Falls back to dpo when omitted (same as the CLI default); a value outside the Literal is rejected, otherwise it would only blow up at python parse time and TrainBench would just see a failed task. */
             const RL_TYPES = new Set([
               'dpo', 'orpo', 'simpo', 'kto', 'cpo', 'rm', 'ppo', 'grpo', 'gkd', 'opsd', 'mopd', 'rft',
             ]);
@@ -6841,9 +6043,9 @@ if (req.method === 'POST' && !seg0) {
               params.rl_type = rlType;
             }
             const extraArgs = String(body.extraArgs ?? '').trim() || undefined;
-            /* 续跑血缘：一键续跑/研究迭代可带 parentTaskId（原任务 id） */
+            /* Resume lineage: one-click resume / research iteration may carry parentTaskId (the source task id) */
             const parentTaskId = String(body.parentTaskId ?? '').trim() || undefined;
-            /* 关注指标：字符串数组清洗（创建页预选，展示页消费） */
+            /* Metrics of interest: sanitized string array (preselected on the creation page, consumed by the display page) */
             const watchMetrics = (Array.isArray(body.watchMetrics) ? body.watchMetrics : [])
               .map((w: unknown) => String(w ?? '').trim())
               .filter(Boolean);
@@ -6860,15 +6062,7 @@ if (req.method === 'POST' && !seg0) {
               return;
             }
             const id = `train-${Date.now().toString(36)}-${Math.random().toString(36).slice(2, 6)}`;
-            /*
-             * remote 端点快照固化：任务级参数 > 全局偏好 > hub 缺省（ms→
-             * modelscope.cn/twinkle、hf→modelscope.ai/twinkle，跟随 hubMode
-             * 现读）。解析结果写回 params.server_base_url——列表/详情「这轮
-             * 训练跑在哪」如实展示，与续跑还原（argv→params）同一字段语义；
-             * 凭据不固化（server_api_key 维持任务参数或全局偏好的注入链）。
-             * 固化前先探测可达性：CLI 对不可达端点是无限重试挂起，这里 3s
-             * 内连不上直接 400 拒绝创建，错误回创建表单当面可见。
-             */
+            /* Remote endpoint snapshot is pinned per task: task params > global preferences > hub defaults (ms→modelscope.cn/twinkle, hf→modelscope.ai/twinkle, read live per hubMode). The resolved result is written back to params.server_base_url — list/detail show where this training run actually runs, with the same field semantics as resume restoration (argv→params); credentials are not pinned (server_api_key keeps its injection chain via task params or global preferences). Reachability is probed before pinning: the CLI retries forever on an unreachable endpoint, so failing to connect within 3s rejects creation with 400 and the error is shown on the creation form. */
             if (params.mode === 'remote') {
               const endpoint = effectiveRemoteEndpoint({ params });
               if (endpoint) {
@@ -6885,10 +6079,7 @@ if (req.method === 'POST' && !seg0) {
                 params.server_base_url = endpoint.baseUrl;
               }
             }
-            /*
-             * 创建时可直接带显示名（消融实验批量启动用「组名-实验名」区分任务；
-             * PATCH 重命名是另一个入口，两者写同一个字段）。
-             */
+            /* A display name may be supplied at creation (ablation batches use 'group-experiment' to tell tasks apart; PATCH rename is the other entry and writes the same field). */
             const name = String(body.name ?? '').trim() || undefined;
             const base = {
               id,
@@ -6923,7 +6114,7 @@ if (req.method === 'POST' && !seg0) {
             res.end(JSON.stringify({ id }));
             return;
           }
-          /* 重命名：只改 TrainBench 里的显示名 */
+          /* Rename: only changes the display name inside TrainBench */
           if (req.method === 'PATCH' && seg0) {
             const task = trainTasks.get(seg0);
             if (!task) {
@@ -6953,24 +6144,18 @@ if (req.method === 'POST' && !seg0) {
             }
             if (task.status === 'running') {
               task.status = 'stopped';
-              /* 正常任务有句柄；收编的孤儿只有记下的 pid */
+              /* Normal tasks have a handle; adopted orphans only have a recorded pid */
               if (task.proc) {
                 task.proc.kill('SIGTERM');
               } else if (task.pid) {
                 try {
                   process.kill(task.pid, 'SIGTERM');
                 } catch {
-                  /* 进程已不在：直接收尾 */
+                  /* Process already gone: finalize directly */
                 }
               }
               pushTrainLog(task, '[TrainBench] 用户停止训练');
-              /*
-               * remote 形态：杀本地 driver 只停了请求来源——server 侧的训练（adapter
-               * 槽位/在途排队任务）还活着，必须显式 release。转发 stop_training（token
-               * 鉴权 + run id，不需要 driver 的 session）；失败响亮进日志（不变量：停止
-               * 不得假装完成——server 不可达时日志面必须可见）。driver 被杀后 session
-               * 心跳停摆，server 的过期回收是这条通道不可用时的兜底。
-               */
+              /* Remote form: killing the local driver only stops the request source — the server-side training (adapter slot / queued task) is still alive and must be released explicitly. Forward stop_training (token auth + run id; no driver session needed); failures are logged loudly (invariant: stop must not pretend completion — when the server is unreachable it must be visible in the log). Once the driver is killed the session heartbeat stops; the server's expiry reclamation is the fallback when this channel is unavailable. */
               if (task.params.mode === 'remote') {
                 const endpoint = effectiveRemoteEndpoint(task);
                 if (endpoint && task.remoteRunId) {
@@ -7004,18 +6189,11 @@ if (req.method === 'POST' && !seg0) {
         }
       });
 
-      /**
-       * 脚本任务：GET 列表 / :id/log 日志 / POST 新建（body: { script, args? }）/
-       * PATCH :id 重命名 / DELETE :id 停止（幂等：终态任务不改状态）。
-       * 脚本必须在工作空间内——外部数据根与 swift 源码根是只读面。
-       */
+      /** Script tasks: GET list / :id/log / POST create (body: { script, args? }) / PATCH :id rename / DELETE :id stop (idempotent: terminal tasks are not changed). Scripts must live inside the workspace — the external data roots and the swift source root are read-only. */
       server.middlewares.use('/api/scripts', async (req, res) => {
         try {
 
-          /*
-           * 展览模式禁执行:多用户共用运行机器,本功能会在展览机上 spawn
-           * 进程(GPU/解释器),绕过前端的直接调用也不该落地。只读列表照常。
-           */
+          /* Execution disabled in exhibition mode: the run machine is shared by multiple users, and this feature spawns processes (GPU/interpreter) on the exhibition machine; direct calls bypassing the frontend must not get through either. Read-only list works as usual. */
           if (launchMode() === 'expo' && (req.method === 'POST' || req.method === 'DELETE')) {
             res.statusCode = 403;
             res.setHeader('Content-Type', 'application/json');
@@ -7028,22 +6206,19 @@ if (req.method === 'POST' && !seg0) {
 
           if (req.method === 'GET' && !seg0) {
             res.setHeader('Content-Type', 'application/json');
-            /* 最近更新排最前（与训练列表同规则）；缺省兜底 startedAt */
+            /* Most recently updated first (same rule as the training list); falls back to startedAt when missing */
             const tasks = [...scriptTasks.values()].sort((a, b) =>
               (b.updatedAt ?? b.startedAt).localeCompare(a.updatedAt ?? a.startedAt),
             );
-            /* 研究名实时查表拼进响应：研究改名后既有任务的展示名跟随 */
+            /* Research name is looked up live and joined into the response: after a research rename the existing tasks' display names follow */
             const sessions = loadResearch();
             res.end(JSON.stringify({
               tasks: tasks.map((t) => {
                 const s = t.researchId ? sessions.find((x) => x.id === t.researchId) : undefined;
                 const researchName = s ? s.name || s.goal : undefined;
-                /* 研究名来源随行返回：脚本列表据此决定该名是否参与翻译（用户
-                 * 显式命名豁免） */
+                /* Return the research-name source alongside the row: the script list uses it to decide whether the name participates in translation (explicit user naming is exempt) */
                 const researchNameBy = s ? (s.nameBy ?? 'ai') : undefined;
-                /* 概括只对研究关联任务生成（研究详情脚本面板的保存参考面），
-                 * 其余任务无人消费，不为它们读文件。优先 AI 发起时自述的用途
-                 * （purpose），缺了回落脚本头注释提取。 */
+                /* Summaries are generated only for research-linked tasks (the save reference surface of the research detail script panel); nobody consumes them for other tasks, so no file read for those. Prefer the purpose self-described at AI initiation, falling back to extracting the script header comment when missing. */
                 const summary = s ? (t.purpose ?? scriptSummary(t)) : undefined;
                 return {
                   ...publicScriptTask(t),
@@ -7055,10 +6230,7 @@ if (req.method === 'POST' && !seg0) {
             return;
           }
           if (req.method === 'GET' && seg0 === 'candidates') {
-            /* 新建页路径框的下拉候选：工作空间里的脚本文件（常见脚本后缀，
-               语言不限——python/shell/node/shebang 类）。递归限深、跳过隐藏
-               与依赖目录、截尾——候选是捷径不是全量清单，用户仍可手填任意
-               工作空间路径。返回绝对路径，与任务 script 字段同形态。 */
+            /* Dropdown candidates for the path box on the creation page: script files in the workspace (common script suffixes, any language — python/shell/node/shebang). Bounded recursion depth, skipping hidden and dependency directories, truncated — the candidates are a shortcut, not a complete inventory, and the user can still type any workspace path. Returns absolute paths, same shape as the task script field. */
             const root = workspaceRoot();
             const found: string[] = [];
             const walk = (dir: string, depth: number) => {
@@ -7090,9 +6262,7 @@ if (req.method === 'POST' && !seg0) {
               return;
             }
             res.setHeader('Content-Type', 'application/json');
-            /* 脚本 stdout/stderr 由 OS 直写 output.log（收编任务也在持续
-             * 追加），文件是唯一事实源；内存 log 只承载系统行，作文件不可
-             * 读时的兜底。 */
+            /* Script stdout/stderr are written directly to output.log by the OS (adopted tasks keep appending too); the file is the single source of truth, while the in-memory log only carries system lines as a fallback when the file is unreadable. */
             const lines = readScriptLogTail(seg0);
             res.end(JSON.stringify({ lines: lines.length ? lines : task.log }));
             return;
@@ -7106,7 +6276,7 @@ if (req.method === 'POST' && !seg0) {
               res.end(JSON.stringify({ error: 'script 必填' }));
               return;
             }
-            /* args 数组逐个传给 spawn，不经 shell 拼接——无注入面 */
+            /* args is passed to spawn element by element with no shell concatenation — no injection surface */
             const args = (Array.isArray(body.args) ? body.args : [])
               .map((a: unknown) => String(a ?? ''))
               .filter(Boolean);
@@ -7123,14 +6293,7 @@ if (req.method === 'POST' && !seg0) {
               res.end(JSON.stringify({ error: `工作空间里没有这个文件: ${script}` }));
               return;
             }
-            /*
-             * 脚本可以是一个多文件目录：按约定文件名找入口（python 系 main.py /
-             * run.py / __main__.py 优先，shell/node 系 main.sh / run.sh /
-             * main.bash / main.js / index.js / main.mjs / index.mjs 次之），
-             * 找不到报错指出可填完整文件路径。script 改写成「目录/入口」形态
-             * ——列表、日志命令行、详情 createCommand 显示的就是实际执行的
-             * 那个文件，不再误导。
-             */
+            /* A script may be a multi-file directory: the entry file is found by conventional names (python-style main.py / run.py / __main__.py first, then shell/node-style main.sh / run.sh / main.bash / main.js / index.js / main.mjs / index.mjs); if none is found, the error suggests filling in the full file path. script is rewritten to the 'directory/entry' form — the list, log command line and detail createCommand then show the file that actually runs, no longer misleading. */
             let target = abs;
             let displayScript = script;
             if (statSync(abs).isDirectory()) {
@@ -7152,14 +6315,14 @@ if (req.method === 'POST' && !seg0) {
               displayScript = join(script, entry);
             }
             const id = `script-${Date.now().toString(36)}-${Math.random().toString(36).slice(2, 6)}`;
-            /* 唤醒归属（对话发起的 run_script 才带）：终态事件推回这个对话的这一列 */
+            /* Wake-up target (only set for run_script initiated from a conversation): terminal events are pushed back to this conversation column */
             const conv = String(body.conv ?? '').trim();
             const modelId = String(body.modelId ?? '').trim();
-            /* 研究会话发起的脚本：conv 反查研究并关联——脚本列表可按研究名归组展示 */
+            /* Script initiated by a research session: look up the research via conv and link it — the script list can group by research name */
             const researchId = conv ? loadResearch().find((s) => s.convId === conv)?.id : undefined;
-            /* 新建页填的显示名（重跑预填链同源）：空串回落裸脚本名展示 */
+            /* Display name filled in on the creation page (same source as the rerun prefill chain): an empty string falls back to the bare script name for display */
             const name = String(body.name ?? '').trim() || undefined;
-            /* AI 发起（run_script）自述的脚本用途：概括第一优先级（保存参考面） */
+            /* Purpose self-described by the AI initiator (run_script): first-priority source for the summary (save reference surface) */
             const purpose = String(body.purpose ?? '').trim() || undefined;
             const task: ScriptTask = {
               id,
@@ -7180,7 +6343,7 @@ if (req.method === 'POST' && !seg0) {
             res.end(JSON.stringify({ id }));
             return;
           }
-          /* 重命名：只改 TrainBench 里的显示名 */
+          /* Rename: only changes the display name inside TrainBench */
           if (req.method === 'PATCH' && seg0) {
             const task = scriptTasks.get(seg0);
             if (!task) {
@@ -7197,18 +6360,18 @@ if (req.method === 'POST' && !seg0) {
               res.end(JSON.stringify({ error: 'name or saved is required' }));
               return;
             }
-            /* shell 命令脚本不进保存体系：一次性胶水没有保存价值，勾选面里不该出现 */
+            /* Shell command scripts are excluded from the save system: one-off glue is not worth saving and should not appear in the selection surface */
             if (hasSaved && ['.sh', '.bash'].includes(extname(task.script).toLowerCase())) {
               res.statusCode = 400;
               res.end(JSON.stringify({ error: 'shell 脚本不参与保存' }));
               return;
             }
             if (hasName) {
-              /* 显式空串 = 清除显示名回落裸脚本名（与研究短名 PATCH 同语义）；非空即改名 */
+              /* Explicit empty string = clear the display name and fall back to the bare script name (same semantics as the research short-name PATCH); non-empty renames */
               task.name = name || undefined;
               task.updatedAt = touchStamp();
             }
-            /* 保存标记：meta + history 快照同步（updateScriptSaved 内部写盘） */
+            /* Save flag: meta + history snapshot updated together (updateScriptSaved writes to disk internally) */
             if (hasSaved) updateScriptSaved(seg0, body.saved as boolean);
             else writeScriptMeta(task);
             res.setHeader('Content-Type', 'application/json');
@@ -7222,7 +6385,7 @@ if (req.method === 'POST' && !seg0) {
               res.end(JSON.stringify({ error: 'unknown script task' }));
               return;
             }
-            /* 终态任务不改状态（幂等）；running 的先置 stopped 再杀，exit 回调不再改写 */
+            /* Terminal tasks are left unchanged (idempotent); running ones are first marked stopped then killed, so the exit callback no longer overwrites */
             if (task.status === 'running') {
               task.status = 'stopped';
               task.proc?.kill('SIGTERM');
@@ -7236,20 +6399,14 @@ if (req.method === 'POST' && !seg0) {
           res.statusCode = 405;
           res.end();
         } catch (e) {
-          /* 请求体不是合法 JSON 属客户端错误（readJsonBody 的 JSON.parse 抛
-           * SyntaxError），按 400 收口；其余异常才按服务端 500。 */
+          /* A malformed JSON body is a client error (readJsonBody's JSON.parse throws SyntaxError) and settles as 400; other exceptions are server 500. */
           res.statusCode = e instanceof SyntaxError ? 400 : 500;
           res.setHeader('Content-Type', 'application/json');
           res.end(JSON.stringify({ error: String(e) }));
         }
       });
 
-      /**
-       * 研究会话：GET 列表（不带 events）/ GET :id 全量 / GET :id/events
-       * （?consume=1 取走即删）/ POST 创建 / PATCH 更新 / DELETE 停止
-       * （只断 watcher 关联，不杀训练——停训练走训练页）。状态机由 watcher
-       * 与主模型（update_research 工具）共同推进。
-       */
+      /** Research sessions: GET list (without events) / GET :id full / GET :id/events (?consume=1 destructively drains) / POST create / PATCH update / DELETE stop (only detaches the watcher; does not stop training — use the training page for that). The state machine is advanced jointly by the watcher and the main model (update_research tool). */
       server.middlewares.use('/api/research', async (req, res) => {
         try {
           const url = new URL(req.url ?? '/', 'http://local');
@@ -7258,7 +6415,7 @@ if (req.method === 'POST' && !seg0) {
 
           if (req.method === 'GET' && !seg0) {
             res.setHeader('Content-Type', 'application/json');
-            /* 最近更新排最前（与任务列表同规则）；缺省兜底 createdAt */
+            /* Most recently updated first (same rule as the task list); falls back to createdAt when missing */
             const sessions = [...loadResearch()].sort((a, b) =>
               (b.updatedAt ?? b.createdAt).localeCompare(a.updatedAt ?? a.createdAt),
             );
@@ -7278,10 +6435,7 @@ if (req.method === 'POST' && !seg0) {
               res.end(JSON.stringify({ events: s.events }));
               return;
             }
-            /*
-             * 取走即删：drain 在串行链里重读文件，push 进来的新事件要么
-             * 已在本批、要么留在队列给下一轮——不会静默丢。
-             */
+            /* Destructive drain: drain re-reads the file inside the serial chain, so newly pushed events are either already in this batch or stay in the queue for the next round — nothing is silently lost. */
             const taken = await takeResearchEvents(seg0);
             res.setHeader('Content-Type', 'application/json');
             res.end(JSON.stringify({ events: taken }));
@@ -7373,23 +6527,17 @@ if (req.method === 'POST' && !seg0) {
             }
             const body = (await readJsonBody(req)) as Record<string, unknown>;
             const STATUSES = new Set(['preparing', 'training', 'evaluating', 'deciding', 'done', 'escalated', 'stopped']);
-            /* 应用 body 前的状态：预算兜底防重以此为基准——update_research 记账的
-             * PATCH 常携带 status，会把上一轮刚置的 escalated 覆盖回非终态，若仍按
-             * 应用后状态判断会重复拦停、事件流记双份 budget（11-28 实测） */
+            /* State before applying the body: the budget backstop dedupes against this baseline — the PATCH carrying update_research bookkeeping usually includes status, which overwrites the just-set escalated back to a non-terminal state; judging by the post-apply state would intercept twice and record a duplicate budget event (observed 11-28) */
             let prevStatus: ResearchSession['status'] | undefined;
             const updated = await mutateResearch(seg0, (s) => {
               prevStatus = s.status;
-              /* 应用前的迭代快照：回调末尾据此识别本次 PATCH 新记的分（落事件史用） */
+              /* Iteration snapshot before applying: at the end of the callback this identifies the score newly recorded by this PATCH (for the event history) */
               const prevIters = s.iterations;
-              /* 唤醒绑定改绑：研究常被换会话/换列续跑，绑定点跟随最近一次维护动作
-               * （update_research 工具自动附带当前 conv/model），事件才不会投到
-               * 已被弃置的旧会话——那正是「研究停摆、只能手动发继续」的形态 */
+              /* Rebinding the wake-up binding: research is often continued in a new session/column, so the binding follows the latest maintenance action (the update_research tool automatically attaches the current conv/model) and events are not delivered to an abandoned old session — the very shape of 'research stalls and can only be continued manually' */
               if (typeof body.convId === 'string' && body.convId.trim()) s.convId = body.convId.trim();
               if (typeof body.modelId === 'string' && body.modelId.trim()) s.modelId = body.modelId.trim();
               if (typeof body.goal === 'string' && body.goal.trim()) s.goal = body.goal.trim();
-              /* 用户改研究短名：空串视为清除（列表/脚本联动展示回落 goal）；
-               * 改名走 user 来源（UI 双击/铅笔与 AI update_research 都算用户
-               * 显式命名，豁免翻译） */
+              /* User edits the research short name: an empty string clears it (list/script display falls back to goal); renames use the user source (UI double-click/pencil and AI update_research both count as explicit user naming, exempt from translation) */
               if (typeof body.name === 'string') {
                 s.name = body.name.trim() || undefined;
                 s.nameBy = s.name ? 'user' : undefined;
@@ -7414,11 +6562,7 @@ if (req.method === 'POST' && !seg0) {
                     ...(typeof x.evalTaskId === 'string' && x.evalTaskId ? { evalTaskId: x.evalTaskId } : {}),
                     ...(typeof x.note === 'string' && x.note ? { note: x.note } : {}),
                     ...(Number.isFinite(Number(x.score)) ? { score: Number(x.score) } : {}),
-                    /*
-                     * watcher 的防重字段（parallel: 评过哪个 ckpt；during: 记到哪个
-                     * step）：整组回传的 PATCH 若把它们剥掉，watcher 会对同一
-                     * checkpoint/同一 step 重复起评——必须原样透传。
-                     */
+                    /* Watcher dedupe fields (parallel: which ckpt was scored; during: which step was recorded): a PATCH returning the whole object must pass them through unchanged, or the watcher will score the same checkpoint/step twice. */
                     ...(typeof x.evaluatedCkpt === 'string' && x.evaluatedCkpt ? { evaluatedCkpt: x.evaluatedCkpt } : {}),
                     ...(Number.isFinite(Number(x.lastEvalStep)) ? { lastEvalStep: Number(x.lastEvalStep) } : {}),
                   }));
@@ -7443,16 +6587,7 @@ if (req.method === 'POST' && !seg0) {
                   ...(Array.isArray(tc.plugins) ? { plugins: tc.plugins.map(String).filter(Boolean) } : {}),
                 };
               }
-              /*
-               * 全自驱研究的事件流骨架：custom 判分 + run_script 形态不经 watcher
-               * 收口（对 script-* watcher 直接放手），事件流原本一条不剩——模型经
-               * 本端点的记分与状态迁移落成事件史，研究页事件流才有骨架可看。
-               * 只进 eventLog 不进 events 唤醒队列：模型自己的维护动作不需要唤醒
-               * 自己（推队列会让 turnTimer 为它再起一轮回合）。watcher 记分走自己
-               * 的 mutateResearch 不经 PATCH，模型整组回传时原样带回同值 → 天然
-               * 无双记；score 回退成缺省（整组回传与 watcher 记分的竞态伪影）不算
-               * 记分，不落事件。
-               */
+              /* Event stream skeleton for fully self-driven research: custom scoring + run_script forms do not settle through the watcher (script-* is left alone by the watcher), leaving the event stream empty — scores and state transitions recorded via this endpoint build the event history the research page displays. Only goes to eventLog, not the events wake-up queue: the model's own maintenance need not wake itself (queuing would make turnTimer start another round for it). Watcher scoring goes through its own mutateResearch without PATCH, and when the model returns the whole object it carries the same value back, so there is naturally no double record; a score falling back to the default (a race artifact between whole-object return and watcher scoring) does not count as scoring and emits no event. */
               const prevByIndex = new Map(prevIters.map((it) => [it.index, it]));
               const pushLog = (kind: string, text: string) => {
                 s.eventLog.push({ at: researchNow(), kind, text });
@@ -7488,14 +6623,7 @@ if (req.method === 'POST' && !seg0) {
               res.end(JSON.stringify({ error: 'unknown research session' }));
               return;
             }
-            /*
-             * 预算兜底网：iterations 只经此端点增长（平台评测记分与自建 harness
-             * 手动记分共用），超预算必须在此拦停——只靠评测出分处的检查会被自建
-             * 评测绕过（实测预算 4 跑到 8 轮）。done/stopped 是模型自收的终态不
-             * 动；防重以应用 body 前的 prevStatus 为基准——body 带的 status 会把
-             * 上轮的 escalated 覆盖回非终态，按应用后状态判断必重复拦停；用户调
-             * 大 budget 续跑时 length 自然回到限内，放行。
-             */
+            /* Budget backstop: iterations only grow through this endpoint (shared by platform-evaluation scoring and custom-harness manual scoring), so exceeding the budget must be intercepted here — relying on the check at the evaluation site lets a custom evaluation bypass it (observed budget 4 running 8 rounds). done/stopped are terminal states settled by the model and left untouched; dedupe uses prevStatus from before applying the body — the body's status overwrites the previous round's escalated back to a non-terminal state, so judging by the post-apply state would intercept repeatedly; when the user raises budget to continue, length is naturally back within the limit and is allowed. */
             let sessionOut = updated;
             if (
               prevStatus !== 'escalated' &&
@@ -7515,14 +6643,7 @@ if (req.method === 'POST' && !seg0) {
                 `预算兜底：迭代已记 ${updated.iterations.length}/${updated.budget.maxIterations} 轮，预算用尽。不要再开新一轮（start_train）；在飞的任务照常跑完，评测结束后读分，向用户总结各轮分数与判断，并用 update_research 补记结论。${saveReminder}`,
               );
             }
-            /*
-             * 终态保存提醒钩子：模型自驱研究（custom 判分 + run_script 全程
-             * run_script）不经 watcher 的 pass/budget 收口，update_research 直接
-             * 置终态——提醒借工具回执送达，模型当轮回复即可带链接。仅命中
-             * 「非终态 → done/escalated」迁移；prevStatus 已终态（watcher 先收口）、
-             * saveReminded 已置（budget 兜底刚推过提醒）或本研究无关联脚本时
-             * 都不推，终态只提醒一次。stopped 无总结回合，不在提醒范围。
-             */
+            /* Terminal-state save reminder hook: model-driven research (custom scoring + run_script throughout) does not settle through the watcher's pass/budget, and update_research sets the terminal state directly — the reminder is delivered via the tool receipt so the model's same-turn reply can carry the link. Only fires on the 'non-terminal → done/escalated' transition; skipped when prevStatus is already terminal (watcher settled first), saveReminded is set (the budget backstop just pushed a reminder) or the research has no linked scripts — the terminal state is announced only once. stopped has no summary turn and is out of scope. */
             let scriptSaveHint: string | undefined;
             if (
               prevStatus &&
@@ -7543,12 +6664,7 @@ if (req.method === 'POST' && !seg0) {
             res.end(JSON.stringify({ session: sessionOut, scriptSaveHint }));
             return;
           }
-          /*
-           * 真删除（列表页删除按钮，purge=1）：档案条目 + 会话自有数据目录
-           * 一起清。只清默认归属（dataDir 解析落在 research/<id>/ 下）——
-           * 用户自指的目录（如 data/v3）可能是别的实验在用的共享数据，不动。
-           * 训练/评测任务是独立生命周期，照常在各自页面跑，不受删除影响。
-           */
+          /* Hard delete (list page delete button, purge=1): the archive entry and the session's own data directory are removed together. Only the default location is cleaned (dataDir resolves under research/<id>/) — user-specified directories (e.g. data/v3) may be shared data in use by other experiments and are left alone. Training/evaluation tasks have independent lifecycles and keep running on their own pages, unaffected by the delete. */
           if (req.method === 'DELETE' && seg0 && url.searchParams.get('purge') === '1') {
             const sessions = loadResearch();
             const idx = sessions.findIndex((x) => x.id === seg0);
@@ -7563,7 +6679,7 @@ if (req.method === 'POST' && !seg0) {
             const owned = join(workspaceRoot(), 'research', seg0);
             const dataAbs = resolve(workspaceRoot(), removed.dataDir);
             if (dataAbs === owned || dataAbs.startsWith(owned + sep)) {
-              /* dataDir 在会话自有根内：整棵 research/<id>/ 都是该会话的，连根清 */
+              /* dataDir is inside the session's own root: the whole research/<id>/ tree belongs to this session and is removed at the root */
               rmSync(owned, { recursive: true, force: true });
             }
             res.setHeader('Content-Type', 'application/json');
@@ -7574,7 +6690,7 @@ if (req.method === 'POST' && !seg0) {
             await mutateResearch(seg0, (s) => {
               if (['preparing', 'training', 'evaluating', 'deciding'].includes(s.status)) {
                 s.status = 'stopped';
-                /* 只断 watcher 关联，不停训练/评测——停止它们走各自任务页 */
+                /* Only detaches the watcher; does not stop training/evaluation — stop those from their own task pages */
                 s.events.push({
                   at: researchNow(),
                   kind: 'stopped',
@@ -7595,10 +6711,7 @@ if (req.method === 'POST' && !seg0) {
         }
       });
 
-      /**
-       * Challenger 组件模板库：GET 列表（名字/说明/用法/护栏）/ POST { name }
-       * 安装进 workspace/challenger/（已存在则 409——可能是模型改过的继承版）。
-       */
+      /** Challenger component template library: GET list (name/description/usage/guardrails) / POST { name } installs into workspace/challenger/ (409 if it already exists — possibly a model-modified inherited version). */
       server.middlewares.use('/api/challenger', async (req, res) => {
         try {
           if (req.method === 'GET') {
@@ -7642,18 +6755,8 @@ if (req.method === 'POST' && !seg0) {
         }
       });
 
-      /*
-       * 会话事件队列：GET ?conv=X&take=1 取走该对话的全部待发事件（消费即删）。
-       * 只服务于脚本唤醒——研究事件走 /api/research/:id/events 的 peek+consume
-       * 两步式；这里取走后由前端 pending 兑住发不出去的竞态，事件不丢。
-       */
-      /*
-       * 对话历史（convs.json）：server 是唯一真相源（回合引擎是唯一写者），
-       * 浏览器只读——GET 拉全量做首屏渲染与重连对账。展览模式保持 403：会
-       * 话列表是多浏览器共享的跨用户面（内存 store 里混着所有人的对话），
-       * 列表互不可见；单会话经 GET /api/conv/:id 按 conv id 读自己的桶，
-       * 落盘走内存态（readConvs/writeConvs 收口，机器侧文件零接触）。
-       */
+      /* Session event queue: GET ?conv=X&take=1 destructively drains all pending events of that conversation. Serves script wake-ups only — research events go through the two-step peek+consume of /api/research/:id/events; here the frontend pending list absorbs the send race after draining, so no event is lost. */
+      /* Conversation history (convs.json): the server is the single source of truth (the turn engine is the only writer) and the browser is read-only — GET pulls everything for first render and reconnect reconciliation. Exhibition mode keeps 403: the conversation list is a cross-user surface shared by browsers (the in-memory store mixes everyone's conversations) and lists are mutually invisible; a single conversation reads its own bucket by conv id via GET /api/conv/:id, persistence goes through the in-memory state (readConvs/writeConvs, zero contact with the machine-side file). */
       server.middlewares.use('/api/convs', (req, res) => {
         try {
           if (launchMode() === 'expo') {
@@ -7664,7 +6767,7 @@ if (req.method === 'POST' && !seg0) {
           }
           if (req.method === 'GET') {
             res.setHeader('Content-Type', 'application/json');
-            /* 坏文件按空库应答：页面本地缓存照常，拉回面拿不到东西不会误覆盖 */
+            /* A corrupt file is answered as an empty store: page local caching proceeds as usual, and nothing can be mis-overwritten since the fetch returns nothing */
             res.end(JSON.stringify(readConvs() ?? { chats: [], turns: {} }));
             return;
           }
@@ -7677,19 +6780,16 @@ if (req.method === 'POST' && !seg0) {
         }
       });
       
-      /*
-       * 回合提交与观看（单写者架构的页面侧入口）：
-       * - POST /api/conv/:id/turn：提交回合（单列或多列并发），system 块与
-       *   工具名清单由页面按胶囊状态组装好随请求带上；引擎是唯一执行体，
-       *   页面关闭/刷新不影响回合跑完。
-       * - GET /api/conv/:id/live：SSE 订阅该会话的回合增量（打字机、工具
-       *   结果、回合完成）。SSE 断开只是不看了；重连后 GET /api/convs 对账。
-       * - DELETE /api/conv/:id：删除会话（chats + 全部 turns 桶）。
-       * - POST /api/conv/:id/abort：停止按钮——中止该列页面提交的在跑回合。
-       * - POST /api/conv/:id/move：切模型续聊时把桶搬到新模型（首页对比列用）。
-       * - GET /api/conv/:id：单会话桶对账（回合完成后轻量拉回，防 SSE 丢事件）。
-       * - GET /api/conv/:id/history：助手单流历史（'*' 桶；旧分桶一次性迁移）。
-       */
+      /**
+        * Turn submission and viewing (page-side entry of the single-writer architecture):
+        * - POST /api/conv/:id/turn: submit a turn (single or multiple columns concurrently); the system block and tool-name list are assembled by the page from capsule state and sent with the request. The engine is the only executor; closing/refreshing the page does not affect turn completion.
+        * - GET /api/conv/:id/live: SSE subscription to the conversation's turn deltas (typewriter, tool results, turn completion). SSE disconnect only stops viewing; reconcile via GET /api/convs after reconnecting.
+        * - DELETE /api/conv/:id: delete the conversation (chats + all turn buckets).
+        * - POST /api/conv/:id/abort: stop button — abort the running turn submitted by this column's page.
+        * - POST /api/conv/:id/move: move buckets to a new model when switching models to continue (used by the home page comparison column).
+        * - GET /api/conv/:id: single conversation bucket reconciliation (lightweight pull after turn completion, against lost SSE events).
+        * - GET /api/conv/:id/history: assistant single-stream history ('*' bucket; legacy buckets migrated once).
+        */
       server.middlewares.use('/api/conv', async (req, res) => {
         try {
           const segs = (req.url ?? '').split('?')[0].split('/').filter(Boolean);
@@ -7717,11 +6817,7 @@ if (req.method === 'POST' && !seg0) {
             const system = Array.isArray(body.system) ? body.system.filter((s): s is string => typeof s === 'string') : [];
             const tools = Array.isArray(body.tools) ? body.tools.filter((t): t is string => typeof t === 'string') : [];
             const images = Array.isArray(body.images) ? body.images.filter((i): i is string => typeof i === 'string') : undefined;
-            /*
-             * 页面动态工具定义：形状逐条校验（name/description 非空串、parameters
-             * 对象、approval 可选且 title/reason 为串）；与注册表名撞车直接 400——
-             * 引擎按 pageTools 名构建工具，撞名会与注册表工具重叠不可区分。
-             */
+            /* Page dynamic tool definitions: each entry is shape-validated (name/description non-empty strings, parameters an object, optional approval with string title/reason); a collision with a registry name is a 400 — the engine builds tools by pageTools name, so a collision would be indistinguishable from the registry tool. */
             const pageTools = Array.isArray(body.pageTools)
               ? body.pageTools
                   .filter((p): p is Record<string, unknown> => Boolean(p) && typeof p === 'object')
@@ -7765,11 +6861,11 @@ if (req.method === 'POST' && !seg0) {
               res.end(JSON.stringify({ error: 'text 与 models 必填' }));
               return;
             }
-            /* 页面免审总闸：引擎侧同语义放行该回合的一切审批 */
+            /* Page-level approval bypass master switch: on the engine side it approves every approval of that turn with the same semantics */
             const noApproval = body.noApproval === true;
-            /* 助手单流标记：历史存固定 '*' 桶，模型只是执行者（首页对比不带） */
+            /* Assistant single-stream flag: history is stored in the fixed '*' bucket and the model is only the executor (home page comparison does not carry it) */
             const singleStream = body.singleStream === true;
-            /* 展览模式的会话 token 随头走（与 /api/chat 代理同一取法） */
+            /* Exhibition-mode conversation token travels in a header (same lookup as the /api/chat proxy) */
             const headerKey = req.headers['x-swift-api-key'];
             const apiKey = typeof headerKey === 'string' && headerKey ? headerKey : undefined;
             const r = engine.submitTurn(conv, {
@@ -7796,7 +6892,7 @@ if (req.method === 'POST' && !seg0) {
             return;
           }
           if (req.method === 'GET' && !segs[1]) {
-            /* 单会话桶对账（回合完成/重连时轻量拉回；首页对比列也走这里，不动桶结构） */
+            /* Single conversation bucket reconciliation (lightweight pull on turn completion/reconnect; the home page comparison column also goes here without touching bucket structure) */
             const current = readConvs();
             const buckets = current?.turns[conv] ?? {};
             res.setHeader('Content-Type', 'application/json');
@@ -7804,13 +6900,7 @@ if (req.method === 'POST' && !seg0) {
             return;
           }
           if (req.method === 'GET' && segs[1] === 'history') {
-            /*
-             * 助手单流历史（与模型无关）：读 '*' 桶；无 '*' 桶且有旧分桶时
-             * 一次性迁移——按插入序合并进 '*' 并落盘，助手续聊旧会话不丢
-             * 历史。原分桶必须保留：助手下拉列全部会话（含首页对比会话），
-             * 替换式落盘会把对比各列的历史删掉。多桶并存时合并顺序无时间戳
-             * 可依，取对象插入序（助手旧会话通常仅一个非空桶）。
-             */
+            /* Assistant single-stream history (model-agnostic): reads the '*' bucket; when there is no '*' bucket but legacy buckets exist, migrates once — merges into '*' in insertion order and persists, so continuing an old conversation in the assistant loses no history. The original buckets must be kept: the assistant dropdown lists all conversations (including home page comparison ones), and a replace-style write would delete the comparison columns' histories. With multiple buckets there are no timestamps to order by, so object insertion order is used (old assistant conversations usually have only one non-empty bucket). */
             const current = readConvs();
             if (current === null) {
               res.statusCode = 500;
@@ -7831,11 +6921,7 @@ if (req.method === 'POST' && !seg0) {
             return;
           }
           if (req.method === 'GET' && segs[1] === 'live') {
-            /*
-             * SSE：回合增量原样推给浏览器。网关兼容头（防代理缓冲）+ 心跳注释
-             * 行（30s 一拍，半开连接早死早发现）。订阅即刻回放「当前在跑」，
-             * 页面刷新重连时能补上按钮态。
-             */
+            /* SSE: turn deltas are pushed to the browser as-is. Gateway-compatible headers (against proxy buffering) + heartbeat comment lines (every 30s, so half-open connections die early and are noticed). Subscribing immediately replays the 'currently running' state so a page refresh reconnect can restore button state. */
             res.writeHead(200, {
               'Content-Type': 'text/event-stream',
               'Cache-Control': 'no-cache',
@@ -7843,7 +6929,7 @@ if (req.method === 'POST' && !seg0) {
               Connection: 'keep-alive',
             });
             res.write(':ok\n\n');
-            /* 首连同步：正在跑的列名一次告知（页面刷新重连后恢复按钮态） */
+            /* First-connect sync: report all currently running column names at once (restores button state after a page refresh reconnect) */
             res.write(`data: ${JSON.stringify({ type: 'sync', conv, models: engine?.busyModels(conv) ?? [] })}\n\n`);
             const unsub = engine?.subscribe(conv, (ev) => {
               res.write(`data: ${JSON.stringify(ev)}\n\n`);
@@ -7852,7 +6938,7 @@ if (req.method === 'POST' && !seg0) {
               try {
                 res.write(':beat\n\n');
               } catch {
-                /* 连接已死：close 回调里清 */
+                /* Connection dead: cleaned up in the close callback */
               }
             }, 30_000);
             res.on('close', () => {
@@ -7876,7 +6962,7 @@ if (req.method === 'POST' && !seg0) {
             return;
           }
           if (req.method === 'POST' && segs[1] === 'move') {
-            /* 切模型搬桶：目标桶已有消息不动（那是该列的既有流），搬空旧桶 */
+            /* Model-switch bucket move: leave the target bucket's existing messages alone (that is the column's existing stream) and empty the old bucket */
             const body = (await readJsonBody(req)) as { from?: unknown; to?: unknown };
             const from = typeof body.from === 'string' ? body.from : '';
             const to = typeof body.to === 'string' ? body.to : '';
@@ -7904,11 +6990,7 @@ if (req.method === 'POST' && !seg0) {
             return;
           }
           if (req.method === 'POST' && segs[1] === 'page-tool') {
-            /*
-             * 页面回传挂起工具的执行结果：消毒（特殊 token 打断 + 20k 截断）后
-             * 交给引擎续轮。展览模式与其它会话端点同口径允许（工具结果不落盘
-             * 本机，只进回合内存/上游模型）。
-             */
+            /* Page returns the execution result of a pending tool: sanitized (special-token breaking + 20k truncation) and handed to the engine to continue the turn. Allowed in exhibition mode under the same policy as other session endpoints (tool results are not persisted on this machine, only entering turn memory/the upstream model). */
             const body = (await readJsonBody(req)) as { model?: unknown; callId?: unknown; result?: unknown };
             const model = typeof body.model === 'string' ? body.model : '';
             const callId = typeof body.callId === 'string' ? body.callId : '';
@@ -7932,7 +7014,7 @@ if (req.method === 'POST' && !seg0) {
             return;
           }
           if (req.method === 'GET' && segs[1] === 'page-tools') {
-            /* 挂起中的页面工具调用（面板挂载/SSE 重连后恢复重放用）；不给 model 返回该会话全部列（带列名） */
+            /* Pending page tool calls (for restoring the replay after panel mount/SSE reconnect); without model, returns all columns of this conversation (with column names) */
             const url = new URL(req.url ?? '/', 'http://local');
             const model = url.searchParams.get('model') ?? undefined;
             const calls = engine?.listPendingPageTools(conv, model) ?? [];
@@ -7941,10 +7023,7 @@ if (req.method === 'POST' && !seg0) {
             return;
           }
           if (req.method === 'DELETE') {
-            /*
-             * 会话删除传播：先 retire（中止该会话在跑回合 + 屏蔽后续落盘，
-             * 防 abort 的异步尾部把已删桶重建出来），再清 chats 与 turns。
-             */
+            /* Conversation deletion propagation: retire first (abort the conversation's running turn + block further persistence, preventing abort's async tail from recreating the deleted bucket), then clear chats and turns. */
             engine?.retire(conv);
             const current = readConvs();
             if (current === null) {
@@ -7970,13 +7049,7 @@ if (req.method === 'POST' && !seg0) {
         }
       });
 
-      /*
-       * 引擎审批面（端点名沿用 headless 时代，前端零改动）：GET ?conv= 列
-       * 该对话的在途审批 + 共用白名单（浏览器打开时渲染成审批卡、把白名单灌
-       * 进本地允许集）；POST /:id { approve, alwaysAllow? } 用户决定（勾了总是
-       * 允许就把命令收进白名单），挂起的 server 回合 1s 内恢复；POST /allow
-       * { command } 浏览器侧「总是允许」同步（引擎与页面共用一份落盘白名单）。
-       */
+      /* Engine approval surface (endpoint names kept from the headless era, zero frontend changes): GET ?conv= lists the conversation's in-flight approvals + the shared allowlist (rendered as approval cards when the browser is open, with the allowlist fed into the local allow set); POST /:id { approve, alwaysAllow? } is the user's decision (checking 'always allow' adds the command to the allowlist) and the pending server turn resumes within 1s; POST /allow { command } syncs the browser-side 'always allow' (engine and page share one persisted allowlist). */
       server.middlewares.use('/api/headless/approvals', async (req, res) => {
         try {
           const url = new URL(req.url ?? '/', 'http://local');
@@ -7989,7 +7062,7 @@ if (req.method === 'POST' && !seg0) {
               JSON.stringify({
                 approvals: conv ? engine?.listPendingApprovals(conv) ?? [] : [],
                 allowed: engine?.listAllowedCommands() ?? [],
-                /* 会话级免审的引擎真相：页面开关进会话时如实显示 */
+                /* Engine truth of conversation-level approval bypass: shown as-is when the page toggle is on */
                 bypass: conv ? engine?.isBypassed(conv) ?? false : false,
               }),
             );
@@ -8045,24 +7118,14 @@ if (req.method === 'POST' && !seg0) {
         }
       });
 
-      /*
-       * 聊天代理：POST /api/chat/completions
-       * body: { model: <配置 id>, ...openai 请求体 }，流式响应原样透传。
-       */
+      /** Chat proxy: POST /api/chat/completions, body: { model: <config id>, ...openai request body }, streaming response passed through as-is. */
       server.middlewares.use('/api/chat/completions', async (req, res) => {
         try {
           const body = await readJsonBody(req);
-          /* 排障判别器：每个经过此中间件的请求都留一行（消毒命中与否都打），
-           * 用于区分「请求到达但无毒」与「请求根本没到这个实例」两种故障面 */
+          /* Troubleshooting discriminator: every request through this middleware leaves a line (hit or not), distinguishing 'request arrived but was not poisoned' from 'request never reached this instance' */
           const sanitized = sanitizeSpecialTokens(body);
           console.log(`[chat-req] model=${String(body.model)} msgs=${body.messages?.length ?? 0} sanitized=${sanitized}`);
-          /*
-           * key 来源分两路：models.json 条目用机器侧存的 key（现状不变）；
-           * 带 x-swift-api-key 头的请求（展览模式把会话 token 放在这里）优先，
-           * 且此时若 model 不在 models.json，再查 ms 默认清单——展览模式的
-           * 首页默认模型走 api-inference，token 只在浏览器内存，服务端无处可查。
-           * 无头且未配置 = 原行为（404 或裸连），normal 模式逐位不变。
-           */
+          /* Two key sources: models.json entries use the machine-side stored key (unchanged); requests carrying an x-swift-api-key header (exhibition mode puts the conversation token there) take precedence, and in that case a model missing from models.json falls back to the ms default list — the exhibition-mode home page default model goes through api-inference with a token that only exists in browser memory and is nowhere to be found server-side. No header and not configured = previous behavior (404 or bare connection); normal mode is bit-for-bit unchanged. */
           const headerKey = req.headers['x-swift-api-key'];
           const sessionKey = typeof headerKey === 'string' ? headerKey : '';
           let config = loadModels().find((m) => m.id === body.model);
@@ -8081,24 +7144,11 @@ if (req.method === 'POST' && !seg0) {
           const apiKey = sessionKey || config.apiKey;
           const { model: _id, ...openaiBody } = body;
           const upstreamAbort = new AbortController();
-          /*
-           * 客户端断开跟随中止：上游黑洞（连接建立却不消费请求体、不回响应）时
-           * 浏览器侧迟早放弃/刷新/关页，若不跟随，中间件会一直持有挂死的上游
-           * fetch 与滞留在发送缓冲的请求体（连接泄漏）。挂 res 的 close（响应
-           * 完成与连接断开都触发，writableEnded 区分二者；req 的 close 在新版
-           * node 上只表示请求流消费完毕，连接中断不触发——实测不 fire）。回
-           * 合执行体在引擎侧，浏览器断开不影响回合跑完，这里只需管连接卫生。
-           */
+          /* Abort on client disconnect: with an upstream black hole (connection established but the request body is never consumed and no response is returned), the browser eventually gives up/refreshes/closes; without following, the middleware would keep holding the hung upstream fetch and the request body stuck in the send buffer (connection leak). Hook res close (fired on both response completion and disconnect, distinguished by writableEnded; req close on newer node only means the request stream was fully consumed and does not fire on disconnect — verified). The turn executor lives in the engine, so a browser disconnect does not affect turn completion; only connection hygiene matters here. */
           res.on('close', () => {
             upstreamAbort.abort();
           });
-          /*
-           * 服务端自己的响应头超时：预览链路的本地代理会保活与 vite 的连接，
-           * 浏览器刷新/断开时代理不跟着断，req close 收不到信号——上游黑洞
-           * 只能靠这里兜底中止。取到响应头即解除（流式正文可合法跑几分钟，
-           * 中途停滞由浏览器侧看门狗负责）。中止后走 catch 回 502，浏览器
-           * 侧 streamChat 对 5xx 自带一次重试，用户无感。
-           */
+          /* Server-side response-header timeout: the preview chain's local proxy keeps its connection to vite alive, so when the browser refreshes/disconnects the proxy does not follow and req close never fires — an upstream black hole can only be aborted by this backstop. Cleared once response headers arrive (a streaming body may legitimately run for minutes; mid-stream stalls are the browser-side watchdog's job). After abort the catch returns 502, and the browser-side streamChat retries 5xx once, so the user does not notice. */
           const UPSTREAM_HEADERS_STALL_MS = 180_000;
           const headersTimer = setTimeout(() => upstreamAbort.abort(), UPSTREAM_HEADERS_STALL_MS);
           const upstream = await fetch(
@@ -8114,11 +7164,7 @@ if (req.method === 'POST' && !seg0) {
             },
           );
           clearTimeout(headersTimer);
-          /*
-           * 上游拒绝时把完整请求体落盘（/tmp/chat-reject.jsonl，每行一条）：
-           * 报错只指上游不指具体字段，历史在浏览器 localStorage 服务端读不到，
-           * 不落盘就无法定位毒串/异常结构藏在哪个字段。调试面，仅失败触发。
-           */
+          /* Persist the full request body when upstream rejects (/tmp/chat-reject.jsonl, one per line): the error only blames upstream without naming the field, and the history lives in browser localStorage where the server cannot read it — without persisting there is no way to locate which field hides the poisoned string/odd structure. Debug surface, triggered only on failure. */
           if (!upstream.ok) {
             try {
               const upstreamText = await upstream.clone().text().catch(() => '');
@@ -8135,7 +7181,7 @@ if (req.method === 'POST' && !seg0) {
                 'utf-8',
               );
             } catch {
-              /* 落盘失败不影响转发 */
+              /* Persist failure does not affect forwarding */
             }
           }
           res.statusCode = upstream.status;
@@ -8143,14 +7189,13 @@ if (req.method === 'POST' && !seg0) {
             if (k !== 'content-encoding' && k !== 'transfer-encoding') res.setHeader(k, v);
           });
           if (upstream.body) {
-            /* 上游流中途出错（含跟随客户端断开的 abort）须有 error 处理，
-             * 否则是未处理的 'error' 事件；目标 res 已死时 destroy 而非继续写 */
+            /* Mid-stream upstream errors (including the abort from following a client disconnect) need an error handler, otherwise it is an unhandled 'error' event; if the target res is dead, destroy it instead of writing on */
             const upstreamStream = Readable.fromWeb(upstream.body as any);
             upstreamStream.on('error', () => {
               try {
                 res.destroy();
               } catch {
-                /* 目标已销毁，无需处理 */
+                /* Target already destroyed: nothing to do */
               }
             });
             upstreamStream.pipe(res);
@@ -8158,7 +7203,7 @@ if (req.method === 'POST' && !seg0) {
             res.end();
           }
         } catch (e) {
-          /* 浏览器已断开时 res 不可再写（跟随中止会走到这里）：静默放弃 */
+          /* When the browser has disconnected res is no longer writable (the follow-abort lands here): silently give up */
           try {
             if (!res.destroyed) {
               res.statusCode = 502;
@@ -8166,16 +7211,12 @@ if (req.method === 'POST' && !seg0) {
               res.end(JSON.stringify({ error: String(e) }));
             }
           } catch {
-            /* 写已销毁的响应流：客户端已断开，无需处理 */
+            /* Write to a destroyed response stream: the client has disconnected, nothing to do */
           }
         }
       });
 
-      /**
-       * 搜索工具配置：GET /api/search-config（掩码）/ POST（保存 key，
-       * 空串或掩码 = 沿用已存值，与模型配置同一约定）/ DELETE（清掉 key，
-       * 退回免 key 通道）。
-       */
+      /** Search tool config: GET /api/search-config (masked) / POST (save key; empty string or mask = keep the stored value, same convention as model config) / DELETE (clear the key and fall back to the keyless channel). */
       server.middlewares.use('/api/search-config', async (req, res) => {
         try {
           if (req.method === 'GET') {
@@ -8184,7 +7225,7 @@ if (req.method === 'POST' && !seg0) {
             res.end(JSON.stringify({ tavilyKey: tavilyKey ? MASK : '' }));
             return;
           }
-          /* 展览模式禁写：search.json 与 models.json 同为机器侧共享落盘面 */
+          /* Read-only in exhibition mode: search.json is a machine-side shared persisted surface just like models.json */
           if (launchMode() === 'expo') {
             res.statusCode = 403;
             res.setHeader('Content-Type', 'application/json');
@@ -8193,7 +7234,7 @@ if (req.method === 'POST' && !seg0) {
           }
           if (req.method === 'POST') {
             const body = (await readJsonBody(req)) as { tavilyKey?: string };
-            // 与模型配置同一约定：编辑时不重输 key 就传空/掩码沿用旧值
+            // Same convention as model config: pass empty/mask to keep the old value when editing without re-entering the key
             const prev = loadSearch();
             const tavilyKey =
               body.tavilyKey && body.tavilyKey !== MASK ? body.tavilyKey : prev.tavilyKey ?? '';
@@ -8216,11 +7257,7 @@ if (req.method === 'POST' && !seg0) {
         }
       });
 
-      /**
-       * 联网搜索代理：POST /api/search，body { query }。
-       * 配了 key 走账号额度，没配走 keyless 免费通道（速率受限）。
-       * 返回裁剪成 { title, url, content }——raw_content 对注入上下文太长。
-       */
+      /** Web search proxy: POST /api/search, body { query }. Uses the account quota with a key, otherwise the keyless free channel (rate limited). Response is trimmed to { title, url, content } — raw_content is too long to inject into context. */
       server.middlewares.use('/api/search', async (req, res) => {
         try {
           if (req.method !== 'POST') {
@@ -8247,13 +7284,13 @@ if (req.method === 'POST' && !seg0) {
             body: JSON.stringify({ query: body.query, max_results: 5 }),
           });
           if (!upstream.ok) {
-            // Tavily 的报错体自带自然语言说明（撞限额时教你怎么续），原样带给前端
+            // Tavily's error body carries a natural-language explanation (e.g. how to continue when hitting the quota limit); pass it to the frontend as-is
             const text = await upstream.text().catch(() => '');
             let detail = text;
             try {
               detail = JSON.parse(text).detail ?? text;
             } catch {
-              /* 非 JSON 报错体就用原文 */
+              /* Non-JSON error body: use it verbatim */
             }
             res.statusCode = 502;
             res.setHeader('Content-Type', 'application/json');
@@ -8277,13 +7314,7 @@ if (req.method === 'POST' && !seg0) {
         }
       });
 
-      /**
-       * agent 工具——文件读写：POST /api/tools/fs，body { op, path, content?, root? }。
-       * op ∈ list / read / write / edit。默认路径收进 ~/.trainbench/workspace；root='swift'
-       * 时收进当前 python 环境安装的 swift 包根（只读——文档查不到时回源码
-       * 核实的仲裁通道）；root='external' 时收进用户登记的外部数据根（只读
-       * ——原始数据探查）。三种根都越界 403，两个只读根的 write/edit 恒 403。
-       */
+      /** Agent tool — file read/write: POST /api/tools/fs, body { op, path, content?, root? }. op ∈ list / read / write / edit. Paths are confined to ~/.trainbench/workspace by default; root='swift' confines to the installed swift package root of the current python environment (read-only — the arbitration channel for checking the source when docs fall short); root='external' confines to the user-registered external data roots (read-only — raw data inspection). Escaping any of the three roots is 403, and write/edit on the two read-only roots are always 403. */
       server.middlewares.use('/api/tools/fs', async (req, res) => {
         try {
           if (req.method !== 'POST') {
@@ -8299,13 +7330,13 @@ if (req.method === 'POST' && !seg0) {
             newString?: string;
             replaceAll?: boolean;
             root?: 'workspace' | 'swift' | 'external';
-            /* read 的行范围（1-based offset + 行数；不带则整读，edit 锚点流程用整读） */
+            /* Line range for read (1-based offset + line count; whole file when omitted, used by the edit anchor flow) */
             offset?: number;
             limit?: number;
-            /* grep：正则 + 命中数上限 */
+            /* grep: regex + hit count limit */
             pattern?: string;
             maxResults?: number;
-            /* profile：统计哪个字段的值分布（可选） */
+            /* profile: which field's value distribution to compute (optional) */
             field?: string;
           };
           let abs: string | null;
@@ -8328,7 +7359,7 @@ if (req.method === 'POST' && !seg0) {
                 res.end(JSON.stringify({ error: '当前 python 环境未装 swift，无源码可读' }));
                 return;
               }
-              /* swift.__file__ 是包内 __init__.py，包根是它的上一层目录 */
+              /* swift.__file__ is the package's __init__.py; the package root is its parent directory */
               baseRoot = dirname(swiftEnv.path);
             } else {
               baseRoot = workspaceRoot();
@@ -8342,7 +7373,7 @@ if (req.method === 'POST' && !seg0) {
               return;
             }
           }
-          /* swift 源码根与外部数据根都是只读面：只放行 list / read */
+          /* The swift source root and external data roots are read-only: only list / read allowed */
           if (
             (body.root === 'swift' || body.root === 'external') &&
             (body.op === 'write' || body.op === 'edit')
@@ -8378,7 +7409,7 @@ if (req.method === 'POST' && !seg0) {
               res.end(JSON.stringify({ error: `不是文件: ${body.path}` }));
               return;
             }
-            /* 行范围读：大文件（GB 级数据）流式取片段，不受 512KB 整读上限约束 */
+            /* Line-range read: streams a slice of large files (GB-scale data), not bound by the 512KB whole-read limit */
             const wantRange = Number.isInteger(body.offset) || Number.isInteger(body.limit);
             if (wantRange) {
               const offset = Number.isInteger(body.offset) && Number(body.offset) > 0 ? Number(body.offset) : 1;
@@ -8434,7 +7465,7 @@ if (req.method === 'POST' && !seg0) {
                 ? Math.min(Number(body.maxResults), 200)
                 : 50;
             const state = { matches: [] as string[], scanned: 0, truncated: false, deadline: Date.now() + 8000 };
-            /* 命中条目的相对路径以根起算——模型可直接回填给 read_file 的 path */
+            /* Hit paths are relative to the root — the model can pass them straight back as read_file's path */
             await grepFiles(re, baseRoot, body.path ?? '.', maxResults, state).catch(() => {
               state.truncated = true;
             });
@@ -8464,7 +7495,7 @@ if (req.method === 'POST' && !seg0) {
               return;
             }
             if (ext === '.json') {
-              /* 小 JSON（对象数组）整读画像；大 JSON 结构不定型，指路行范围读 */
+              /* Whole-read profile for small JSON (array of objects); large JSON has no fixed structure, so point to line-range reads */
               if (statSync(abs).size > 512 * 1024) {
                 res.statusCode = 400;
                 res.setHeader('Content-Type', 'application/json');
@@ -8547,7 +7578,7 @@ if (req.method === 'POST' && !seg0) {
               );
               return;
             }
-            /* 唯一性守卫：两处相同锚点静默改第一处是错改，报次数让模型扩大锚点 */
+            /* Uniqueness guard: silently changing the first of two identical anchors is a wrong edit; report the count so the model widens the anchor */
             if (!body.replaceAll && count !== 1) {
               res.statusCode = 400;
               res.setHeader('Content-Type', 'application/json');
@@ -8584,11 +7615,7 @@ if (req.method === 'POST' && !seg0) {
         }
       });
 
-      /**
-       * agent 工具——shell：POST /api/tools/shell，body { cmd, ack? }。
-       * 只读白名单命令直接执行；其余先返回 needApproval 让前端弹审批卡片，
-       * 用户点允许后带 ack 重发才真正执行（cwd 钉在工作空间）。
-       */
+      /** Agent tool — shell: POST /api/tools/shell, body { cmd, ack? }. Read-only allowlisted commands run directly; others first return needApproval so the frontend shows an approval card, and only a resend with ack after the user clicks allow actually executes (cwd pinned to the workspace). */
       server.middlewares.use('/api/tools/shell', async (req, res) => {
         try {
           if (req.method !== 'POST') {
@@ -8606,7 +7633,7 @@ if (req.method === 'POST' && !seg0) {
           const verdict = classifyShell(body.cmd);
           if (!verdict.safe && !body.ack) {
             res.setHeader('Content-Type', 'application/json');
-            /* command = 命令名（首 token），前端审批卡的「会话内总是允许」以它为粒度 */
+            /* command = the command name (first token); the frontend approval card's 'always allow in this session' is keyed on it */
             res.end(JSON.stringify({ needApproval: true, reason: verdict.reason, command: verdict.command }));
             return;
           }
@@ -8634,26 +7661,14 @@ export default defineConfig({
     host: true,
     port: 5180,
     strictPort: false,
-    /*
-     * 经 DSW 网关代理访问时 Host 头是网关域名（如 <id>-proxy-<port>.dsw-gateway-*.aliyuncs.com），
-     * 不在 Vite 默认放行名单里会被 403 拒掉。放开该网关后缀而非写死完整 host：
-     * 域名里的 proxy-<port> 跟着端口走，端口让位后完整 host 会再次被拦。
-     */
+    /* Behind the DSW gateway proxy the Host header is the gateway domain (e.g. <id>-proxy-<port>.dsw-gateway-*.aliyuncs.com), which Vite 403s unless allowed. Allow the gateway suffix rather than hardcoding the full host: the proxy-<port> in the domain follows the port, and a full host would be blocked again after the port changes. */
     allowedHosts: ['.dsw-gateway-cn-beijing.data.aliyuncs.com', '.dsw-gateway-cn-shanghai.data.aliyuncs.com'],
-    // 所在机器 fs.inotify.max_user_watches 只有 8192，且已被大仓库的索引进程占满，
-    // 用 inotify 会直接 ENOSPC 崩掉。TrainBench 自身文件很少，改用轮询更稳。
+    // fs.inotify.max_user_watches is only 8192 on this machine and already used up by large-repo indexers,
+    // so inotify would crash with ENOSPC. TrainBench has few files of its own; polling is more robust.
     watch: {
       usePolling: true,
       interval: 400,
-      /*
-       * swift.dev 在 cwd 落的临时产物（两种形态：swift.dev.model.loader.base
-       * 与被 mmap 持有的 .efc_..._swift.dev.model.loader.base 随机前缀变体）：
-       * 根因已修在任务 spawn 的 cwd 上，但改 cwd 前启动的存量任务与收编的
-       * 孤儿部署仍以 TrainBench 根为 cwd 周期性写这类文件，轮询 watch 会把它当
-       * 源码变更触发整页 reload（页面周期性白屏闪烁）。用正则而不是 glob：
-       * 变体文件以点开头，glob 的 * 默认不匹配点开头文件。源码都在 src/ 下，
-       * 路径含 'swift.dev.' 的只可能是这类产物，不会误伤。
-       */
+      /* Temp artifacts dropped by swift.dev in cwd (two forms: swift.dev.model.loader.base and an mmap-held .efc_..._swift.dev.model.loader.base variant with a random prefix): the root cause is fixed at task spawn's cwd, but legacy tasks started before the cwd change and adopted orphan deployments still write such files periodically with the TrainBench root as cwd, and the polling watch would treat them as source changes and trigger a full page reload (periodic white-screen flicker). Use a regex rather than a glob: the variant file starts with a dot and glob * does not match dotfiles by default. Source lives under src/, so a path containing 'swift.dev.' can only be this kind of artifact — no false positives. */
       ignored: ['**/node_modules/**', '**/dist/**', '**/.git/**', /swift\.dev\./],
     },
   },

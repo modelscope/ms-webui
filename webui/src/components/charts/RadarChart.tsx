@@ -1,6 +1,8 @@
+// Copyright (c) ModelScope Contributors. All rights reserved.
+
 import { neutral } from '@/theme/theme';
 
-/** 评测对比用的雷达图，同样是零依赖实现，后续可整体替换 */
+/** Radar chart for evaluation comparison; zero-dependency like the others, replaceable as a whole later */
 export function RadarChart({
   axes,
   series,

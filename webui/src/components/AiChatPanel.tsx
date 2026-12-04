@@ -1,3 +1,5 @@
+// Copyright (c) ModelScope Contributors. All rights reserved.
+
 import { useCallback, useEffect, useLayoutEffect, useRef, type ReactNode } from 'react';
 import { ArrowUp, Bot, Check, Loader2, Square, User, X, Zap } from 'lucide-react';
 import { cn } from 'cn';
@@ -8,20 +10,7 @@ import { useT } from '@/i18n';
 import { Button } from '@/components/ui/button';
 import { Textarea } from '@/components/ui/textarea';
 
-/**
- * 对话面板。编排页问节点、问整张图，新建页问配置，都用这一个。
- *
- * 气泡样式跟对话页保持一致：右侧用户淡紫、左侧助手浅灰、26px 头像。
- * 不重新设计一套是有意的——同一个产品里几处对话长得不一样，
- * 用户会以为它们是几个不同的东西。
- *
- * 完全受控：自己不存消息、不调 AI。谁用它谁负责推进对话，
- * 这样每个使用方可以各存一份互不干扰的会话。
- *
- * 对提议（动作卡片）只认三件事：怎么写成一句人话、要不要醒目、点了应用干什么。
- * 提议的内部结构留给使用方——编排页的提议是「改图上某个节点的参数」，
- * 新建页的是「改表单里某个字段」，两者没有公共结构，硬凑一个反而两边都别扭。
- */
+/** Chat panel shared by the orchestrator page (asking about a node or the whole graph) and the create pages (asking about the config). Bubble styling intentionally matches ChatPage (user right light-purple, assistant left light-gray, 26px avatars) so all chats in the product look the same. Fully controlled: it stores no messages and calls no AI; the owner drives the conversation, so each owner keeps its own session. For proposals (action cards) it only knows three things: the human-readable sentence, whether to emphasize it, and what applying it does - the internal proposal structure is left to the owner. */
 
 export type ActionState = 'pending' | 'applied' | 'ignored';
 
@@ -29,67 +18,50 @@ export interface AiMessage<A> {
   id: string;
   role: 'user' | 'assistant';
   text: string;
-  /** 附带的提议。逐条确认；批量出口只是替用户连发逐条，语义相同 */
+  /** Attached proposals. Confirmed one by one; the bulk action just issues them for the user sequentially, same semantics */
   actions?: A[];
-  /** 与 actions 同长度，记录每条被点了什么 */
+  /** Same length as actions; records the state of each proposal */
   states?: ActionState[];
-  /** 生成中的占位 */
+  /** Placeholder while generating */
   pending?: boolean;
-  /**
-   * 离线剧本产出（无可用模型时的关键词匹配回复）。挂在消息级而不是
-   * footer 级：同一次会话里 LLM 与剧本可以混排（模型中途被删/失联回落），
-   * 每条消息各自标各自的事实。
-   */
+  /** Produced by the offline script (keyword-matched replies when no model is available). Set per message rather than per footer: LLM and script replies can interleave in one conversation (model removed / unreachable mid-way). */
   offline?: boolean;
-  /** 用户消息附带的图片（data URL，多模态输入随回合提交） */
+  /** Images attached to a user message (data URLs, submitted with the turn for multimodal input) */
   images?: string[];
-  /*
-   * 下面三个结构化字段与对话页 ChatPage 的消息形态对齐：思维链/工具调用
-   * 折叠成卡（ChatBlocks），不再由调用方拼成一行文本。使用方可以不给——
-   * 纯文本消息照旧只走 text。
-   */
-  /** 思维链（推理模型流式产出）。pending 且正文未出时折叠卡显示「思考中…」 */
+  /* The three structured fields below match the ChatPage message shape: reasoning / tool calls are rendered as fold cards (ChatBlocks) instead of being concatenated into a text line by the caller. Optional - plain text messages only use text. */
+  /** Reasoning (streamed by reasoning models). When pending and the body has not started, the fold card shows a thinking state */
   reasoning?: string;
-  /** 本条 assistant 消息发起的工具调用（含页面工具之外的注册表工具） */
+  /** Tool calls initiated by this assistant message (including registry tools beyond page tools) */
   toolCalls?: ToolCall[];
-  /** 引擎落盘的工具结果全文（不截断，折叠卡里滚动看） */
+  /** Full tool result persisted by the engine (untruncated, scrollable in the fold card) */
   toolResult?: string;
-  /** 引擎的非致命提示（上下文截短等）。独立字段只给人看，不进模型请求 */
+  /** Engine's non-fatal notice (context truncation, etc.). A separate human-only field; never sent to the model */
   notice?: string;
 }
 
-/** 一条提议在卡片上长什么样。翻译权在提议方，面板不认识动作的内部结构 */
+/** How a proposal appears on its card. Translation is the proposer's job; the panel knows nothing about the action's internal structure */
 export interface ProposalView {
-  /** 卡片上那句人话 */
+  /** The human-readable sentence on the card */
   label: string;
-  /** 启停这类动作比改个参数更重，给个更醒目的颜色 */
+  /** Actions such as start/stop are heavier than a parameter change and get a more prominent color */
   heavy?: boolean;
 }
 
 let seq = 0;
 
-/** 消息 id。只用来做 React key 和定位某一条，够区分同一次会话里的消息就行 */
+/** Message id. Used only as the React key and to locate a message; only needs to be unique within a conversation */
 export const messageId = () => `ai${Date.now().toString(36)}${seq++}`;
 
-/**
- * 用户说的一句话。
- *
- * 提议类型给 never 而不是泛型：用户消息永远不带提议，
- * 而 never[] 能塞进任何一种消息列表，调用处就不用写类型参数。
- */
+/** A user message. The proposal type is never rather than a generic: user messages never carry proposals, and never[] fits any message list, so callers need no type argument. */
 export function userMessage(text: string): AiMessage<never> {
   return { id: messageId(), role: 'user', text };
 }
 
-/**
- * 会话桶里的 ChatMessage → 面板展示消息（通用基础版）。思维链/工具调用/
- * 工具结果以结构化字段交给面板渲染折叠卡（与对话页同一套）。需要还原
- * user 图片的调用方（配置助手）在此之上补 images 字段。
- */
+/** ChatMessage from the conversation bucket -> panel display message (generic base). Reasoning / tool calls / tool results are passed as structured fields for fold cards (same as ChatPage). Callers that need user images (config assistant) add the images field on top. */
 export function toEngineDisplay<A>(m: ChatMessage): AiMessage<A> {
   if (m.role === 'user') return { id: messageId(), role: 'user', text: m.content };
   if (m.role === 'tool') {
-    /* text 留空：面板对只有工具结果的消息不画正文气泡，折叠卡独立成行 */
+    /* text left empty: the panel draws no body bubble for tool-result-only messages; the fold card stands on its own line */
     return { id: messageId(), role: 'assistant', text: '', toolResult: m.content };
   }
   return {
@@ -102,13 +74,7 @@ export function toEngineDisplay<A>(m: ChatMessage): AiMessage<A> {
   };
 }
 
-/**
- * turn-done 对账合并：桶是唯一真相源，但页面工具产出的卡片消息只活在本地
- * （引擎桶里只有回执文本，卡片结构不落盘）——整列重置会把它抹掉，用户就
- * 看到「模型说已列卡片、面板却没动」的断层。仍含 pending 的卡片消息按原
- * 顺序插回重建列末尾（已 applied/ignored 的沉没：结果已在表单/图上）；
- * 切会话/重开面板走全新建，不保留卡片。
- */
+/** turn-done reconciliation merge: the bucket is the source of truth, but card messages produced by page tools live only locally (the engine bucket holds only the receipt text, the card structure is not persisted) - a full column reset would drop them, leaving the user with 'model says it listed cards, panel shows none'. Card messages still pending are re-inserted in original order at the end of the rebuilt column (applied/ignored ones are dropped: the result is already in the form/graph); switching conversation or reopening the panel starts fresh and keeps no cards. */
 export function reconcileEngineMessages<A>(
   prev: AiMessage<A>[],
   bucket: ChatMessage[],
@@ -138,31 +104,23 @@ export function AiChatPanel<A>({
   messages: AiMessage<A>[];
   describe: (a: A) => ProposalView;
   onSend: () => void;
-  /** 流式进行中的停止入口；不传则发送键不变形 */
+  /** Stop entry while streaming; when omitted the send button does not change shape */
   onStop?: () => void;
-  /** 已点停止、流尚未结束：按钮转圈（配合 onStop） */
+  /** Stop clicked but the stream has not ended: the button shows a spinner (with onStop) */
   stopping?: boolean;
   onAction: (msgId: string, index: number, next: Exclude<ActionState, 'pending'>) => void;
   draft: string;
   onDraftChange: (v: string) => void;
-  /** 快捷追问。空着就不显示那一排 */
+  /** Quick follow-up prompts; the row is hidden when empty */
   suggestions?: string[];
-  /** 来自偏好设置。免确认的自动应用由出卡方真执行（states 直接落 applied）；
-   * 面板只用它决定未决卡是否给批量应用出口，不做「pending 渲染成已应用」的假象 */
+  /** From preferences. Auto-apply without confirmation is performed by the card issuer (states land directly on applied); the panel only uses it to decide whether pending cards get a bulk-apply action, and never renders pending as applied */
   confirmBeforeApply: boolean;
-  /** 头像颜色。节点面板里传节点主色，认得出这段对话是在问谁 */
+  /** Avatar color. The node panel passes the node's primary color so it is clear who is being asked */
   accent?: string;
   placeholder?: string;
-  /**
-   * 输入框下的说明行。不传不渲染：真模型与离线剧本的区分已下沉到消息级
-   * offline 标记，footer 不再承担「这套回答是不是本地示意」的判断。
-   */
+  /** Caption line under the input box. Not rendered when omitted: distinguishing real model from offline script has moved to the per-message offline flag. */
   footerNote?: string;
-  /*
-   * 消息流末尾的固定插槽（输入框上方、随对话一起滚动）：审批卡这类
-   * 「要用户决定」的面挂在这里——盖在消息区上方会遮挡对话，藏在底部
-   * 又看不见，跟在最新消息后面才是它的自然位置。
-   */
+  /* Fixed slot at the end of the message stream (above the input, scrolling with the conversation): 'user must decide' surfaces such as approval cards mount here - overlaying the message area hides the conversation, hiding at the bottom makes them invisible, and following the latest message is their natural position. */
   trailing?: ReactNode;
 }) {
   const scrollRef = useRef<HTMLDivElement>(null);
@@ -170,17 +128,17 @@ export function AiChatPanel<A>({
   const atBottomRef = useRef(true);
   const { t } = useT();
 
-  // 只滚动本面板；用户上翻时停止跟随，回到底部恢复，规则与首页一致。
+  // Scroll only within this panel; stop following when the user scrolls up, resume at the bottom (same rule as the home page).
   const followBottom = useCallback(() => {
     const el = scrollRef.current;
     if (el && atBottomRef.current) el.scrollTop = el.scrollHeight;
   }, []);
-  // 提交后立即跟随，避免上一帧的 scroll 事件把新增高度误判为用户上翻。
+  // Follow immediately after submit so the previous frame's scroll event does not misread the added height as a user scroll-up.
   useLayoutEffect(followBottom, [followBottom, messages, trailing]);
   useEffect(() => {
     const content = contentRef.current;
     if (!content || typeof ResizeObserver === 'undefined') return;
-    // 图片加载、工具折叠展开也会改变高度，但不一定改变 messages 引用。
+    // Image loading and tool fold toggles also change height without necessarily changing the messages reference.
     const observer = new ResizeObserver(followBottom);
     observer.observe(content);
     return () => observer.disconnect();
@@ -202,7 +160,7 @@ export function AiChatPanel<A>({
       >
         <div ref={contentRef} className="flex shrink-0 flex-col gap-3.5">
         {messages.map((m) => {
-          /* 本条消息仍待确认的提议序号：多于一条时给批量出口 */
+          /* Indexes of this message's proposals still pending; more than one gets a bulk action */
           const pendingIdx = m.actions?.map((_, i) => i).filter((i) => (m.states?.[i] ?? 'pending') === 'pending') ?? [];
           return (
           <div key={m.id}>
@@ -218,9 +176,9 @@ export function AiChatPanel<A>({
               >
                 {m.role === 'user' ? <User /> : <Bot />}
               </span>
-              {/* pre-wrap：剧本里是带换行的多行文本，得让它保留 */}
+              {/* pre-wrap: the script contains multi-line text whose line breaks must be kept */}
               <div className="flex min-w-0 max-w-[86%] flex-col">
-                {/* 附属块（思维链/工具调用）与正文气泡是兄弟节点，层级与对话页一致 */}
+                {/* Accessory blocks (chain of thought / tool calls) are siblings of the body bubble, same structure as the chat page */}
                 {m.role === 'assistant' && m.reasoning ? (
                   <ThinkingBlock text={m.reasoning} active={Boolean(m.pending) && !m.text} />
                 ) : null}
@@ -228,7 +186,7 @@ export function AiChatPanel<A>({
                   m.toolCalls?.map((c) => (
                     <ToolFold key={c.id} label={t('chat.toolCall', { name: c.name })} text={fmtCallArgs(c)} />
                   ))}
-                {/* 工具结果全文折叠卡：没有正文时不画空气泡，卡片独立成行 */}
+                {/* Collapsible full tool-result card: without body text no empty bubble is drawn; the card sits on its own line */}
                 {m.role === 'assistant' && m.toolResult ? (
                   <ToolFold label={t('chat.toolResult')} text={m.toolResult} />
                 ) : null}
@@ -247,7 +205,7 @@ export function AiChatPanel<A>({
                       </div>
                     )}
                     {m.text}
-                    {/* 流式光标：与对话页同款，pending 且已有正文时跟在末尾 */}
+                    {/* Streaming cursor: same as the chat page, follows the tail while pending once body text exists */}
                     {m.role === 'assistant' && m.pending && m.text ? <span className="animate-pulse">▍</span> : null}
                     {m.pending && !m.text ? (
                       <span className="text-muted-foreground">{t('chatPanel.thinking')}</span>
@@ -260,7 +218,7 @@ export function AiChatPanel<A>({
                   </div>
                 ) : null}
                 {m.role === 'assistant' && m.notice ? (
-                  /* 非致命提示独立成行（不进正文气泡）：与对话页同款 */
+                  /* Non-fatal notices get their own line (not in the body bubble), same as ChatPage */
                   <div className="text-muted-foreground mt-1 whitespace-pre-wrap text-[11px] leading-[17px]">
                     {m.notice}
                   </div>
@@ -268,7 +226,7 @@ export function AiChatPanel<A>({
               </div>
             </div>
 
-            {/* 动作卡片。缩进到跟气泡左边缘对齐 */}
+            {/* Action card, indented to line up with the bubble's left edge */}
             {!!m.actions?.length && (
               <div className="mt-2 ms-9 flex flex-col gap-1.5">
                 {m.actions.map((a, i) => (
@@ -280,11 +238,7 @@ export function AiChatPanel<A>({
                     onIgnore={() => onAction(m.id, i, 'ignored')}
                   />
                 ))}
-                {/*
-                  * 批量出口：一套配置动辄几十条提议，逐条点太磨手。只是把逐条
-                  * 确认连发一遍（onAction 逐条走），不是绕过确认的打包应用；
-                  * 单条待决时不出——那张卡自己有按钮。
-                  */}
+                {/* Batch export: one config yields dozens of proposals, clicking each is tedious. This only fires the per-item confirmations in sequence (onAction per item); it is not a confirm-bypassing bulk apply. Hidden while a single item is pending; that card has its own buttons. */}
                 {confirmBeforeApply && pendingIdx.length > 1 && (
                   <div className="flex gap-1.5">
                     <Button
@@ -309,7 +263,7 @@ export function AiChatPanel<A>({
           </div>
           );
         })}
-        {/* 尾部插槽（审批卡等）：跟在最新消息后面，输入框上方 */}
+        {/* Trailing slot (approval cards etc.): after the latest message, above the input */}
         {trailing}
         <div />
         </div>
@@ -325,7 +279,7 @@ export function AiChatPanel<A>({
               className="text-muted-foreground h-7 rounded-full text-xs"
               onClick={() => {
                 onDraftChange(s);
-                // 让 onSend 拿到的是这条，而不是上一帧的 draft
+                // Make onSend see this draft rather than the previous frame's
                 requestAnimationFrame(onSend);
               }}
             >
@@ -337,12 +291,12 @@ export function AiChatPanel<A>({
 
       <div className="border-border/60 border-t p-3">
         <div className="bg-background border-border flex items-end gap-2 rounded-[14px] border px-2.5 py-2">
-          {/* 高度靠 textarea 自带的 field-sizing-content 长，max-h 兜住上限 */}
+          {/* Height grows via the textarea's own field-sizing-content; max-h caps it */}
           <Textarea
             value={draft}
             onChange={(e) => onDraftChange(e.target.value)}
             onKeyDown={(e) => {
-              /* Enter 发送、Shift+Enter 换行；输入法组词中的 Enter 是选字，不当发送（与首页同判据） */
+              /* Enter sends, Shift+Enter inserts a newline; Enter during IME composition selects a candidate and does not send (same rule as the home page) */
               if (e.key === 'Enter' && !e.shiftKey && !e.nativeEvent.isComposing) {
                 e.preventDefault();
                 send();
@@ -352,7 +306,7 @@ export function AiChatPanel<A>({
             className="max-h-28 min-h-6 resize-none border-0 bg-transparent p-0 text-[13px] shadow-none focus-visible:ring-0"
           />
           {onStop ? (
-            /* 停止键与首页同款触感：按压缩放 + 呼吸光晕 + 点击后转圈 */
+            /* Stop button with the same feel as the home page: press scaling + breathing glow + spinner after click */
             <Button
               size="icon"
               className="bg-state-failed hover:bg-state-failed/90 relative size-7 flex-none rounded-full text-white transition-transform active:scale-90"
@@ -386,13 +340,7 @@ export function AiChatPanel<A>({
   );
 }
 
-/**
- * 一条提议。
- *
- * 关键在于它长得不像一句话，而像一个待办：有边框、有明确的两个出口。
- * AI 说「建议把 micro_batch_size 降到 1」和真把它降到 1 之间，
- * 必须隔着一次点击——配置是任务的唯一事实来源，不能被静默改写。
- */
+/** A proposal. It must look like a todo item rather than a sentence: bordered, with two explicit actions. Between the AI suggesting 'lower micro_batch_size to 1' and actually doing it there must be a click - the config is the task's single source of truth and is never rewritten silently. */
 function ActionCard({
   view,
   state,
