@@ -1,6 +1,6 @@
 // Copyright (c) ModelScope Contributors. All rights reserved.
 
-import { useCallback, useEffect, useState } from 'react';
+import { useCallback, useEffect, useRef, useState } from 'react';
 import { useLocation } from 'react-router-dom';
 import type { ReactNode } from 'react';
 import { ChevronDown, Lightbulb, Bot, Globe, KeyRound, Palette, Undo2, Plus, Pencil, Trash2, Terminal, FolderInput, SlidersHorizontal } from 'lucide-react';
@@ -47,6 +47,27 @@ const EMPTY_DRAFT: Draft = {
   note: '',
   editing: false,
 };
+
+/* Credential input that never echoes a stored value: the server returns '***' for set
+   tokens. Focusing clears the mask for editing; blurring an untouched field restores it.
+   Empty or masked posts keep the stored value server-side. */
+function TokenInput({ value, onChange, placeholder, className }: {
+  value: string; onChange: (v: string) => void; placeholder?: string; className?: string;
+}) {
+  const wasMasked = useRef(false);
+  return (
+    <Input
+      type="password"
+      value={value}
+      placeholder={placeholder}
+      spellCheck={false}
+      className={className}
+      onFocus={() => { wasMasked.current = value === '***'; if (wasMasked.current) onChange(''); }}
+      onBlur={() => { if (wasMasked.current && value === '') onChange('***'); wasMasked.current = false; }}
+      onChange={(e) => onChange(e.target.value.trim())}
+    />
+  );
+}
 
 /** Preferences: one row per setting with no form wrapper - the toggles are independent, and a form would only add an unneeded submit button and validation state. Changes apply immediately. */
 export function SettingsPage() {
@@ -438,26 +459,22 @@ export function SettingsPage() {
             />
           </Row>
           <Row label={t('settings.serverApiKey')} hint={t('settings.serverApiKeyHint')}>
-            <Input
+            <TokenInput
               value={settings.serverApiKey ?? ''}
-              onChange={(e) => update('serverApiKey', e.target.value.trim() || null)}
+              onChange={(v) => update('serverApiKey', v || null)}
               placeholder={t('settings.serverApiKeyOptional')}
-              spellCheck={false}
-              type="password"
               className="w-64"
             />
           </Row>
         </Group>
 
-        {/* ModelScope access token (PAT): auth for the research chat's default model and the Tinker service. In demo mode it lives only in this browser session's memory (lost on close); local mode stores it in the local settings file. Leaving it empty doesn't affect other capabilities: local deployments and models with their own keys keep working. */}
+        {/* ModelScope access token (PAT): auth for the research chat's default model, the Tinker service and remote training. Empty falls back to the MS_TOKEN env at startup; stored values never echo back (masked GET). Demo mode keeps it in browser session memory only. */}
         <Group id="ms-token" icon={<KeyRound size={13} />} title={t('settings.msToken')}>
           <Row label={t('settings.msToken')} hint={t('settings.msTokenHint')}>
-            <Input
+            <TokenInput
               value={settings.msToken}
-              onChange={(e) => update('msToken', e.target.value.trim())}
+              onChange={(v) => update('msToken', v)}
               placeholder="ms-…"
-              spellCheck={false}
-              type="password"
               className="w-64"
             />
           </Row>
@@ -466,12 +483,10 @@ export function SettingsPage() {
         {/* HuggingFace access token: credential for downloading gated/private models when hub=hf (HF_TOKEN). Independent of the MS token: that one covers the research chat/Tinker inference API, this one the download channel; when empty it falls back to the standard HF_TOKEN exported in the shell. */}
         <Group id="hf-token" icon={<KeyRound size={13} />} title={t('settings.hfToken')}>
           <Row label={t('settings.hfToken')} hint={t('settings.hfTokenHint')}>
-            <Input
+            <TokenInput
               value={settings.hfToken}
-              onChange={(e) => update('hfToken', e.target.value.trim())}
+              onChange={(v) => update('hfToken', v)}
               placeholder="hf_…"
-              spellCheck={false}
-              type="password"
               className="w-64"
             />
           </Row>

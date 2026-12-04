@@ -68,9 +68,9 @@ export const zh = {
   'settings.resetDefaults': '恢复默认',
   'settings.resetDone': '已恢复默认设置',
   'settings.msToken': 'ModelScope 访问令牌',
-  'settings.msTokenHint': '"研究"对话默认模型与 Tinker 服务的鉴权凭据；展览模式仅存本会话内存，本地模式存本机设置文件。不填不影响其他模型的使用。',
+  'settings.msTokenHint': '"研究"对话默认模型、Tinker 服务与 remote 训练的鉴权凭据；留空时读启动环境变量 MS_TOKEN。展览模式仅存本会话内存，本地模式存本机设置文件；填入后不再回显。',
   'settings.hfToken': 'HuggingFace 访问令牌',
-  'settings.hfTokenHint': 'hub 为 HuggingFace 模式时下载 gated/私有模型的凭据（HF_TOKEN）；留空回落 shell 里 export 的标准 HF_TOKEN。与 MS Token 相互独立。',
+  'settings.hfTokenHint': 'hub 为 HuggingFace 模式时下载 gated/私有模型的凭据（HF_TOKEN）；留空回落 shell 里 export 的标准 HF_TOKEN。与 MS Token 相互独立；填入后不再回显。',
   'settings.modelsCount': '{n} 项',
 
   'settings.appearance': '外观',
@@ -153,7 +153,7 @@ export const zh = {
   'settings.serverUrl': 'Twinkle Server 地址',
   'settings.serverUrlHint': 'remote 训练（--mode remote）的全局默认：任务级 server_base_url 参数优先；留空按 hub 自动（ms 用 modelscope.cn/twinkle、hf 用 modelscope.ai/twinkle）；填网关根，/api/v1 前缀自动补',
   'settings.serverApiKey': 'Twinkle Server API Key',
-  'settings.serverApiKeyHint': 'server 鉴权令牌；任务级 server_api_key 参数优先',
+  'settings.serverApiKeyHint': 'server 鉴权令牌；任务级 server_api_key 参数优先，留空回落 MS Token；填入后不再回显',
   'settings.serverApiKeyOptional': '未启用鉴权可留空',
 
   'settings.chatDefaults': '对话参数',

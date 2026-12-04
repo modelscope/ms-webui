@@ -74,9 +74,9 @@ export const en: Partial<MessageTable> = {
   'settings.resetDefaults': 'Reset to defaults',
   'settings.resetDone': 'Settings restored to defaults',
   'settings.msToken': 'ModelScope access token',
-  'settings.msTokenHint': 'Authenticates default models for research chat and the Tinker service; session-only in expo mode, stored in the local settings file otherwise. Leaving it empty does not affect other models.',
+  'settings.msTokenHint': 'Authenticates default models for research chat, the Tinker service and remote training; when empty, the MS_TOKEN environment variable at startup is used. Session-only in expo mode, stored in the local settings file otherwise; stored values never echo back.',
   'settings.hfToken': 'HuggingFace access token',
-  'settings.hfTokenHint': 'Credentials for downloading gated/private models when the hub is HuggingFace (HF_TOKEN); falls back to a standard HF_TOKEN exported in the shell when empty. Independent of MS Token.',
+  'settings.hfTokenHint': 'Credentials for downloading gated/private models when the hub is HuggingFace (HF_TOKEN); falls back to a standard HF_TOKEN exported in the shell when empty. Independent of MS Token; stored values never echo back.',
 
   'settings.appearance': 'Appearance',
   'settings.appearanceDesc': 'Interface language, appearance mode and independent color schemes',
@@ -158,7 +158,7 @@ export const en: Partial<MessageTable> = {
   'settings.serverUrl': 'Twinkle Server URL',
   'settings.serverUrlHint': 'Global default for remote training (--mode remote): task-level server_base_url wins; leave blank to follow the hub (ms uses modelscope.cn/twinkle, hf uses modelscope.ai/twinkle); enter the gateway root, the /api/v1 prefix is appended automatically',
   'settings.serverApiKey': 'Twinkle Server API key',
-  'settings.serverApiKeyHint': 'Server auth token; task-level server_api_key wins',
+  'settings.serverApiKeyHint': 'Server auth token; task-level server_api_key wins, empty falls back to the MS Token; stored values never echo back',
   'settings.serverApiKeyOptional': 'Leave empty if auth is off',
 
   'settings.chatDefaults': 'Chat parameters',

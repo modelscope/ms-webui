@@ -446,7 +446,7 @@ export function TrainNewPage() {
     if (launch === 'expo') {
       effectiveParams.mode = 'remote';
       effectiveParams.server_api_key = t('tn.cmdToken');
-    } else if (token && params.mode === 'remote') {
+    } else if (token && token !== '***' && params.mode === 'remote') {
       effectiveParams.server_api_key = t('tn.cmdToken');
     }
     const flagLines = [
@@ -527,11 +527,11 @@ export function TrainNewPage() {
     }
     setSubmitting(true);
     try {
-      /* Session token as server credential (never stored in the form): demo mode pins remote; logged-in normal mode injects it under remote too; a manually typed value passes through as-is when not logged in. */
+      /* Session token as server credential (never stored in the form): demo mode pins remote; a real in-session token injects under remote too; a masked ('***') or absent token leaves the credential to the server-side chain (server key > MS token > env). A manually typed value passes through as-is. */
       const submitParams =
         launch === 'expo'
           ? { ...params, mode: 'remote', server_api_key: token }
-          : token && params.mode === 'remote'
+          : token && token !== '***' && params.mode === 'remote'
             ? { ...params, server_api_key: token }
             : params;
       /* Final filter (same as command preview): stale keys from other modes aren't persisted with the task */

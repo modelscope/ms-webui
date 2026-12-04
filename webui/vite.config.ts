@@ -91,7 +91,7 @@ interface TrainbenchSettingsFile {
   [key: string]: unknown;
 }
 
-function loadTrainbenchSettings(): TrainbenchSettingsFile {
+function readSettingsFile(): TrainbenchSettingsFile {
   try {
     const raw = readFileSync(trainbenchSettingsFile(), 'utf-8');
     const saved = JSON.parse(raw) as TrainbenchSettingsFile;
@@ -100,6 +100,18 @@ function loadTrainbenchSettings(): TrainbenchSettingsFile {
     /* Missing or corrupt file: all defaults */
     return {};
   }
+}
+
+/* Startup env injection, same convention as HF_TOKEN in spawnEnv: the settings file wins,
+   env only fills empty fields and is never written back to the file. Normal mode only —
+   expo keeps credentials per browser session. MS_TOKEN also feeds remote training and the
+   MS inference proxy (remoteEndpointPref / chat completions). */
+function loadTrainbenchSettings(): TrainbenchSettingsFile {
+  const saved = readSettingsFile();
+  if (launchMode() === 'expo') return saved;
+  const msToken = String(saved.msToken ?? '').trim() || String(process.env.MS_TOKEN ?? '').trim();
+  const hfToken = String(saved.hfToken ?? '').trim() || String(process.env.HF_TOKEN ?? '').trim();
+  return { ...saved, ...(msToken ? { msToken } : {}), ...(hfToken ? { hfToken } : {}) };
 }
 
 function saveTrainbenchSettings(next: Record<string, unknown>): void {
@@ -1573,6 +1585,19 @@ function remoteRunIdFromLine(line: string): string | undefined {
   return (line.match(/server training created: id=(\S+)/) ?? line.match(/twinkle:\/\/([^/\s]+)/))?.[1];
 }
 
+/* Credentials stay in process memory only: mask server_api_key in everything persisted or
+   served (spawn echo log, lineage.json, history.json, public API snapshots). The in-memory
+   task.params/args keep the real value for spawn/resume/stop; creation forms re-inject the
+   credential from the login session, so masked reads never feed back into a submission. */
+function maskTrainArgs(args: string[]): string[] {
+  const out = [...args];
+  for (let i = 0; i < out.length - 1; i++) if (out[i] === '--server_api_key') out[i + 1] = '***';
+  return out;
+}
+function maskTrainParams(params: Record<string, string | number | boolean>): Record<string, string | number | boolean> {
+  return 'server_api_key' in params ? { ...params, server_api_key: '***' } : params;
+}
+
 function pushTrainLog(task: TrainTask, line: string): void {
   /* Log activity is task activity: the 'recently updated' sort order relies on it (terminal state transitions are stamped here too) */
   task.updatedAt = touchStamp();
@@ -1620,7 +1645,8 @@ function pushTrainLog(task: TrainTask, line: string): void {
 }
 
 function publicTrainTask(t: TrainTask) {
-  return publicOf(t);
+  const p = publicOf(t);
+  return { ...p, params: maskTrainParams(p.params), args: maskTrainArgs(p.args) };
 }
 
 /* Checkpoint lineage (~/.trainbench/train/<id>/lineage.json, written only by TrainBench): records the origin at creation (base/datasets/knobs/parent task) and appends the produced checkpoint list at terminal state. The agent reads it through list_checkpoints, so a checkpoint's origin and resumability do not have to be guessed by browsing directories. */
@@ -1662,7 +1688,7 @@ function writeTrainLineage(task: TrainTask): void {
     datasets: task.datasets.map(datasetEntry),
     ...(task.valDatasets?.length ? { valDatasets: task.valDatasets.map(datasetEntry) } : {}),
     tuner: task.tuner,
-    params: task.params,
+    params: maskTrainParams(task.params),
     status: task.status,
     startedAt: task.startedAt,
     ...(task.parentTaskId ? { parentTaskId: task.parentTaskId } : {}),
@@ -1692,7 +1718,7 @@ function writeTrainLineage(task: TrainTask): void {
   /* Terminal state also goes into the history index (without log/metrics: restored from output.log/metrics.jsonl after restart) */
   if (task.status !== 'running') {
     const { log: _log, metrics: _metrics, proc: _proc, ...snapshot } = task;
-    recordHistory('train', snapshot as Record<string, unknown>);
+    recordHistory('train', { ...snapshot, params: maskTrainParams(task.params), args: maskTrainArgs(task.args) } as Record<string, unknown>);
   }
 }
 
@@ -1709,7 +1735,10 @@ const TRAIN_OWNED_KEYS = new Set([
 /** Global endpoint preference: lives with pythonPath in ~/.trainbench/trainbench-settings.json, read at spawn time */
 function remoteEndpointPref(): { baseUrl: string; apiKey: string } {
   const saved = loadTrainbenchSettings();
-  return { baseUrl: String(saved.serverBaseUrl ?? '').trim(), apiKey: String(saved.serverApiKey ?? '').trim() };
+  /* The MS PAT doubles as the twinkle-server credential: an explicit server key wins,
+     otherwise the MS token (settings file or MS_TOKEN env) permeates into remote training. */
+  const apiKey = String(saved.serverApiKey ?? '').trim() || String(saved.msToken ?? '').trim();
+  return { baseUrl: String(saved.serverBaseUrl ?? '').trim(), apiKey };
 }
 
 /* Default twinkle-server endpoint: follows the hub (ms = China site, hf = international site), read through the same priority chain as hubMode so switching hub changes the endpoint without restart. A value explicitly set in settings takes priority; this is only the fallback. */
@@ -1725,7 +1754,10 @@ function effectiveRemoteEndpoint(
   const pref = remoteEndpointPref();
   /* Trailing slash is stripped at the source: argv injection (twinkle_client does not strip it and would produce //api/v1), lineage and fetch all share this value */
   const baseUrl = (String(task.params.server_base_url ?? '').trim() || pref.baseUrl || twinkleDefaultBase()).replace(/\/+$/, '');
-  const apiKey = String(task.params.server_api_key ?? '').trim() || pref.apiKey;
+  /* '***' is the persisted/display mask, never a credential: treat it as absent so a masked
+     value copied back into a new task falls through to the preference injection chain. */
+  const rawKey = String(task.params.server_api_key ?? '').trim();
+  const apiKey = (rawKey === '***' ? '' : rawKey) || pref.apiKey;
   return baseUrl ? { baseUrl, apiKey } : null;
 }
 
@@ -1849,7 +1881,7 @@ function buildTrainArgs(task: Omit<TrainTask, 'args' | 'status' | 'startedAt' | 
 function runTrainTask(task: TrainTask): void {
   task.status = 'running';
   /* The first line carries a RAY_ADDRESS prefix (same style as the CUDA prefix in deploy pushLog) so the target cluster is visible */
-  pushTrainLog(task, `${task.rayAddress ? `RAY_ADDRESS=${task.rayAddress} ` : ''}$ ${resolvePython()} ${task.args.join(' ')}`);
+  pushTrainLog(task, `${task.rayAddress ? `RAY_ADDRESS=${task.rayAddress} ` : ''}$ ${resolvePython()} ${maskTrainArgs(task.args).join(' ')}`);
   const proc = spawn(resolvePython(), task.args, {
     cwd: taskCwd(),
     env: {
@@ -4815,7 +4847,15 @@ function swiftApiPlugin(): Plugin {
           if (req.method === 'GET') {
             res.setHeader('Content-Type', 'application/json');
             /* Demo mode returns an empty object (= frontend all defaults): trainbench-settings.json is a shared host-side file; reading it would bring other users'/historical configs into demo sessions, and writing it would overwrite others. In demo mode the frontend keeps all changes in browser session memory. */
-            res.end(JSON.stringify(launchMode() === 'expo' ? {} : loadTrainbenchSettings()));
+            /* Credentials never echo back: GET masks them (MASK when set), so the real value
+               never reaches the browser, DOM or any recording surface. */
+            const s = loadTrainbenchSettings();
+            res.end(JSON.stringify(launchMode() === 'expo' ? {} : {
+              ...s,
+              msToken: s.msToken ? MASK : '',
+              hfToken: s.hfToken ? MASK : '',
+              serverApiKey: s.serverApiKey ? MASK : (s.serverApiKey ?? null),
+            }));
             return;
           }
           if (req.method === 'POST') {
@@ -4832,7 +4872,18 @@ function swiftApiPlugin(): Plugin {
               res.end(JSON.stringify({ error: 'settings body must be an object' }));
               return;
             }
-            saveTrainbenchSettings(body as Record<string, unknown>);
+            /* Empty or masked credential fields keep the stored file value (same convention
+               as models.json keys); env-injected values are never persisted. */
+            const next = { ...(body as Record<string, unknown>) };
+            const stored = readSettingsFile();
+            for (const k of ['msToken', 'hfToken', 'serverApiKey']) {
+              const v = String(next[k] ?? '').trim();
+              if (v === '' || v === MASK) {
+                const old = String(stored[k] ?? '').trim();
+                if (old) next[k] = old; else delete next[k];
+              }
+            }
+            saveTrainbenchSettings(next);
             res.setHeader('Content-Type', 'application/json');
             res.end(JSON.stringify({ ok: true }));
             return;
@@ -7125,11 +7176,13 @@ if (req.method === 'POST' && !seg0) {
           /* Troubleshooting discriminator: every request through this middleware leaves a line (hit or not), distinguishing 'request arrived but was not poisoned' from 'request never reached this instance' */
           const sanitized = sanitizeSpecialTokens(body);
           console.log(`[chat-req] model=${String(body.model)} msgs=${body.messages?.length ?? 0} sanitized=${sanitized}`);
-          /* Two key sources: models.json entries use the machine-side stored key (unchanged); requests carrying an x-swift-api-key header (exhibition mode puts the conversation token there) take precedence, and in that case a model missing from models.json falls back to the ms default list — the exhibition-mode home page default model goes through api-inference with a token that only exists in browser memory and is nowhere to be found server-side. No header and not configured = previous behavior (404 or bare connection); normal mode is bit-for-bit unchanged. */
+          /* Two key sources: models.json entries use the machine-side stored key (unchanged); requests carrying an x-swift-api-key header (exhibition mode puts the conversation token there) take precedence, and in that case a model missing from models.json falls back to the ms default list — the exhibition-mode home page default model goes through api-inference with a token that only exists in browser memory and is nowhere to be found server-side. A masked header ('***', the settings echo mask) is dropped and the MS PAT is resolved server-side instead, so normal mode never round-trips the real token through the browser. */
           const headerKey = req.headers['x-swift-api-key'];
-          const sessionKey = typeof headerKey === 'string' ? headerKey : '';
+          const rawSessionKey = typeof headerKey === 'string' ? headerKey : '';
+          const sessionKey = rawSessionKey === MASK ? '' : rawSessionKey;
+          const serverMsToken = String(loadTrainbenchSettings().msToken ?? '').trim();
           let config = loadModels().find((m) => m.id === body.model);
-          if (!config && sessionKey) {
+          if (!config && (sessionKey || serverMsToken)) {
             const ms = (await listMsDefaultModels()).models.find((m) => m.model === body.model);
             if (ms) {
               config = { id: ms.model, baseUrl: MS_INFERENCE_BASE, apiKey: '', model: ms.model };
@@ -7141,7 +7194,10 @@ if (req.method === 'POST' && !seg0) {
             res.end(JSON.stringify({ error: `未配置的模型: ${body.model}` }));
             return;
           }
-          const apiKey = sessionKey || config.apiKey;
+          /* MS inference endpoints authenticate with the server-resolved MS PAT (settings
+             file or MS_TOKEN env); other endpoints keep their own configured key. */
+          const isMsInference = config.baseUrl.replace(/\/+$/, '') === MS_INFERENCE_BASE.replace(/\/+$/, '');
+          const apiKey = sessionKey || config.apiKey || (isMsInference ? serverMsToken : '');
           const { model: _id, ...openaiBody } = body;
           const upstreamAbort = new AbortController();
           /* Abort on client disconnect: with an upstream black hole (connection established but the request body is never consumed and no response is returned), the browser eventually gives up/refreshes/closes; without following, the middleware would keep holding the hung upstream fetch and the request body stuck in the send buffer (connection leak). Hook res close (fired on both response completion and disconnect, distinguished by writableEnded; req close on newer node only means the request stream was fully consumed and does not fire on disconnect — verified). The turn executor lives in the engine, so a browser disconnect does not affect turn completion; only connection hygiene matters here. */
