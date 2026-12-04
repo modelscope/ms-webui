@@ -3,7 +3,7 @@
 import { useCallback, useEffect, useRef, useState } from 'react';
 import { useLocation } from 'react-router-dom';
 import type { ReactNode } from 'react';
-import { ChevronDown, Lightbulb, Bot, Globe, KeyRound, Palette, Undo2, Plus, Pencil, Trash2, Terminal, FolderInput, SlidersHorizontal } from 'lucide-react';
+import { ChevronDown, Lightbulb, Bot, Globe, KeyRound, Palette, Undo2, Plus, Pencil, Trash2, Terminal, FolderInput, SlidersHorizontal, Sparkles } from 'lucide-react';
 import { toast } from 'sonner';
 import { PageHeader } from '@/components/PageHeader';
 import { Column } from '@/components/Column';
@@ -14,7 +14,7 @@ import { Switch } from '@/components/ui/switch';
 import { Textarea } from '@/components/ui/textarea';
 import { TIPS } from '@/config/tips';
 import { apiBase } from '@/api/base';
-import { useSettings, type ChatDefaults } from '@/settings/SettingsContext';
+import { useSettings, CONTEXT_LENGTHS, type ContextLength } from '@/settings/SettingsContext';
 import { LOCALES, useT } from '@/i18n';
 import { clearSearchKey, getSearchConfig, saveSearchKey } from '@/api/search';
 import { addDataRoot, listDataRoots, removeDataRoot } from '@/api/dataRoots';
@@ -668,7 +668,7 @@ export function SettingsPage() {
           ))}
         </Group>
 
-        {/* Default chat params: initial slider values for new sessions. In-session tweaks are unaffected; this only sets the starting point the next time the chat page opens. */}
+        {/* Chat params: sent with every chat request from every chat surface (home page, page assistants). The context budget drives the rolling summary and the in-turn truncation of old tool results */}
         <Group icon={<SlidersHorizontal size={13} />} title={t('settings.chatDefaults')} desc={t('settings.chatDefaultsDesc')}>
           <Row label={t('settings.temperature')} hint={t('settings.temperatureHint')}>
             <NumberInput
@@ -682,23 +682,13 @@ export function SettingsPage() {
               onChange={(n) => update('chatDefaults', { ...settings.chatDefaults, topP: n ?? 0.8 })}
             />
           </Row>
-          <Row label={t('settings.maxTokens')} hint={t('settings.maxTokensHint')}>
-            <NumberInput
-              value={settings.chatDefaults.maxTokens}
-              onChange={(n) => update('chatDefaults', { ...settings.chatDefaults, maxTokens: n ?? 8192 })}
-            />
-          </Row>
-          <Row label={t('settings.thinking')} hint={t('settings.thinkingHint')}>
+          <Row label={t('settings.contextLength')} hint={t('settings.contextLengthHint')}>
             <SegmentedControl
-              value={settings.chatDefaults.thinking}
+              value={String(settings.chatDefaults.contextLength)}
               onChange={(v) =>
-                update('chatDefaults', { ...settings.chatDefaults, thinking: v as ChatDefaults['thinking'] })
+                update('chatDefaults', { ...settings.chatDefaults, contextLength: Number(v) as ContextLength })
               }
-              options={[
-                { value: 'off', label: t('settings.thinkingOff') },
-                { value: 'mid', label: t('settings.thinkingMid') },
-                { value: 'high', label: t('settings.thinkingHigh') },
-              ]}
+              options={CONTEXT_LENGTHS.map((n) => ({ value: String(n), label: `${n / 1000}K` }))}
             />
           </Row>
         </Group>
@@ -715,6 +705,16 @@ export function SettingsPage() {
             <Switch
               checked={settings.tipsEnabled}
               onCheckedChange={(v) => update('tipsEnabled', v)}
+            />
+          </Row>
+        </Group>
+
+        {/* Home-page examples: the three prompts under the chat input; a click fills the input with Auto Research on */}
+        <Group icon={<Sparkles size={13} />} title={t('settings.heroCases')} desc={t('settings.heroCasesDesc')}>
+          <Row label={t('settings.heroCasesBar')}>
+            <Switch
+              checked={settings.showHeroCases}
+              onCheckedChange={(v) => update('showHeroCases', v)}
             />
           </Row>
         </Group>

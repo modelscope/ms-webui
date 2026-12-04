@@ -180,8 +180,10 @@ const DOLPHIN_MODELS_BODY = {
 /* Tasks usable in home-page chat (text-to-image and image-to-image are excluded: unavailable under the chat protocol) */
 const CHAT_TASKS = new Set(['text-generation', 'image-text-to-text']);
 
-/* Three model families injected by default, each taking its top entry; the overall top entry is the default selection */
+/* Candidate pool: the top entries of three model families on the popularity list. The home list
+   keeps its first usable models, sorted by id so the order does not follow the daily ranking */
 const MS_MODEL_FAMILIES = ['deepseek', 'kimi', 'qwen'];
+const MS_DEFAULT_MODELS = 3;
 
 let msDefaultsCache: { at: number; key: string; models: MsModel[] } | null = null;
 const MS_DEFAULTS_TTL_MS = 5 * 60_000;
@@ -216,7 +218,7 @@ const MS_FAMILY_CANDIDATES = 5;
 
 type Probe = 'alive' | 'dead' | 'unknown';
 
-/** One minimal chat completion per candidate. 'dead' only on a clear answer about that model: a 4xx naming it (the "no provider supported" case) or a 2xx without choices. Auth failures, 5xx and network errors are 'unknown' - they say nothing about this one model. */
+/** One minimal chat completion per candidate. 'dead' only on a clear answer about that model: a 4xx naming it (the "no provider supported" case) or a 2xx without choices. Auth failures, rate limits, 5xx and network errors are 'unknown' - they say nothing about this one model. */
 async function probeMsModel(model: string, apiKey: string): Promise<Probe> {
   try {
     const res = await fetch(`${MS_INFERENCE_BASE}/chat/completions`, {
@@ -230,7 +232,8 @@ async function probeMsModel(model: string, apiKey: string): Promise<Probe> {
       }),
       signal: AbortSignal.timeout(20000),
     });
-    if (!res.ok) return res.status >= 500 || res.status === 401 || res.status === 403 ? 'unknown' : 'dead';
+    /* 429 is the service's rate limit for this token, not a verdict on the model */
+    if (!res.ok) return res.status >= 500 || [401, 403, 408, 429].includes(res.status) ? 'unknown' : 'dead';
     const json = (await res.json().catch(() => ({}))) as { choices?: unknown };
     return Array.isArray(json.choices) && json.choices.length > 0 ? 'alive' : 'dead';
   } catch {
@@ -238,7 +241,7 @@ async function probeMsModel(model: string, apiKey: string): Promise<Probe> {
   }
 }
 
-/** Default home-page model list: PUT dolphin -> filter to chat-usable tasks -> health check (intersection with the inference service's /v1/models) -> with a token, one real chat request per candidate, the first one of each family that answers is listed (without a token the first available one is, unprobed). Returns an empty list when dolphin is unreachable or no family matches; no hard-coded models are injected. Cached for a few minutes per token; the cache is empty at startup, so the first home-page load triggers a full check. */
+/** Default home-page model list: PUT dolphin -> filter to chat-usable tasks -> health check (intersection with the inference service's /v1/models) -> with a token, one real chat request per candidate until three answer; the list is those three, sorted by id (without a token the first three available are, unprobed). Returns an empty list when dolphin is unreachable or no family matches; no hard-coded models are injected. Cached for a few minutes per token; the cache is empty at startup, so the first home-page load triggers a full check. */
 async function listMsDefaultModels(apiKey: string = ''): Promise<{ models: MsModel[]; default: string }> {
   const key = apiKey ? createHash('sha256').update(apiKey).digest('hex') : '';
   if (msDefaultsCache && msDefaultsCache.key === key && Date.now() - msDefaultsCache.at < MS_DEFAULTS_TTL_MS) {
@@ -274,23 +277,30 @@ async function listMsDefaultModels(apiKey: string = ''): Promise<{ models: MsMod
         .slice(0, MS_FAMILY_CANDIDATES),
     );
     const flat = candidates.flat();
-    const probes = apiKey && flat.length ? await Promise.all(flat.map(({ m }) => probeMsModel(`${String(m.Path)}/${String(m.Name)}`, apiKey))) : [];
-    /* Without any live answer (no token, or the service unreachable) nothing is known: keep every candidate */
-    const probeOf = new Map(flat.map((c, i) => [c, probes[i]] as const));
-    const usable = probes.includes('alive');
-    for (const familyCandidates of candidates) {
-      const hit = familyCandidates.find((c) => !usable || probeOf.get(c) === 'alive');
-      if (hit) {
-        picked.push({
-          model: `${String(hit.m.Path)}/${String(hit.m.Name)}`,
-          label: String(hit.m.ChineseName || hit.m.Name || ''),
-          index: hit.index,
-        });
+    /* Probed in popularity order, one request at a time (parallel requests on one token trip the
+       service's rate limit) and stopped at the third live answer; the whole probe stops on
+       'unknown' (auth failure, rate limit, outage: it says nothing about the model and the
+       next request would fare no better) */
+    const alive: typeof flat = [];
+    const probeOf = new Map<object, Probe>();
+    if (apiKey) {
+      for (const c of flat) {
+        const probe = await probeMsModel(`${String(c.m.Path)}/${String(c.m.Name)}`, apiKey);
+        if (probe === 'unknown') break;
+        probeOf.set(c, probe);
+        if (probe === 'alive') {
+          alive.push(c);
+          if (alive.length >= MS_DEFAULT_MODELS) break;
+        }
       }
     }
+    /* The slots go to the live answers first; candidates never ruled out (no token, probe cut
+       short) fill the rest in popularity order. Only a definite 'dead' is skipped */
+    picked = [...alive, ...flat.filter((c) => !alive.includes(c) && probeOf.get(c) !== 'dead')]
+      .slice(0, MS_DEFAULT_MODELS)
+      .map((c) => ({ model: `${String(c.m.Path)}/${String(c.m.Name)}`, label: String(c.m.ChineseName || c.m.Name || ''), index: 0 }))
+      .sort((a, b) => a.model.localeCompare(b.model));
     if (!picked.length) throw new Error('dolphin 无家族匹配');
-    /* default is the overall top entry of the list, not the first one in family iteration order */
-    picked.sort((a, b) => a.index - b.index);
   } catch {
     picked = [];
   }
@@ -4054,6 +4064,11 @@ function swiftApiPlugin(): Plugin {
         },
         loadModel: (modelId) => loadModels().find((m) => m.id === modelId),
         chatDefaults: () => (loadTrainbenchSettings() as { chatDefaults?: { temperature?: number; topP?: number; maxTokens?: number } }).chatDefaults ?? {},
+        /* Context window for turns the page did not hand one (wakeup turns): the context-length setting, 100k class when unset */
+        contextTokens: () => {
+          const n = (loadTrainbenchSettings() as { chatDefaults?: { contextLength?: unknown } }).chatDefaults?.contextLength;
+          return typeof n === 'number' && Number.isFinite(n) && n > 0 ? n : 100_000;
+        },
         uiLocale: () => ((loadTrainbenchSettings() as { locale?: string }).locale === 'en' ? 'en' : 'zh'),
         readExperimentsHead: () => {
           try {
@@ -7063,6 +7078,7 @@ if (req.method === 'POST' && !seg0) {
               title?: unknown;
               sampling?: unknown;
               noApproval?: unknown;
+              contextTokens?: unknown;
               singleStream?: unknown;
             };
             const text = typeof body.text === 'string' ? body.text : '';
@@ -7118,6 +7134,11 @@ if (req.method === 'POST' && !seg0) {
             const noApproval = body.noApproval === true;
             /* Assistant single-stream flag: history is stored in the fixed '*' bucket and the model is only the executor (home page comparison does not carry it) */
             const singleStream = body.singleStream === true;
+            /* Context window the page assumes for the conversation (context-length setting); numbers only */
+            const contextTokens =
+              typeof body.contextTokens === 'number' && Number.isFinite(body.contextTokens) && body.contextTokens > 0
+                ? body.contextTokens
+                : undefined;
             /* Exhibition-mode conversation token travels in a header (same lookup as the /api/chat proxy) */
             const headerKey = req.headers['x-swift-api-key'];
             const apiKey = typeof headerKey === 'string' && headerKey ? headerKey : undefined;
@@ -7130,6 +7151,7 @@ if (req.method === 'POST' && !seg0) {
               ...(pageTools?.length ? { pageTools } : {}),
               ...(typeof body.title === 'string' ? { title: body.title } : {}),
               ...(sampling ? { sampling } : {}),
+              ...(contextTokens ? { contextTokens } : {}),
               ...(apiKey ? { apiKey } : {}),
               ...(noApproval ? { noApproval: true } : {}),
               ...(singleStream ? { singleStream: true } : {}),

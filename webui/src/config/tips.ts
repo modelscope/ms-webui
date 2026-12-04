@@ -1,6 +1,6 @@
 // Copyright (c) ModelScope Contributors. All rights reserved.
 
-/** Rotating tips at the bottom. This file is the only place to maintain them: one-liners about models and training (no deep-dive topics). Each tip is distilled from one ms-swift docs page; doc(...) builds the zh/en URLs (modelscope.github.io/ms-swift-space) and the bottom bar renders them as clickable links in a new tab (enUrl for en). Adding a tip = one sentence supported by the docs + source page + en text; entries without a page leave url empty. State only facts the docs support, numbers verbatim. */
+/** Rotating tips at the bottom. This file is the only place to maintain them: one-liners about models and training (no deep-dive topics). Each tip is distilled from one ms-swift docs page; doc(...) builds the zh/en URLs (modelscope.github.io/ms-swift-space, under the docs site's stable version alias so a version rename breaks none of them) and the bottom bar renders them as clickable links in a new tab (enUrl for en). Adding a tip = one sentence supported by the docs + source page + en text; entries without a page leave url empty. State only facts the docs support, numbers verbatim. */
 
 export interface Tip {
   text: string;
@@ -14,11 +14,11 @@ export interface Tip {
 
 const SITE = 'https://modelscope.github.io/ms-swift-space';
 
-/** Docs pages (/zh and /en), path relative to docs/5.0.0.dev. hash / enHash are the section anchors of each page (ids differ after title translation; verify against the built page), optional. */
+/** Docs pages (/zh and /en), path relative to docs/latest. hash / enHash are the section anchors of each page (ids differ after title translation; verify against the built page), optional. */
 function doc(path: string, hash = '', enHash = hash): Pick<Tip, 'url' | 'enUrl'> {
   return {
-    url: `${SITE}/zh/docs/5.0.0.dev/${path}/${hash}`,
-    enUrl: `${SITE}/en/docs/5.0.0.dev/${path}/${enHash}`,
+    url: `${SITE}/zh/docs/latest/${path}/${hash}`,
+    enUrl: `${SITE}/en/docs/latest/${path}/${enHash}`,
   };
 }
 

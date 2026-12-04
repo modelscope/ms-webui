@@ -27,6 +27,8 @@ export interface TurnSubmitPayload {
   title?: string;
   /** adapterUri: a twinkle-server LoRA sent as adapter_uri with the turn's chat requests */
   sampling?: { temperature?: number; topP?: number; maxTokens?: number; adapterUri?: string };
+  /** Context window assumed for the conversation (the context-length setting): the engine compresses and truncates the history against it */
+  contextTokens?: number;
   /** Session token for demo mode (MS default model; required when models.json has no key) */
   apiKey?: string;
   /** Master approval bypass (config popover): the engine skips all approvals for the turn with the same semantics */

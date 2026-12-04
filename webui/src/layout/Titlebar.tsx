@@ -20,7 +20,7 @@ export function Titlebar({
   const navigate = useNavigate();
   const { pathname } = useLocation();
   const current = moduleOf(pathname);
-  const { t } = useT();
+  const { t, locale } = useT();
   const { settings, update } = useSettings();
   /* Module-independent routes (e.g. /settings) belong to no module: moduleOf falls back to chat, and slicing pathname with the chat prefix yields fragments like "ings". When no module really matches, do not slice the prefix or show a module name; hand the path segments to tail for translation. */
   const inModule = pathname === current.path || pathname.startsWith(current.path + '/');
@@ -68,7 +68,8 @@ export function Titlebar({
       <ChromeIconButton
         icon={<BookOpen size={14} />}
         label={t('common.docs')}
-        href="https://swift.readthedocs.io"
+        /* The v5 docs under the site's stable version alias: the page follows the newest release without a link change */
+        href={`https://modelscope.github.io/ms-swift-space/${locale}/docs/latest/get-started/quick-start/`}
       />
     </div>
   );

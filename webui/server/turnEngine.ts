@@ -7,7 +7,7 @@ import { join } from 'node:path';
 import type { AgentTool, ToolContext } from '../src/agent/tools';
 import type { ChatMessage, ToolCall } from '../src/api/models';
 import { runAgentLoop } from '../src/agent/runAgentLoop';
-import { compressHistory, estimateTokens, setSummaryStorage, type SummaryStorage } from '../src/agent/history';
+import { compressHistory, estimateTokens, setSummaryStorage, CONTEXT_RESERVE_TOKENS, type SummaryStorage } from '../src/agent/history';
 import {
   WORKBENCH_GUIDE,
   envInfoTool,
@@ -35,6 +35,8 @@ export interface TurnEngineDeps {
   loadModel(modelId: string): { baseUrl?: string; apiKey?: string } | undefined;
   /** Chat sampling defaults from machine-level preferences (trainbench-settings.json chatDefaults) */
   chatDefaults(): { temperature?: number; topP?: number; maxTokens?: number };
+  /** Context window assumed for a conversation when the page passes none (wakeup turns): the context-length setting */
+  contextTokens(): number;
   /** UI locale from machine-level preferences (trainbench-settings.json locale): reply-language instructions for wakeup turns are generated from it */
   uiLocale(): 'zh' | 'en';
   /** Header of workspace/EXPERIMENTS.md (lessons injected permanently; empty string if the file is missing) */
@@ -74,6 +76,8 @@ export interface TurnSubmit {
   singleStream?: boolean;
   /* adapterUri: a twinkle-server LoRA sent as adapter_uri with the turn's chat requests */
   sampling?: { temperature?: number; topP?: number; maxTokens?: number; adapterUri?: string };
+  /** Context window assumed for the conversation (the context-length setting of the page) */
+  contextTokens?: number;
   /** Conversation token for demo mode (MS default model; required when models.json has no key) */
   apiKey?: string;
   /** Page bypass-approval switch: the engine approves every approval in that turn with the same semantics (wakeup turns unaffected) */
@@ -366,6 +370,8 @@ export function createTurnEngine(deps: TurnEngineDeps): TurnEngineHandle {
       /** Page turns carry page knobs; wakeup turns use machine-level defaults */
       /* adapterUri: a twinkle-server LoRA sent as adapter_uri with the turn's chat requests */
   sampling?: { temperature?: number; topP?: number; maxTokens?: number; adapterUri?: string };
+  /** Context window assumed for the conversation; wakeup turns leave it out and read the machine-level setting */
+  contextTokens?: number;
       /** Page-submitted turns can be aborted by the stop button; wakeup turns are not page-controlled */
       abortable?: AbortController;
       /** Conversation token carried by the page (MS default model; required when models.json has no key) */
@@ -393,6 +399,7 @@ export function createTurnEngine(deps: TurnEngineDeps): TurnEngineHandle {
         return;
       }
       const dialogue = [...bucketHistory, opts.userMsg];
+      const contextTokens = opts.contextTokens ?? deps.contextTokens();
       const compressed = await compressHistory({
         convId: conv,
         modelId: bucket,
@@ -400,6 +407,7 @@ export function createTurnEngine(deps: TurnEngineDeps): TurnEngineHandle {
         ...(opts.apiKey ? { apiKey: opts.apiKey } : {}),
         /* The fixed system (guides/skills docs) shares the context budget with the conversation: the threshold must subtract it */
         reservedTokens: estimateTokens(opts.system),
+        contextTokens,
       });
       if (!isCurrent()) {
         /* Epoch bump during startup: the wakeup event was consumed by prepare, notify compensation */
@@ -440,6 +448,8 @@ export function createTurnEngine(deps: TurnEngineDeps): TurnEngineHandle {
           allowedCommands: new Set(approvals.allowed),
         },
         sampling: opts.sampling ?? deps.chatDefaults(),
+        /* The single-turn budget shares the ceiling of the compression threshold */
+        historyBudgetTokens: contextTokens - CONTEXT_RESERVE_TOKENS,
         ...(opts.apiKey ? { apiKey: opts.apiKey } : {}),
         ...(opts.abortable ? { signal: opts.abortable.signal } : {}),
         events: {
@@ -527,6 +537,7 @@ export function createTurnEngine(deps: TurnEngineDeps): TurnEngineHandle {
           ],
           label: 'page',
           sampling: req.sampling,
+          contextTokens: req.contextTokens,
           abortable,
           bucketKey: bucket,
           ...(req.apiKey ? { apiKey: req.apiKey } : {}),

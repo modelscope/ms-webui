@@ -2,7 +2,7 @@
 
 import { streamChat, type ChatMessage, type DeltaParts, type ToolCall } from '../api/models';
 import { MAX_TOOL_ROUNDS } from './builtin';
-import { CONTEXT_RESERVE_TOKENS, CONTEXT_TOKENS, estimateTokens } from './history';
+import { CONTEXT_RESERVE_TOKENS, DEFAULT_CONTEXT_TOKENS, estimateTokens, recordPromptTokens } from './history';
 import { executeToolCall, toolSchemas, type AgentTool, type ToolContext } from './tools';
 
 /** Common core of the agent loop: executes tool calls issued by the model, feeds results back and continues until the model stops calling or the round cap is hit. Extracted from ChatPage and shared by every page assistant. The loop maintains the history sent to the model (locally accumulated); the message stream (rendering + persistence) is advanced by the caller through events callbacks, so each consumer keeps its own message shape. The assistant message accumulates incrementally via onAssistantStart + onDelta; the full shape only enters history. Tool results go through onToolResult; presentation (message card, action card) is the caller's choice. */
@@ -41,8 +41,8 @@ export interface AgentLoopOptions {
   events: AgentLoopEvents;
 }
 
-/* Default hard budget of the single-turn history = context - output reserve, same source as the compressHistory threshold (CONTEXT_TOKENS - CONTEXT_RESERVE_TOKENS): compression fits the conversation under 'system + conversation <= this value', and the budget is judged against the same ceiling - otherwise near the compression ceiling (before triggering compression) every round exceeds budget and every round sends truncation notices, cutting exactly the tool results the real context could hold. */
-const DEFAULT_HISTORY_BUDGET_TOKENS = CONTEXT_TOKENS - CONTEXT_RESERVE_TOKENS;
+/* Default hard budget of the single-turn history = context - output reserve, same source as the compressHistory threshold (context - output reserve): compression fits the conversation under 'system + conversation <= this value', and the budget is judged against the same ceiling - otherwise near the compression ceiling (before triggering compression) every round exceeds budget and every round sends truncation notices, cutting exactly the tool results the real context could hold. The caller passes the context-length setting (context - output reserve); the default serves callers without one */
+const DEFAULT_HISTORY_BUDGET_TOKENS = DEFAULT_CONTEXT_TOKENS - CONTEXT_RESERVE_TOKENS;
 /** Trigger granularity of budget truncation: tool results shorter than this are not worth truncating (little would be saved) */
 const TRIM_MIN_CHARS = 2000;
 
@@ -85,6 +85,8 @@ export async function runAgentLoop(opts: AgentLoopOptions): Promise<void> {
   for (let round = 0; round <= maxRounds; round++) {
     if (opts.signal?.aborted) break;
     history = trimHistoryForBudget(history, budgetTokens, (t) => events.onNotice?.(t));
+    /* The body actually sent this round: the usage sample must be compared against exactly what went out (trimming changes it) */
+    const sent = history;
     events.onAssistantStart();
     let acc = '';
     let accReasoning = '';
@@ -114,6 +116,8 @@ export async function runAgentLoop(opts: AgentLoopOptions): Promise<void> {
         );
         toolCalls = r.toolCalls;
         finishReason = r.finishReason;
+        /* Calibrate the estimate with the server's real prompt_tokens; absent usage (older/strict upstreams) leaves the estimate untouched */
+        recordPromptTokens(r.promptTokens, estimateTokens(sent));
         if (
           finishReason === 'length' &&
           !toolCalls.length &&
@@ -134,12 +138,12 @@ export async function runAgentLoop(opts: AgentLoopOptions): Promise<void> {
       lastHadTools = toolCalls.length > 0;
       if (finishReason === 'length' && !toolCalls.length && !acc) {
         events.onError(
-          `⚠ 本轮思维链耗尽了回复长度${budget}，没有产出正文（思考过程保留在上方折叠块）。把输入框上方的"回复长度"调大后重发即可。`,
+          `⚠ 本轮思维链耗尽了回复长度${budget}，没有产出正文（思考过程保留在上方折叠块）。重发一次通常即可。`,
         );
         break;
       }
       if (finishReason === 'length') {
-        events.onNotice?.(`⚠ 本轮回复被回复长度${budget}截断，以上内容可能不完整；调大后重发可避免。`);
+        events.onNotice?.(`⚠ 本轮回复被回复长度上限${budget}截断，以上内容可能不完整。`);
       } else if (!toolCalls.length && !acc && !accReasoning) {
         events.onError('⚠ 模型本轮没有输出（上游返回了空流，偶发）。重发一次即可。');
         break;

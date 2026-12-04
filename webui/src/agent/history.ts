@@ -7,8 +7,8 @@ import { streamChat, type ChatMessage } from '../api/models';
 
 /** Trigger threshold: about 75% of a 32k context. Qwen/DeepSeek vocabularies deviate from cl100k, so the value is conservative */
 const COMPRESS_THRESHOLD_TOKENS = 24000;
-/** Assumed model context (32k class): total budget constraint together with the fixed system injection */
-export const CONTEXT_TOKENS = 32768;
+/** Assumed model context when the setting is absent (wakeup turns of an old settings file): the total budget constraint together with the fixed system injection. The settings page offers 100K to 1M */
+export const DEFAULT_CONTEXT_TOKENS = 100_000;
 /** Reserve for output and encoding deviation */
 export const CONTEXT_RESERVE_TOKENS = 4096;
 /** Minimum conversation space kept after compression: no matter how large the system injection, the conversation must not be squeezed out */
@@ -22,6 +22,19 @@ const IMAGE_TOKENS = 800;
 /** Structural overhead per message (role marker etc.) */
 const MSG_OVERHEAD_TOKENS = 8;
 
+/* Calibration factor between the cl100k estimate and the real prompt_tokens of the serving model (Qwen/DeepSeek vocabularies deviate): updated by recordPromptTokens as an exponential moving average; stays 1 when the upstream never reports usage (then everything is pure estimation) */
+let calibrationRatio = 1;
+let calibrationSeen = false;
+
+/** Feeds one real prompt_tokens reported by the server back into the estimate. Absent/invalid usage is ignored, so upstreams that never send usage keep working with the pure estimate. `estimated` is an already-calibrated estimate (estimateTokens output), so the sample is converted back to the raw ratio first - folding the raw ratio directly would converge to the square root of the real deviation (sample = real / current ratio). */
+export function recordPromptTokens(actual: number | undefined, estimated: number): void {
+  if (!actual || !(actual > 0) || !(estimated > 0)) return;
+  /* Clamp the single sample: multimodal images (estimated at 800 each) and template overhead can produce wild ratios; the factor is only meant to absorb vocabulary deviation */
+  const sample = Math.min(4, Math.max(0.5, (actual * calibrationRatio) / estimated));
+  calibrationRatio = calibrationSeen ? calibrationRatio * 0.7 + sample * 0.3 : sample;
+  calibrationSeen = true;
+}
+
 export function estimateTokens(messages: ChatMessage[]): number {
   let total = 0;
   /* Counting allows every character to encode: without allowedSpecial, gpt-tokenizer checks <|xxx|>-shaped text as disallowed and throws ("Disallowed special token found") - such literals in history (brought in when the agent reads data/logs) would crash the send flow before fetch, appearing as a stubborn error with no network request that switching models cannot fix. */
@@ -34,7 +47,7 @@ export function estimateTokens(messages: ChatMessage[]): number {
     for (const c of m.toolCalls ?? []) total += count(`${c.name} ${c.arguments}`);
     if (m.images?.length) total += m.images.length * IMAGE_TOKENS;
   }
-  return total;
+  return Math.round(total * calibrationRatio);
 }
 
 /** Text form of one message in the summary transcript (chain of thought excluded: summaries want conclusions, not process) */
@@ -46,6 +59,19 @@ function serializeForSummary(m: ChatMessage): string {
     return `[助手|调用工具] ${calls}${m.content ? `\n[助手] ${m.content}` : ''}`;
   }
   return `[助手] ${m.content}`;
+}
+
+/** Deterministic pruning before any model call (no summary request involved): tool results before the compression cut point (outside the recent window) longer than PRUNE_MIN_CHARS shrink to their head plus a refetch pointer. Once a turn scrolls out of the recent window, its large tool results are otherwise re-sent in full on every later turn (a 50k-char file read stays 50k chars until the compress threshold is hit, which under a 100K setting may never happen); the model has already read them, and the pointer tells it how to get details back. Short conversations (nothing before the cut point) are untouched. Only the outgoing request body changes - persistence and rendering are verbatim (the caller appends tool results itself). */
+const PRUNE_MIN_CHARS = 1500;
+const PRUNE_KEEP_CHARS = 400;
+function pruneToolResults(dialogue: ChatMessage[], before: number): ChatMessage[] {
+  return dialogue.map((m, i) => {
+    if (i >= before || m.role !== 'tool' || m.content.length <= PRUNE_MIN_CHARS) return m;
+    return {
+      ...m,
+      content: `${m.content.slice(0, PRUNE_KEEP_CHARS)}\n…（较早的工具结果已省略约 ${m.content.length - PRUNE_KEEP_CHARS} 字符；完整内容在对话记录里，可用读取工具带 offset/limit 重新获取）`,
+    };
+  });
 }
 
 /** Compression cut point: from the position of 'keep the most recent KEEP_RECENT_MSGS messages', back up to a user message boundary. Cutting before a user message keeps each assistant(toolCalls) paired with its tool results (tool results always follow the assistant that initiated them and never cross a user boundary). */
@@ -159,16 +185,20 @@ export async function compressHistory(opts: {
   apiKey?: string;
   /** Token usage of the caller's fixed system injection (persona/guides/skills docs): real request budget = system + conversation, so the threshold must subtract it - otherwise with 10k+ of standing skills, even a conversation compressed to 24k does not fit the context. Omitted = the old fixed threshold (for callers without a system block). */
   reservedTokens?: number;
+  /** Context window assumed for this conversation (the context-length setting); falls back to DEFAULT_CONTEXT_TOKENS */
+  contextTokens?: number;
 }): Promise<ChatMessage[]> {
   const { convId, modelId, dialogue } = opts;
   /* 24000 stays as the 'no reservation info' default; with a reservation, threshold = context - reservation - margin, but never below the minimum conversation reserve - the conversation body always gets 6k no matter how large the system is. */
   const threshold =
     opts.reservedTokens === undefined
       ? COMPRESS_THRESHOLD_TOKENS
-      : Math.max(MIN_DIALOGUE_TOKENS, CONTEXT_TOKENS - CONTEXT_RESERVE_TOKENS - opts.reservedTokens);
-  if (estimateTokens(dialogue) <= threshold) return dialogue;
+      : Math.max(MIN_DIALOGUE_TOKENS, (opts.contextTokens ?? DEFAULT_CONTEXT_TOKENS) - CONTEXT_RESERVE_TOKENS - opts.reservedTokens);
+  /* Deterministic pruning first (everything before the cut point, the same window the summary would replace): judged against the pruned body - if pruning alone fits the threshold, no summary request is made. Summary transcripts below still read the full text (a summary of a pruned head loses the conclusions) */
   const k = cutPoint(dialogue);
-  if (k <= 0) return dialogue;
+  const outgoing = pruneToolResults(dialogue, k);
+  if (estimateTokens(outgoing) <= threshold) return outgoing;
+  if (k <= 0) return outgoing;
 
   const stored = loadSummaries()[summaryKey(convId, modelId)];
   const covered = Math.min(stored?.covered ?? 0, k);
@@ -178,7 +208,7 @@ export async function compressHistory(opts: {
   if (covered === k && prevSummary) {
     return [
       { role: 'system', content: `此前对话的要点摘要：\n${prevSummary}` },
-      ...dialogue.slice(k),
+      ...outgoing.slice(k),
     ];
   }
 
@@ -208,7 +238,7 @@ export async function compressHistory(opts: {
       content:
         '此前对话较长，较早已从本回合截断以守住上下文预算（完整原文在对话记录里；重要结论请写入文件而不是依赖历史回看）。',
     },
-    ...dialogue.slice(cut),
+    ...outgoing.slice(cut),
   ];
 
   try {
@@ -233,6 +263,8 @@ export async function compressHistory(opts: {
           ...(opts.apiKey ? { apiKey: opts.apiKey } : {}),
         },
       );
+      /* The summary request reports usage too: feed it back as a calibration sample */
+      recordPromptTokens(r.promptTokens, estimateTokens([{ role: 'system', content: SUMMARIZER_SYSTEM }, { role: 'user', content: transcript }]));
       /* A non-thinking model's entire output is mis-sorted into the thinking bucket by the splitter; same fallback as the main loop */
       const summary = (acc || accReasoning).trim();
       if (summary && r.finishReason === 'length' && attempt === 0 && roundMaxTokens < 8192) {
@@ -246,7 +278,7 @@ export async function compressHistory(opts: {
       saveSummary(convId, modelId, { summary, covered: cut });
       return [
         { role: 'system', content: `此前对话的要点摘要：\n${summary}` },
-        ...dialogue.slice(cut),
+        ...outgoing.slice(cut),
       ];
     }
   } catch (e) {

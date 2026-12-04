@@ -3,7 +3,7 @@
 import { memo, useEffect, useMemo, useRef, useState, type ReactNode } from 'react';
 import { useNavigate, useSearchParams } from 'react-router-dom';
 import ReactMarkdown from 'react-markdown';
-import { ArrowLeft, ArrowUp, Bot, ChevronRight, Columns2, FlaskConical, Globe, History, Loader2, Paperclip, ShieldAlert, SlidersHorizontal, Square, Terminal, Trash2, User, X } from 'lucide-react';
+import { ArrowLeft, ArrowUp, Bot, ChevronRight, Columns2, FlaskConical, Globe, History, Loader2, Paperclip, ShieldAlert, Square, Terminal, Trash2, User, X } from 'lucide-react';
 import { cn } from 'cn';
 import { toast } from 'sonner';
 import { PageHeader } from '@/components/PageHeader';
@@ -11,7 +11,7 @@ import { Column } from '@/components/Column';
 import { normalizeImage } from '@/components/attachments';
 /* Chain-of-thought/tool collapse cards and parameter formatting, shared with the page assistant panels */
 import { ThinkingBlock, ToolFold, fmtCallArgs } from '@/components/ChatBlocks';
-import { CheckboxGroup, NumberInput, SegmentedControl, SelectInput } from '@/components/FormField';
+import { CheckboxGroup, SegmentedControl, SelectInput } from '@/components/FormField';
 import { Badge } from '@/components/ui/badge';
 import { Button } from '@/components/ui/button';
 import { Checkbox } from '@/components/ui/checkbox';
@@ -26,9 +26,6 @@ import {
   AlertDialogTitle,
   AlertDialogTrigger,
 } from '@/components/ui/alert-dialog';
-import { Popover, PopoverContent, PopoverTrigger } from '@/components/ui/popover';
-import { Switch } from '@/components/ui/switch';
-import { Slider } from '@/components/ui/slider';
 import { Textarea } from '@/components/ui/textarea';
 import { Tooltip, TooltipContent, TooltipTrigger } from '@/components/ui/tooltip';
 import { contentHeight } from '@/layout/metrics';
@@ -73,17 +70,17 @@ import { convTokens, fmtTokens } from '@/lib/tokenStats';
 import { translateHistoryMessages, type PanelTrCtx } from '@/api/translate';
 import { useTrCtx, useTrMap } from '@/hooks/useTrCtx';
 
-/** Thinking level: a three-stop slider like temperature (left/middle/right), labeled none/low/high on the right. State stores the semantic value off/mid/high, converted to and from the slider index */
-/** Default hero prompt, used as a plain placeholder: muted, non-editable, disappears once the user types */
-const DEFAULT_PROMPT_KEY: MessageKey = 'chat.defaultPrompt';
+/** Example prompts under the home input: shown as the label, put into the input as the prompt, with Auto Research switched on */
+const HERO_CASES: { label: MessageKey; prompt: MessageKey }[] = [
+  { label: 'chat.case.selfCognition', prompt: 'chat.case.selfCognitionPrompt' },
+  { label: 'chat.case.jev', prompt: 'chat.case.jevPrompt' },
+  { label: 'chat.case.openenv', prompt: 'chat.case.openenvPrompt' },
+];
 
 /** Research session bound to a conversation (latest match by convId; stopped counts as unbound) */
 function boundResearch(list: ResearchSummary[], convId: string): ResearchSummary | null {
   return [...list].reverse().find((s) => s.convId === convId && s.status !== 'stopped') ?? null;
 }
-
-const THINKING_VALUES = ['off', 'mid', 'high'];
-const THINKING_LABEL_KEYS = ['settings.thinkingOff', 'settings.thinkingMid', 'settings.thinkingHigh'] as const;
 
 /** Background colors of the three compare-mode columns (indigo/blue/purple sampled from the logo gradient, chart-1..3), so each model's messages are distinguishable at a glance; single-column view uses the brand color */
 const COLUMN_TONES = ['bg-chart-1', 'bg-chart-2', 'bg-chart-3'];
@@ -94,11 +91,13 @@ function Chip({
   onClick,
   icon,
   label,
+  title,
 }: {
   active?: boolean;
   onClick?: () => void;
   icon: ReactNode;
   label: string;
+  title?: string;
 }) {
   return (
     <Button
@@ -106,6 +105,7 @@ function Chip({
       variant="ghost"
       size="sm"
       onClick={onClick}
+      title={title}
       className={cn(
         'h-7 rounded-full px-2.5 text-xs font-normal',
         active && 'bg-primary/10 text-primary hover:bg-primary/15 hover:text-primary font-medium',
@@ -127,15 +127,6 @@ interface ComposerState {
   model: string;
   setModel: (v: string) => void;
   modelOptions: { value: string; label: string }[];
-  thinking: string;
-  setThinking: (v: string) => void;
-  temperature: number;
-  setTemperature: (v: number) => void;
-  topP: number;
-  setTopP: (v: number) => void;
-  /** Response length (max_tokens), default 8192; when cleared it is omitted and the server default applies */
-  maxTokens: number | undefined;
-  setMaxTokens: (v: number | undefined) => void;
   /** Pending image attachments (data URLs); sent with the next message, then cleared */
   attachments: string[];
   addImages: (files: File[]) => void;
@@ -151,18 +142,8 @@ interface ComposerState {
   setNoApproval: (v: boolean) => void;
 }
 
-/** One row in the settings popover: fixed-width label plus a flexible control */
-function ParamRow({ label, children }: { label: string; children: ReactNode }) {
-  return (
-    <div className="flex items-center gap-3">
-      <span className="text-muted-foreground w-14 flex-none text-xs">{label}</span>
-      <div className="min-w-0 flex-1">{children}</div>
-    </div>
-  );
-}
-
 /** Main composer: large (big) in hero state, normal size pinned to the bottom during a conversation */
-function Composer({ big, placeholder, state }: { big?: boolean; placeholder?: string; state: ComposerState }) {
+function Composer({ big, state }: { big?: boolean; state: ComposerState }) {
   const { t } = useT();
   return (
     <div
@@ -175,7 +156,6 @@ function Composer({ big, placeholder, state }: { big?: boolean; placeholder?: st
       <Textarea
         value={state.value}
         onChange={(e) => state.onChange(e.target.value)}
-        placeholder={placeholder}
         onKeyDown={(e) => {
           /* Enter sends, Shift+Enter inserts a newline; Enter while an IME is composing selects a candidate and does not send */
           if (e.key === 'Enter' && !e.shiftKey && !e.nativeEvent.isComposing) {
@@ -240,87 +220,14 @@ function Composer({ big, placeholder, state }: { big?: boolean; placeholder?: st
             disabled={state.modelOptions.length === 0}
             className="text-muted-foreground h-7 max-w-56 w-auto gap-1.5 truncate border-0 px-2 text-xs shadow-none"
           />
-          {/* Sampling config goes into one popover: four knobs in the toolbar row would fill a whole row. temperature/top_p/response length are sent with the request (standard OpenAI fields, passed through by the server); the thinking level is frontend-only for now since the deployment gateway doesn't yet allow chat_template_kwargs like enable_thinking, it would be dropped; no fake wiring. */}
-          <Popover>
-            <PopoverTrigger asChild>
-              <Button
-                variant="secondary"
-                size="sm"
-                className="text-muted-foreground h-7 gap-1.5 rounded-full px-2.5 text-xs font-normal"
-              >
-                <SlidersHorizontal size={12} /> {t('chat.config')}
-              </Button>
-            </PopoverTrigger>
-            <PopoverContent align="end" className="w-90">
-              <div className="flex flex-col gap-3.5">
-                <ParamRow label={t('chat.thinking')}>
-                  <div className="flex items-center gap-3">
-                    <Slider
-                      value={[Math.max(0, THINKING_VALUES.indexOf(state.thinking))]}
-                      min={0}
-                      max={2}
-                      step={1}
-                      onValueChange={([v]) => state.setThinking(THINKING_VALUES[v] ?? 'mid')}
-                      className="min-w-0 flex-1"
-                    />
-                    <span className="text-foreground w-8 text-right text-xs">
-                      {t(THINKING_LABEL_KEYS[Math.max(0, THINKING_VALUES.indexOf(state.thinking))] ?? 'settings.thinkingOff')}
-                    </span>
-                  </div>
-                </ParamRow>
-                <ParamRow label={t('chat.temperature')}>
-                  <div className="flex items-center gap-3">
-                    <Slider
-                      value={[state.temperature]}
-                      min={0}
-                      max={2}
-                      step={0.1}
-                      onValueChange={([v]) => state.setTemperature(v)}
-                      className="min-w-0 flex-1"
-                    />
-                    {/* tabular: non-fixed-width digits make the whole row jitter while dragging */}
-                    <span className="text-foreground tabular w-8 text-right text-xs">
-                      {state.temperature.toFixed(1)}
-                    </span>
-                  </div>
-                </ParamRow>
-                <ParamRow label="Top-P">
-                  <div className="flex items-center gap-3">
-                    <Slider
-                      value={[state.topP]}
-                      min={0}
-                      max={1}
-                      step={0.05}
-                      onValueChange={([v]) => state.setTopP(v)}
-                      className="min-w-0 flex-1"
-                    />
-                    <span className="text-foreground tabular w-8 text-right text-xs">
-                      {state.topP.toFixed(2)}
-                    </span>
-                  </div>
-                </ParamRow>
-                <ParamRow label={t('chat.maxTokens')}>
-                  {/* Default to concrete values rather than placeholders: a number input's arrows can only start from min when empty and only link to the current value once filled. */}
-                  <NumberInput
-                    value={state.maxTokens}
-                    onChange={state.setMaxTokens}
-                    min={256}
-                    step={256}
-                    className="h-8 w-30 text-[13px]"
-                  />
-                </ParamRow>
-                {/* Session-level approval bypass: long Research chains (serial read-only probes + training launch) are tedious to approve one by one. It only applies to the rest of this session and resets on refresh/switch; the UI highlights it in red while on. */}
-                <ParamRow label={t('chat.noApproval')}>
-                  <div className="flex items-center gap-2">
-                    <Switch checked={state.noApproval} onCheckedChange={state.setNoApproval} />
-                    {state.noApproval && (
-                      <span className="text-destructive text-xs">{t('chat.noApprovalOn')}</span>
-                    )}
-                  </div>
-                </ParamRow>
-              </div>
-            </PopoverContent>
-          </Popover>
+          {/* Session-level approval bypass: long Research chains (serial read-only probes + training launch) are tedious to approve one by one. It only applies to the rest of this session and resets on refresh/switch; the capsule stays tinted while on. Sampling params live on the settings page */}
+          <Chip
+            active={state.noApproval}
+            onClick={() => state.setNoApproval(!state.noApproval)}
+            icon={<ShieldAlert />}
+            label={t('chat.noApproval')}
+            title={state.noApproval ? t('chat.noApprovalOn') : t('chat.noApprovalHint')}
+          />
           {/* Send / stop button: switches to stop while streaming; without it a long generation or chained tool rounds can only be waited out. Stop goes through AbortController and keeps the deltas already received. Feedback trio: press scale (active:scale), breathing halo while streaming (ping), and a spinning 'stopping' state after click since abort takes effect with a delay (e.g. a running tool); the spinner makes 'accepted' visible on the button. */}
           {state.streaming ? (
             <Button
@@ -766,8 +673,8 @@ export function ChatPage() {
   const [models, setModels] = useState<string[]>([]);
   const [single, setSingle] = useState('');
   /* Login session and default models: msModelIds marks the models that authenticate with the session token (sent as the x-swift-api-key header on submit). Always empty when logged out: one code path for both modes */
-  /* Global (machine-side) settings: the persona prompt is resolved here, default sampling is synced once after load, and the token shares the same origin */
-  const { mode: launch, settings, loaded: settingsLoaded } = useSettings();
+  /* Global (machine-side) settings: the persona prompt and the sampling params are read here, and the token shares the same origin */
+  const { mode: launch, settings } = useSettings();
   const token = settings.msToken;
   const [msModelIds, setMsModelIds] = useState<Set<string>>(new Set());
   /* twinkle-server connections authenticate with the session token like the MS default models:
@@ -1168,8 +1075,8 @@ export function ChatPage() {
 
   /* Send: append the user message (text + image attachments) to each target column and stream a reply for each. preset is a synthesized message from the Research wakeup channel: text and target columns are fixed (the conversation's bound research model) and ignore the composer draft and attachments. Returns whether anything was actually sent (the wakeup side uses it to decide whether the event was delivered; otherwise it stays pending and retries next tick) */
   const send = async (preset?: { text: string; modelId?: string }): Promise<boolean> => {
-    /* In hero state (no conversation yet), sending with empty input sends the default prompt as the first message: the placeholder stays native (muted, non-editable, disappears on input) and its text is read only at send time. Once a conversation has started, empty input does nothing (prevents accidental sends) */
-    const text = preset ? preset.text : draft.trim() || (!started ? t(DEFAULT_PROMPT_KEY) : '');
+    /* Empty input sends nothing (prevents accidental sends) */
+    const text = preset ? preset.text : draft.trim();
     /* Image-only messages are valid: text may be empty, but there must be at least one image or some text */
     if ((!text && !attachments.length) || streaming || sending.current) return false;
     const targets = preset?.modelId ? [preset.modelId] : compare ? models : [single];
@@ -1275,13 +1182,14 @@ export function ChatPage() {
         /* New conversations are registered by the engine with this title (the server-side chats registry stays in sync with the local pushChat) */
         ...(activeConv ? {} : { title }),
         ...(apiKey ? { apiKey } : {}),
+        /* Context window the engine compresses and truncates against (settings page); sent per turn because expo mode keeps settings in the tab */
+        contextTokens: settings.chatDefaults.contextLength,
         /* Master switch: the engine approves every approval in this turn directly (the engine-side equivalent of the former approveOrBypass) */
         ...(noApproval ? { noApproval: true } : {}),
-        /* The LoRA choice is explicit: a pick, or '' for the bare base model over a connection's default LoRA */
+        /* Sampling params come from the settings page (temperature / top_p of every chat surface). The LoRA choice is explicit: a pick, or '' for the bare base model over a connection's default LoRA */
         sampling: {
-          temperature,
-          topP,
-          maxTokens,
+          temperature: settings.chatDefaults.temperature,
+          topP: settings.chatDefaults.topP,
           ...(!compare && activeLora ? { adapterUri: activeLora } : {}),
           ...(!compare && !activeLora && modelConfigs.find((c) => c.id === single)?.adapterUri ? { adapterUri: '' } : {}),
         },
@@ -1512,22 +1420,7 @@ export function ChatPage() {
     localStorage.setItem('chat:web', web ? '1' : '0');
     localStorage.setItem('chat:code', code ? '1' : '0');
   }, [web, code]);
-  const [thinking, setThinking] = useState('mid');
-  const [temperature, setTemperature] = useState(0.7);
-  const [topP, setTopP] = useState(0.8);
-  const [maxTokens, setMaxTokens] = useState<number | undefined>(8192);
   const [attachments, setAttachments] = useState<string[]>([]);
-  /* Default sampling comes from global settings (configurable on the preferences page): settings load asynchronously, so a one-time sync runs once loaded; later manual slider changes are not overwritten (synced flips once) */
-  const samplingSynced = useRef(false);
-  useEffect(() => {
-    if (!settingsLoaded || samplingSynced.current) return;
-    samplingSynced.current = true;
-    const d = settings.chatDefaults;
-    setThinking(d.thinking);
-    setTemperature(d.temperature);
-    setTopP(d.topP);
-    setMaxTokens(d.maxTokens);
-  }, [settingsLoaded, settings.chatDefaults]);
   /* Attachments are normalized asynchronously one by one (canvas compression), each added as it completes; a decode failure is reported only for that image and does not affect the rest of the batch. Non-image items are skipped silently (the input's accept attribute already filters; this covers drag-and-drop and other bypasses) */
   const addImages = (files: File[]) => {
     for (const f of files) {
@@ -1574,14 +1467,6 @@ export function ChatPage() {
     model: single,
     setModel: switchModel,
     modelOptions,
-    thinking,
-    setThinking,
-    temperature,
-    setTemperature,
-    topP,
-    setTopP,
-    maxTokens,
-    setMaxTokens,
     attachments,
     addImages,
     removeAttachment,
@@ -1621,6 +1506,12 @@ export function ChatPage() {
     }
   };
 
+  /* Home-page example: fills the input and switches Auto Research on (same as clicking the capsule); the user sends it themselves */
+  const runCase = (text: string) => {
+    setDraft(text);
+    setCode(true);
+  };
+
   // Not started: a full-screen centered composer, with a history entry at the top right of the input
   if (!started) {
     return (
@@ -1651,7 +1542,22 @@ export function ChatPage() {
               </Button>
             </div>
           )}
-          <Composer big placeholder={t(DEFAULT_PROMPT_KEY)} state={composer} />
+          <Composer big state={composer} />
+          {settings.showHeroCases && (
+            <div className="flex flex-wrap justify-center gap-2">
+              {HERO_CASES.map((c) => (
+                <button
+                  key={c.label}
+                  type="button"
+                  disabled={streaming}
+                  onClick={() => runCase(t(c.prompt))}
+                  className="border-border text-muted-foreground hover:bg-muted hover:text-foreground h-7 rounded-full border px-3 text-xs font-normal disabled:opacity-50"
+                >
+                  {t(c.label)}
+                </button>
+              ))}
+            </div>
+          )}
           {/* Technical notice: centered at the input's width right below it */}
           <HeroTechNote />
         </div>

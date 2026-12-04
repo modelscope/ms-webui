@@ -6,13 +6,15 @@ import { defaultColorSchemes, normalizeColorSchemes, type ColorSchemes } from '@
 
 /** Global preferences. The first global state in the project—before it every bit of state was a page's own useState. Reason: the tips toggle is changed on the settings page but takes effect in the footbar, far apart in the component tree. Persisted machine-side (~/.trainbench/trainbench-settings.json, same directory as models.json), read and written in full via /api/settings, so preferences survive stopping TrainBench or switching browsers, which localStorage can't guarantee. Writes are optimistic: change locally, debounced POST; a server write failure only affects the next startup read, no rollback. Exception in expo mode (shared machine): the machine-side file is a shared surface, so this state lives in the tab's sessionStorage—starts from defaults, survives a refresh, vanishes when the tab closes, no POST ever sent (the server also returns 403 for POST as a second guard) */
 
-/** Default chat sampling params (initial slider values for new sessions; manual tweaks inside a session are unaffected) */
+/** Sampling params sent with every chat request, and the context budget of the chat history */
+/** Context budget of the chat history, in tokens. Rolling summary and in-turn truncation judge by it; it must not exceed the real window of the chosen model */
+export const CONTEXT_LENGTHS = [100_000, 200_000, 400_000, 1_000_000] as const;
+export type ContextLength = (typeof CONTEXT_LENGTHS)[number];
+
 export interface ChatDefaults {
   temperature: number;
   topP: number;
-  maxTokens: number;
-  /** Thinking level, same value set as ChatPage's THINKING_VALUES */
-  thinking: 'off' | 'mid' | 'high';
+  contextLength: ContextLength;
 }
 
 /* Locally defined union (isomorphic to i18n's Locale): SettingsContext doesn't import i18n to avoid a module cycle between providers */
@@ -24,6 +26,8 @@ export type HubMode = 'ms' | 'hf';
 export interface Settings {
   /** Rotate tips in the footer */
   tipsEnabled: boolean;
+  /** Example prompts under the home-page input: a click fills the input and switches Auto Research on */
+  showHeroCases: boolean;
   /** UI language (i18n: zh/en, default zh) */
   locale: UiLocale;
   /** UI theme: light / dark / system (default system) */
@@ -53,6 +57,7 @@ export interface Settings {
 
 const DEFAULTS: Settings = {
   tipsEnabled: true,
+  showHeroCases: true,
   locale: 'zh',
   theme: 'system',
   colorSchemes: defaultColorSchemes(),
@@ -63,7 +68,7 @@ const DEFAULTS: Settings = {
   pythonPath: null,
   serverBaseUrl: null,
   serverApiKey: null,
-  chatDefaults: { temperature: 0.7, topP: 0.8, maxTokens: 8192, thinking: 'mid' },
+  chatDefaults: { temperature: 0.7, topP: 0.8, contextLength: 100_000 },
   systemPrompts: PRESET_SYSTEM_PROMPTS,
   hub: 'ms',
 };
@@ -78,7 +83,13 @@ const LEGACY_STORAGE_KEY = 'swift-webui.settings.v1';
 function mergeSaved(saved: unknown): Settings {
   if (!saved || typeof saved !== 'object' || Array.isArray(saved)) return DEFAULTS;
   const s = saved as Partial<Settings>;
-  const chatDefaults: ChatDefaults = { ...DEFAULTS.chatDefaults, ...(s.chatDefaults ?? {}) };
+  /* Old copies may still carry the retired maxTokens / thinking fields: only the current three are read */
+  const contextLength = CONTEXT_LENGTHS.find((n) => n === s.chatDefaults?.contextLength) ?? DEFAULTS.chatDefaults.contextLength;
+  const chatDefaults: ChatDefaults = {
+    temperature: typeof s.chatDefaults?.temperature === 'number' ? s.chatDefaults.temperature : DEFAULTS.chatDefaults.temperature,
+    topP: typeof s.chatDefaults?.topP === 'number' ? s.chatDefaults.topP : DEFAULTS.chatDefaults.topP,
+    contextLength,
+  };
   let systemPrompts: SystemPromptsState =
     s.systemPrompts && Array.isArray(s.systemPrompts.prompts) && s.systemPrompts.prompts.length
       ? { ...DEFAULTS.systemPrompts, ...s.systemPrompts }
@@ -101,7 +112,7 @@ function mergeSaved(saved: unknown): Settings {
   const serverBaseUrl = typeof s.serverBaseUrl === 'string' ? s.serverBaseUrl : null;
   const serverApiKey = typeof s.serverApiKey === 'string' ? s.serverApiKey : null;
   const colorSchemes = normalizeColorSchemes(s.colorSchemes);
-  return { ...DEFAULTS, ...s, locale, theme, hub, colorSchemes, msToken, hfToken, serverBaseUrl, serverApiKey, chatDefaults, systemPrompts };
+  return { ...DEFAULTS, ...s, locale, theme, hub, colorSchemes, msToken, hfToken, serverBaseUrl, serverApiKey, chatDefaults, systemPrompts, showHeroCases: s.showHeroCases !== false };
 }
 
 interface SettingsCtx {
